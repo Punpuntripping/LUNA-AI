@@ -3,7 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+} from "lucide-react";
+import type { AppStore } from "@/lib/contracts";
 import { paymentsApi } from "@/lib/api";
 import { flushAnalytics, track } from "@/lib/analytics/client";
 import {
@@ -19,7 +26,12 @@ import {
   formatSar,
   promoBillingNoteFor,
 } from "@/lib/pricing";
-import { useCheckout } from "@/hooks/use-payments";
+import {
+  STORE_NAMES,
+  SUBSCRIPTION_MANAGED_BY_STORE,
+  storeManagingPlan,
+} from "@/lib/store-billing";
+import { useCheckout, useSubscriptionState } from "@/hooks/use-payments";
 import { Button } from "@/components/ui/button";
 import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
@@ -63,6 +75,18 @@ export default function PayPlanPage() {
   const checkout = useCheckout();
   const { mutate: startCheckout, data: session } = checkout;
 
+  // A plan billed by the App Store / Google Play (mobile Phase 4b): this page
+  // sells nothing and shows a notice instead. Either signal is enough:
+  //   - the subscription read says `managed_by` apple / google. It runs in
+  //     parallel with the checkout, so a normal purchase never waits on it;
+  //   - the server refuses the checkout with `SUBSCRIPTION_MANAGED_BY_STORE`.
+  //     That guard is the authoritative one; the read mostly names the store.
+  // An older backend sends neither, and the page works as it always has.
+  const subscriptionRead = useSubscriptionState(Boolean(plan));
+  const managingStore = storeManagingPlan(subscriptionRead.data?.managed_by);
+  const refusedByStore =
+    checkout.error?.code === SUBSCRIPTION_MANAGED_BY_STORE;
+  const storeManaged = managingStore !== null || refusedByStore;
 
   const startedRef = useRef(false);
   const mountedRef = useRef(false);
@@ -91,15 +115,20 @@ export default function PayPlanPage() {
   // `payment_transactions` row, and React StrictMode double-invokes effects in
   // development. Without it, every dev visit to this page leaves an orphan
   // `initiated` row and a second Moyasar payment could be created against it.
+  //
+  // Skipped while the subscription read already (e.g. from the query cache)
+  // names a store. If a fresh read clears that, this effect runs again and
+  // opens the checkout then.
   useEffect(() => {
-    if (!plan || startedRef.current) return;
+    if (!plan || startedRef.current || managingStore) return;
     startedRef.current = true;
     startCheckout(plan.id);
-  }, [plan, startCheckout]);
+  }, [plan, startCheckout, managingStore]);
 
-  // Steps 2–4 — mount the form once the server has answered.
+  // Steps 2–4 — mount the form once the server has answered. Never for a
+  // store-managed plan: the notice below replaces the form's mount node.
   useEffect(() => {
-    if (!session || mountedRef.current) return;
+    if (!session || mountedRef.current || storeManaged) return;
     mountedRef.current = true;
 
     let cancelled = false;
@@ -286,7 +315,7 @@ export default function PayPlanPage() {
     return () => {
       cancelled = true;
     };
-  }, [session, requiresConsent]);
+  }, [session, requiresConsent, storeManaged]);
 
   if (!plan) {
     return (
@@ -306,6 +335,20 @@ export default function PayPlanPage() {
         </Link>
       </div>
     );
+  }
+
+  if (storeManaged) {
+    // Refused by the server before the read answered: wait for the read, so
+    // the notice names the right store instead of changing its wording.
+    if (!managingStore && subscriptionRead.isPending) {
+      return (
+        <div className="flex items-center justify-center gap-3 py-16">
+          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          <span className="text-sm text-muted-foreground">جارٍ التحميل…</span>
+        </div>
+      );
+    }
+    return <StoreManagedNotice store={managingStore} />;
   }
 
   // Wire format is a 2-dp string ("77.91") — Number() before comparing.
@@ -565,6 +608,43 @@ export default function PayPlanPage() {
           <span>{PAYMENT_TRUST_NOTE}</span>
         </p>
       </footer>
+    </div>
+  );
+}
+
+/**
+ * Shown instead of the checkout when the App Store / Google Play bill the
+ * plan. No price, no form, no pay button: the store owns every change to this
+ * plan, so the only useful thing here is where to go. The layout's header
+ * (home link + «العودة إلى الباقات») stays as the way out.
+ *
+ * `store` is null only when the server refused the checkout but the
+ * subscription read couldn't say which store; then both are named.
+ */
+function StoreManagedNotice({ store }: { store: AppStore | null }) {
+  return (
+    <div className="flex flex-col gap-8" data-testid="pay-page">
+      <section
+        className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-card px-5 py-10 text-center"
+        data-testid="pay-store-managed"
+        data-store={store ?? "unknown"}
+      >
+        <Smartphone className="h-8 w-8 text-primary" aria-hidden="true" />
+        <h1 className="text-lg font-semibold text-foreground">
+          اشتراكك يُدار من{" "}
+          {store ? (
+            <span dir="ltr">{STORE_NAMES[store]}</span>
+          ) : (
+            <>
+              <span dir="ltr">{STORE_NAMES.apple}</span> أو{" "}
+              <span dir="ltr">{STORE_NAMES.google}</span>
+            </>
+          )}
+        </h1>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          للتغيير أو الإلغاء استخدم إعدادات الاشتراكات في جهازك.
+        </p>
+      </section>
     </div>
   );
 }

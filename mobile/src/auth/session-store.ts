@@ -7,6 +7,8 @@ import { ApiError, errorMessage, MSG_UNKNOWN } from "@/api/errors";
 import { chatEngine } from "@/chat/chat-engine";
 import { queryClient } from "@/lib/query-client";
 import { useProfessionPrompt } from "@/profession/store";
+import { purchasesIdentity } from "@/purchases/identity";
+import { identifyPurchaser, resetPurchaser } from "@/purchases/sdk";
 import { unregisterPushOnSignOut } from "@/push/registration";
 import { wipePushStorage } from "@/push/storage";
 import { useComposerDrafts } from "@/stores/composer-drafts";
@@ -98,6 +100,8 @@ export const useSession = create<SessionState>((set, get) => {
     chatEngine.reset();
     useComposerDrafts.getState().clear();
     useProfessionPrompt.getState().reset();
+    // RevenueCat back to anonymous, purchases off (never throws).
+    void resetPurchaser();
     queryClient.clear();
     set({ status: "signedOut", user: null, unavailableMessage: null });
   }
@@ -120,6 +124,8 @@ export const useSession = create<SessionState>((set, get) => {
         await refreshAccessToken();
         const user = await authApi.fetchMe();
         set({ status: "signedIn", user, unavailableMessage: null });
+        // RevenueCat gets /me's opaque purchases_user_id — never user_id / the auth id.
+        void identifyPurchaser(purchasesIdentity(user));
       } catch (err) {
         if (err instanceof SessionExpiredError) {
           signedOut();
@@ -180,6 +186,8 @@ export const useSession = create<SessionState>((set, get) => {
     refreshUser: async () => {
       const user = await authApi.fetchMe();
       set({ user });
+      // Every sign-in path lands here (establishSession → refreshUser): /me's purchases_user_id.
+      if (get().status === "signedIn") void identifyPurchaser(purchasesIdentity(user));
     },
 
     saveProfession: async (group, label) => {

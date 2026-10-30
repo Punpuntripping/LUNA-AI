@@ -15,6 +15,9 @@ export interface AppConfig {
   min_supported_version: PerPlatform<string>;
   latest_version: PerPlatform<string>;
   store_urls: PerPlatform<string>;
+  /** In-app purchases switched on (`APP_IAP_ENABLED`, Phase 4b). Additive: older
+   *  backends omit it → treat as false. The app shows no buy entry point while false. */
+  iap_enabled?: boolean;
 }
 
 /** Headers every native request carries (the web sends none of them). */

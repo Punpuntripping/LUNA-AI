@@ -91,6 +91,10 @@ class ErrorCode(str, Enum):
     SUBSCRIPTION_NOT_CANCELLABLE = "SUBSCRIPTION_NOT_CANCELLABLE"  # 409 — no paid running term to cancel, or nothing to undo
     SUBSCRIPTION_ALREADY_CANCELLED = "SUBSCRIPTION_ALREADY_CANCELLED"  # 409 — renewal already opted out (never a second survey row)
 
+    # In-app purchases (mobile Phase 4b — .claude/plans/mobile/08_phase4b_build_spec.md §3)
+    SUBSCRIPTION_MANAGED_BY_STORE = "SUBSCRIPTION_MANAGED_BY_STORE"  # 409 — web checkout / cancel / reactivate refused while App Store / Google Play bills the running plan
+    APP_PURCHASES_DISABLED = "APP_PURCHASES_DISABLED"                # 403 — in-app purchases are switched off (APP_IAP_ENABLED)
+
     # Library entitlement (access tiers — Layer B refusals, all HTTP 402)
     LIBRARY_QUOTA_EXCEEDED = "LIBRARY_QUOTA_EXCEEDED"  # period allowance spent
     LIBRARY_FROZEN = "LIBRARY_FROZEN"                  # paid-era unlock, now on free
@@ -122,6 +126,12 @@ MSG_SERVICE_UNAVAILABLE = "الخدمة غير متاحة مؤقتاً، حاو�
 
 # 426 APP_UPDATE_REQUIRED (backend/app/middleware/app_version.py).
 MSG_APP_UPDATE_REQUIRED = "يلزم تحديث التطبيق إلى أحدث إصدار للمتابعة"
+
+# In-app purchases (Phase 4b). 409 SUBSCRIPTION_MANAGED_BY_STORE / 403 APP_PURCHASES_DISABLED.
+MSG_SUBSCRIPTION_MANAGED_BY_STORE = (
+    "اشتراكك يُدار من App Store أو Google Play، ويمكن تعديله من إعدادات الاشتراكات في جهازك."
+)
+MSG_APP_PURCHASES_DISABLED = "الاشتراك من التطبيق غير متاح حالياً"
 
 
 class LunaHTTPException(HTTPException):

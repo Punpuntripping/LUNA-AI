@@ -4,11 +4,18 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { streamStore, useChatError, useChatNotice, type ChatNotice } from "@/chat/stream-store";
 import { AppText } from "@/components/AppText";
 import { Icon } from "@/components/Icon";
+import { useIapEntryVisible } from "@/purchases/entry";
+import { openPaywall } from "@/purchases/open-paywall";
+import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
 
+import { noticeUpgrade } from "./notice-upgrade";
+
 // M8 — refusals and run errors for ONE conversation, above the composer.
-// The server's Arabic text only. 📏 No upgrade button, no plan names, no web
-// link (store rules — the paywall is Phase 4).
+// The server's Arabic text. 📏 Never a web link (store rules). The quota /
+// parallel-limit refusals get the web QuotaBanner's buy action («ترقية الباقة»
+// / «عرض الباقات» / «عرض باقة «القصوى»») → the in-app paywall (plan 08 §4.2),
+// only while purchase entry points are visible; otherwise no action at all.
 
 const ARABIC = /[؀-ۿ]/;
 const FALLBACK = "تعذّر إرسال رسالتك الآن — حاول مجدداً بعد قليل";
@@ -38,12 +45,14 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
   const notice = useChatNotice(conversationId);
   const error = useChatError(conversationId);
   const { colours, radius } = useTheme();
+  const entryVisible = useIapEntryVisible();
   if (!notice && !error) return null;
 
   const isError = !notice;
   const text = notice ? noticeText(notice) : (error as string);
   const bg = isError ? colours.errorBg : colours.warningBg;
   const fg = isError ? colours.errorFg : colours.warningFg;
+  const upgrade = notice && entryVisible ? noticeUpgrade(notice) : null;
 
   return (
     <View
@@ -52,9 +61,26 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
       accessibilityLiveRegion="polite"
       style={[styles.box, { backgroundColor: bg, borderRadius: radius.xl }]}
     >
-      <AppText variant="sm" style={[styles.text, { color: fg }]}>
-        {text}
-      </AppText>
+      <View style={styles.content}>
+        <AppText variant="sm" style={{ color: fg }}>
+          {text}
+        </AppText>
+        {upgrade ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={upgrade.label}
+            onPress={() => openPaywall(upgrade.reason)}
+            style={({ pressed }) => [styles.action, { opacity: pressed ? 0.7 : 1 }]}
+            testID={upgrade.reason === "quota" ? "quota-upgrade-open" : "parallel-limit-upgrade"}
+          >
+            <View style={[styles.actionPill, { borderColor: withAlpha(fg, 0.3), borderRadius: radius.md }]}>
+              <AppText variant="xs" weight={600} style={{ color: fg }}>
+                {upgrade.label}
+              </AppText>
+            </View>
+          </Pressable>
+        ) : null}
+      </View>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="إغلاق"
@@ -72,7 +98,10 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
 
 const styles = StyleSheet.create({
   box: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 8 },
-  text: { flex: 1 },
+  content: { flex: 1, gap: 4 },
+  // 44dp touch target around a compact outline pill (web: outline sm button).
+  action: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start", marginBottom: -8 },
+  actionPill: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 4 },
   // 44×44 touch target around the 16dp glyph; the negative margin gives the
   // extra 14dp back so the banner's layout is unchanged. (A plain hitSlop
   // would poke outside the banner, where Android drops the touch.)

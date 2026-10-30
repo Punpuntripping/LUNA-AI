@@ -10,12 +10,14 @@ import type {
   PaymentMethodState,
   PaymentRefundResponse,
   PaymentVerifyResponse,
+  SubscriptionState,
 } from "@/types";
 
 export const paymentKeys = {
   all: ["payments"] as const,
   history: () => [...paymentKeys.all, "history"] as const,
   method: () => [...paymentKeys.all, "method"] as const,
+  subscription: () => [...paymentKeys.all, "subscription"] as const,
 };
 
 /** What "no card on file" looks like — the shape `DELETE` leaves behind, and
@@ -64,6 +66,32 @@ export function useCheckout() {
   return useMutation<PaymentCheckoutResponse, ApiClientError, string>({
     mutationFn: (planId: string) => paymentsApi.checkout(planId),
     // A checkout inserts a row — never retried automatically.
+    retry: false,
+  });
+}
+
+/**
+ * `GET /payments/subscription` for `/pay`: which store, if any, bills the
+ * running plan (`managed_by`, mobile Phase 4b).
+ *
+ * Fails quiet to `null`. A failed read or an older backend must never block a
+ * purchase, and the server refuses checkout for a store-managed plan anyway
+ * (`SUBSCRIPTION_MANAGED_BY_STORE`). This read only lets the page name the
+ * right store and skip the checkout when the answer is already known.
+ * Not refetched on focus: the page decides once per visit.
+ */
+export function useSubscriptionState(enabled: boolean) {
+  return useQuery<SubscriptionState | null>({
+    queryKey: paymentKeys.subscription(),
+    queryFn: async () => {
+      try {
+        return await paymentsApi.getSubscription();
+      } catch {
+        return null;
+      }
+    },
+    enabled,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 }

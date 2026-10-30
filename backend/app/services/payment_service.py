@@ -138,6 +138,18 @@ Additive keys appear whatever the flag (``promo: null``, ``offer_*: null``,
 ``reason: null``, ``months``), a credited row stamps ``credit_basis = 'price'``
 with the flag off, and ``promo_checkout_price`` is asked on every checkout, so
 an RPC failure is a 503 even with the flag off.
+
+In-app purchases (mobile Phase 4b, `.claude/plans/mobile/08_phase4b_build_spec.md`
+§3): migration 194 lets ``payment_transactions.provider`` be ``apple`` /
+``google`` / ``test_store``. Apple and Google are merchant of record for those
+rows, so this module treats ONLY ``provider = 'moyasar'`` rows as its own:
+history, refunds, receipts, the paid path and the funding-cash read all skip
+or refuse the rest, and checkout refuses 409 while a store bills the running
+plan. A web payment refunded after a store took the plan over (B5 crossover)
+is recorded as refunded but never revokes the grant or releases the seat
+(``_store_crossover``). No new column is read here, and the one new table
+(``store_crossover_refunds``) is read defensively, so nothing depends on 194
+being applied.
 """
 from __future__ import annotations
 
@@ -302,6 +314,11 @@ REFUND_WINDOW_CLOSED_AR = "انتهت مهلة الاسترداد (24 ساعة).
 REFUND_NOT_PAID_AR = "لا يمكن استرداد عملية غير مكتملة"
 REFUND_ALREADY_AR = "تم استرداد هذه العملية من قبل"
 REFUND_NOT_REFUNDABLE_AR = "اشتراك الشهر الأول بسعر العرض غير قابل للاسترداد"
+REFUND_STORE_PAYMENT_AR = "تمّت هذه العملية عبر App Store أو Google Play، ويُطلب استردادها من المتجر نفسه"
+REFUND_CROSSOVER_AR = (
+    "يُعاد إليك المبلغ غير المستخدم من هذه العملية تلقائياً بعد اشتراكك من التطبيق. "
+    "للمساعدة تواصل معنا على support@rayhanai.com"
+)
 REFUND_FAILED_AR = "تعذّر تنفيذ الاسترداد، تواصل معنا على support@rayhanai.com"
 REFUND_SUPERSEDED_AR = (
     "لا يمكن استرداد هذه العملية لأن قيمتها استُخدمت كخصم في ترقية أحدث. "
@@ -736,6 +753,33 @@ _TXN_COLUMNS = (
     # reason and under the same "192 first" rule.
     "credit_basis"
 )
+
+
+def _is_moyasar_row(row: Optional[dict]) -> bool:
+    """Is this OUR payment? (Phase 4b) Store rows (apple / google / test_store,
+    migration 194) belong to the store: no receipt, no refund, no grant from
+    this module. Strict on purpose — every row this backend inserts says
+    'moyasar', so a NULL provider is not one of ours either."""
+    return bool(row) and (row or {}).get("provider") == PROVIDER
+
+
+async def _send_payment_receipt(supabase: SupabaseClient, row: dict) -> None:
+    """``send_payment_receipt`` for a Moyasar row only. The store is merchant of
+    record for its own rows and issues their receipts (Phase 4b)."""
+    if not _is_moyasar_row(row):
+        logger.warning("payment receipt skipped: payment=%s provider=%r is not ours",
+                       row.get("payment_id"), row.get("provider"))
+        return
+    await send_payment_receipt(supabase, row)
+
+
+async def _send_refund_receipt(supabase: SupabaseClient, row: dict) -> None:
+    """``send_refund_receipt`` for a Moyasar row only (see above)."""
+    if not _is_moyasar_row(row):
+        logger.warning("refund receipt skipped: payment=%s provider=%r is not ours",
+                       row.get("payment_id"), row.get("provider"))
+        return
+    await send_refund_receipt(supabase, row)
 
 
 def _fetch_plans(supabase: SupabaseClient, plan_ids: list[str]) -> dict[str, dict]:
@@ -1482,8 +1526,15 @@ def _locate_transaction(supabase: SupabaseClient, fetched: dict) -> Optional[dic
         candidate = metadata.get("payment_id")
         if candidate and _is_uuid(candidate):
             row = _get_transaction(supabase, str(candidate))
-            if row:
+            if row and _is_moyasar_row(row):
                 return row
+            if row:
+                # A Moyasar payment naming a store row (Phase 4b) must never
+                # settle it: that would mark it paid (a receipt_no) and grant.
+                logger.warning(
+                    "Moyasar payment %s names payment=%s, a %r row — not ours",
+                    fetched.get("id"), candidate, row.get("provider"),
+                )
     ref = fetched.get("id")
     if ref and _is_uuid(ref):
         return _get_transaction_by_ref(supabase, str(ref))
@@ -1658,10 +1709,14 @@ def _revoke_plan_grant(supabase: SupabaseClient, payment_id: str) -> str:
 
 
 def _list_transactions(supabase: SupabaseClient, user_id: str) -> list[dict]:
+    # Moyasar rows only (Phase 4b): /history is OUR receipts list, and the store
+    # owns its own receipts and refunds. The M-1 sibling scan reads the same
+    # window, which is right — a store row never carries an upgrade credit.
     res = (
         supabase.table("payment_transactions")
         .select(_TXN_COLUMNS)
         .eq("user_id", user_id)
+        .eq("provider", PROVIDER)
         .order("created_at", desc=True)
         .limit(HISTORY_LIMIT)
         .execute()
@@ -1852,6 +1907,11 @@ def _funding_payment_cash(
     paid 19.90 is credited a share of 19.90; someone whose own purchase was
     already discounted by a credit is credited a share of what they actually
     paid for that term, which is what makes credits impossible to chain.
+
+    Moyasar rows only (Phase 4b): this values a WEB term — the upgrade credit,
+    and the store side's web → app crossover refund, which runs after the store
+    row for the same plan may already be granted. A store row's cash was never
+    ours to credit or refund.
     """
     if not user_id or not plan_id:
         return None
@@ -1860,6 +1920,7 @@ def _funding_payment_cash(
         .select("payment_id, amount_sar, status, paid_at, fulfilled_at, revoked_at")
         .eq("user_id", str(user_id))
         .eq("plan_id", str(plan_id))
+        .eq("provider", PROVIDER)
         .eq("status", "paid")
         .order("paid_at", desc=True)
         .limit(FUNDING_LOOKBACK)
@@ -2012,6 +2073,13 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
     settings = get_settings()
 
     subscription = await run_db(_fetch_subscription, supabase, user_id)
+    # App Store / Google Play bill the running plan (Phase 4b, B6): selling over
+    # it would bill the same user twice. Refused before anything is priced or
+    # written; a lapsed store plan no longer blocks.
+    if subscription_service.is_store_managed(subscription):
+        logger.info("checkout refused: user=%s plan is billed by %s",
+                    user_id, (subscription or {}).get("source"))
+        raise subscription_service.store_managed_error()
     current_plan_id = (subscription or {}).get("plan_id")
     plans = await run_db(_fetch_plans, supabase, [plan_id, current_plan_id])
     customer = await run_db(_fetch_customer_identity, supabase, user_id)
@@ -2563,8 +2631,37 @@ def _revalidate_credited_charge(supabase: SupabaseClient, row: dict) -> dict:
     return verdict
 
 
+# Phase 4b (B6): a Moyasar payment that settles while App Store / Google Play
+# bill the running plan — the checkout opened before the store purchase landed.
+# Granting would write source='payment' over the store's plan and bill the user
+# twice, so the money is held exactly like a stale credit (below).
+HOLD_REASON_STORE_MANAGED = "store_managed_at_settlement"
+
+
+def _warn_store_managed_at_settlement(
+    payment_id: Any, user_id: Any, plan_id: Any, store: Any, path: str
+) -> None:
+    """The owner's signal to refund or decide. Ids only; never raises."""
+    logger.warning(
+        "payment.store_managed_at_settlement: payment=%s user=%s plan=%s store=%s path=%s",
+        payment_id, user_id, plan_id, store, path,
+    )
+    try:
+        _logfire.warning(
+            "payment.store_managed_at_settlement",
+            payment_id=str(payment_id), user_id=str(user_id), plan_id=plan_id,
+            store=store, path=path,
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never touch the money path
+        pass
+
+
 async def _hold_for_review(supabase: SupabaseClient, row: dict, verdict: dict) -> dict:
     """Money is in and the discount is not owed: hold the grant for an operator.
+
+    Also the hold for ``HOLD_REASON_STORE_MANAGED`` (Phase 4b): money is in and
+    a store bills the plan. Same state, same 24h self-refund, its own audit
+    event (``grant_held_store_managed``).
 
     WHY HOLD RATHER THAN GRANT SOMETHING (the decision this function is):
 
@@ -2591,16 +2688,27 @@ async def _hold_for_review(supabase: SupabaseClient, row: dict, verdict: dict) -
     would only burn Moyasar's 5 attempts.
     """
     payment_id = row["payment_id"]
+    store_hold = verdict.get("reason") == HOLD_REASON_STORE_MANAGED
 
-    logger.error(
-        "GRANT HELD — upgrade credit no longer owed: payment=%s user=%s plan=%s "
-        "paid=%s expected_now=%s credit_stamped=%s credit_owed_now=%s reason=%s. "
-        "Money IS in; the row stays paid + unfulfilled for reconciliation and the "
-        "customer can self-serve refund it inside 24h.",
-        payment_id, row.get("user_id"), row.get("plan_id"), verdict.get("paid_sar"),
-        verdict.get("expected_sar"), _money(row.get("upgrade_credit_sar") or 0),
-        verdict.get("credit_owed_sar"), verdict.get("reason"),
-    )
+    if store_hold:
+        logger.error(
+            "GRANT HELD — a store bills this user's plan: payment=%s user=%s plan=%s "
+            "paid=%s store=%s. Granting would move the plan back to the web and bill "
+            "the user twice. Money IS in; the row stays paid + unfulfilled and the "
+            "customer can self-serve refund it inside 24h.",
+            payment_id, row.get("user_id"), row.get("plan_id"),
+            _money(row.get("amount_sar")), verdict.get("store_source"),
+        )
+    else:
+        logger.error(
+            "GRANT HELD — upgrade credit no longer owed: payment=%s user=%s plan=%s "
+            "paid=%s expected_now=%s credit_stamped=%s credit_owed_now=%s reason=%s. "
+            "Money IS in; the row stays paid + unfulfilled for reconciliation and the "
+            "customer can self-serve refund it inside 24h.",
+            payment_id, row.get("user_id"), row.get("plan_id"), verdict.get("paid_sar"),
+            verdict.get("expected_sar"), _money(row.get("upgrade_credit_sar") or 0),
+            verdict.get("credit_owed_sar"), verdict.get("reason"),
+        )
 
     await run_db(
         write_audit_log,
@@ -2610,7 +2718,7 @@ async def _hold_for_review(supabase: SupabaseClient, row: dict, verdict: dict) -
         resource_type="payment_transaction",
         resource_id=payment_id,
         metadata={
-            "event": "grant_held_credit_stale",
+            "event": "grant_held_store_managed" if store_hold else "grant_held_credit_stale",
             "plan_id": row.get("plan_id"),
             "amount_sar": _money(row.get("amount_sar")),
             "expected_sar": verdict.get("expected_sar"),
@@ -2618,13 +2726,14 @@ async def _hold_for_review(supabase: SupabaseClient, row: dict, verdict: dict) -
             "credit_owed_sar": verdict.get("credit_owed_sar"),
             "reason": verdict.get("reason"),
             "provider_ref": row.get("provider_ref"),
+            **({"store_source": verdict.get("store_source")} if store_hold else {}),
         },
     )
 
     # The receipt still goes out: there is a charge on the customer's card, and
     # a charge with no receipt is worse than one whose plan is pending. It says
     # only "we received this amount" — receipt_service claims no entitlement.
-    await send_payment_receipt(supabase, row)
+    await _send_payment_receipt(supabase, row)
 
     return {
         "status": "paid",
@@ -2707,6 +2816,19 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     """
     payment_id = row["payment_id"]
 
+    if not _is_moyasar_row(row):
+        # A store row (Phase 4b) is the store's: writing status='paid' here
+        # would also draw a receipt_no (114's trigger). Nothing is written.
+        logger.error("paid path refused for payment=%s: provider=%r is not ours",
+                     payment_id, row.get("provider"))
+        return {
+            "status": row.get("status"),
+            "payment_id": payment_id,
+            "granted": False,
+            "plan_id": row.get("plan_id"),
+            "expires_at": None,
+        }
+
     if row.get("status") == "refunded":
         logger.warning("paid event for an already-refunded payment=%s — ignored", payment_id)
         return {
@@ -2727,6 +2849,25 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
 
     updated = await run_db(_update_transaction, supabase, payment_id, patch) or {**row, **patch}
     state = {**row, **(updated or {})}
+
+    # A store started billing this user after the checkout opened (Phase 4b,
+    # B6): hold, never grant. A row already fulfilled is a replay of a grant
+    # made before the store took over — grant_plan no-ops on it, so it passes.
+    if not row.get("fulfilled_at") and row.get("user_id"):
+        current = await run_db(_fetch_subscription, supabase, str(row["user_id"]))
+        if subscription_service.is_store_managed(current):
+            store = (current or {}).get("source")
+            _warn_store_managed_at_settlement(
+                payment_id, row.get("user_id"), row.get("plan_id"), store, "paid"
+            )
+            return await _hold_for_review(supabase, state, {
+                "ok": False,
+                "reason": HOLD_REASON_STORE_MANAGED,
+                "paid_sar": _money(row.get("amount_sar")),
+                "expected_sar": None,
+                "credit_owed_sar": None,
+                "store_source": store,
+            })
 
     # The money is recorded BEFORE this check and the check never unrecords it:
     # a discount that stopped being owed is a fulfilment problem, never a reason
@@ -2837,7 +2978,7 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # إيصال دفع — plain receipt email, NO tax language (receipt_service owns
     # the rules). Self-claiming (at-most-once across verify/webhook races) and
     # never raises — a lost email must not fail a payment.
-    await send_payment_receipt(supabase, updated)
+    await _send_payment_receipt(supabase, updated)
 
     # X Conversions API — Purchase for an X-ad signup (migration 172, X6).
     # FIRST purchase only (claim_x_first_purchase), renewals never; the send is
@@ -2907,19 +3048,137 @@ async def _mark_failed(supabase: SupabaseClient, row: dict, fetched: dict) -> di
     }
 
 
+# ── B5 web → app crossover (Phase 4b, spec §2.2 step 7) ─────────────────────
+#
+# A web payment refunded AFTER a store took the subscription over: the
+# crossover refund of the unused web value (automatic, or the owner's by hand
+# in the Moyasar dashboard), or any other refund of a web payment while a store
+# bills the plan. The refund is recorded as always (row, receipt), but
+# revoke_plan_grant and the seat release are SKIPPED — they would subtract days
+# from, or restore a plan over, the store subscription, and release the seat
+# the store purchase now holds.
+EVENT_REFUND_AFTER_STORE_CROSSOVER = "payment.refund_after_store_crossover"
+REVOKE_ACTION_STORE_CROSSOVER = "skipped_store_crossover"
+
+
+def _crossover_rows(supabase: SupabaseClient, payment_id: str) -> list[dict]:
+    """``store_crossover_refunds`` rows naming this web payment. Sync, never
+    raises: the table only exists after 194, and before it there are none."""
+    try:
+        res = (
+            supabase.table("store_crossover_refunds")
+            .select("id, status, decided_at")
+            .eq("web_payment_id", str(payment_id))
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("store_crossover_refunds unreadable for payment=%s (reading none): %s",
+                       payment_id, exc)
+        return []
+    return [r for r in (getattr(res, "data", None) or []) if isinstance(r, dict)]
+
+
+def _store_crossover(supabase: SupabaseClient, row: dict) -> Optional[dict]:
+    """Has a store taken this payment's subscription over? Sync.
+
+    None = no: the refund unwinds the grant exactly as before. Otherwise
+    ``{"store": <running store source or None>, "crossovers": [...]}`` — a
+    running store plan, OR a crossover row for this payment, is enough.
+    """
+    crossovers = _crossover_rows(supabase, row["payment_id"])
+    user_id = row.get("user_id")
+    current = _fetch_subscription(supabase, str(user_id)) if user_id else None
+    store_managed = subscription_service.is_store_managed(current)
+    if not crossovers and not store_managed:
+        return None
+    return {
+        "store": (current or {}).get("source") if store_managed else None,
+        "crossovers": crossovers,
+    }
+
+
+def _settle_crossovers(supabase: SupabaseClient, crossovers: list[dict], provider_ref: Any) -> int:
+    """``pending`` → ``refunded`` for the crossover rows this refund settles.
+    Conditional on ``status='pending'`` so a decided row is never rewritten.
+    Sync, never raises (a missing table is a no-op). Returns rows settled."""
+    settled = 0
+    for c in crossovers:
+        if c.get("status") != "pending" or not c.get("id"):
+            continue
+        try:
+            res = (
+                supabase.table("store_crossover_refunds")
+                .update({"status": "refunded", "decided_at": _now_iso(),
+                         "provider_ref": provider_ref})
+                .eq("id", c["id"])
+                .eq("status", "pending")
+                .execute()
+            )
+            settled += len(getattr(res, "data", None) or [])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not settle crossover=%s: %s", c.get("id"), exc)
+    return settled
+
+
+def _log_refund_after_crossover(
+    payment_id: Any, user_id: Any, crossover: dict, path: str, settled: int = 0
+) -> None:
+    """Operator signal; ids only, never raises."""
+    logger.warning(
+        "%s: payment=%s user=%s store=%s crossover_rows=%d settled=%d path=%s — "
+        "refund recorded; grant revoke and seat release SKIPPED",
+        EVENT_REFUND_AFTER_STORE_CROSSOVER, payment_id, user_id, crossover.get("store"),
+        len(crossover.get("crossovers") or []), settled, path,
+    )
+    try:
+        _logfire.warning(
+            EVENT_REFUND_AFTER_STORE_CROSSOVER,
+            payment_id=str(payment_id), user_id=str(user_id), store=crossover.get("store"),
+            crossover_rows=len(crossover.get("crossovers") or []), settled=settled, path=path,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _provider_refunded_sar(fetched: dict) -> Optional[str]:
+    """Moyasar's own cumulative ``refunded`` (halalas) as a SAR string, or None."""
+    value = fetched.get("refunded") if isinstance(fetched, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return _money(Decimal(value) / Decimal(100))
+
+
 async def _mark_refunded(supabase: SupabaseClient, row: dict, fetched: dict) -> dict:
     """Provider-side refund (webhook path — the self-serve route stamps its own
     fee columns first, so this then finds the row already refunded)."""
     payment_id = row["payment_id"]
+    crossover = await run_db(_store_crossover, supabase, row)
     # status='refunded' MUST be stamped before the RPC — revoke_plan_grant
     # raises 'payment_not_refunded' on a row that still says paid.
+    patch: dict[str, Any] = {}
     if row.get("status") != "refunded":
-        await run_db(
-            _update_transaction,
-            supabase,
-            payment_id,
-            {"status": "refunded", "raw_payload": fetched},
+        patch = {"status": "refunded", "raw_payload": fetched}
+        # A crossover refund is PARTIAL (the unused value): record how much from
+        # the provider's own figure, so the receipt and the store side's
+        # "remaining" read are right.
+        refunded_sar = _provider_refunded_sar(fetched) if crossover is not None else None
+        if refunded_sar is not None and row.get("refunded_amount_sar") is None:
+            patch["refunded_amount_sar"] = refunded_sar
+        await run_db(_update_transaction, supabase, payment_id, patch)
+
+    if crossover is not None:
+        settled = await run_db(
+            _settle_crossovers, supabase, crossover["crossovers"], fetched.get("id")
         )
+        _log_refund_after_crossover(payment_id, row.get("user_id"), crossover, "provider", settled)
+        await _send_refund_receipt(supabase, {**row, **patch, "status": "refunded"})
+        return {
+            "status": "refunded",
+            "payment_id": payment_id,
+            "revoked": False,
+            "revoke_action": REVOKE_ACTION_STORE_CROSSOVER,
+        }
+
     action = await run_db(_revoke_plan_grant, supabase, payment_id)
     logger.info("payment refunded: payment=%s revoke_action=%s", payment_id, action)
 
@@ -2937,7 +3196,7 @@ async def _mark_refunded(supabase: SupabaseClient, row: dict, fetched: dict) -> 
 
     # إيصال استرداد — self-claiming, so if the self-serve route already sent
     # it this is a no-op. Never raises.
-    await send_refund_receipt(supabase, {**row, "status": "refunded"})
+    await _send_refund_receipt(supabase, {**row, "status": "refunded"})
 
     return {
         "status": "refunded",
@@ -3179,6 +3438,15 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
             status_code=404, code=ErrorCode.PAYMENT_NOT_FOUND, detail=PAYMENT_NOT_FOUND_AR
         )
 
+    # An App Store / Google Play payment is refunded by the store, never through
+    # Moyasar (Phase 4b). Before the status checks, so the answer is the reason.
+    if not _is_moyasar_row(row):
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.PAYMENT_NOT_REFUNDABLE,
+            detail=REFUND_STORE_PAYMENT_AR,
+        )
+
     status = row.get("status")
     if status == "refunded":
         raise LunaHTTPException(
@@ -3234,6 +3502,21 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
             status_code=409,
             code=ErrorCode.PAYMENT_REFUND_WINDOW_CLOSED,
             detail=REFUND_SUPERSEDED_AR,
+        )
+
+    # ── B5 crossover (Phase 4b), decided BEFORE any money moves ────────────
+    # A live crossover row means the unused value is being returned already; a
+    # self-serve refund on top would pay it out twice. Otherwise, if a store
+    # bills the plan now, the refund proceeds but must not touch the store's
+    # subscription or seat (see _mark_refunded).
+    crossover = await run_db(_store_crossover, supabase, row)
+    if crossover is not None and any(
+        c.get("status") != "skipped" for c in crossover["crossovers"]
+    ):
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.PAYMENT_NOT_REFUNDABLE,
+            detail=REFUND_CROSSOVER_AR,
         )
 
     provider_ref = row.get("provider_ref")
@@ -3292,20 +3575,26 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
         },
     ) or {**row, "status": "refunded"}
 
-    # Only now — the RPC refuses a row that is not yet 'refunded'.
-    revoke_action = await run_db(_revoke_plan_grant, supabase, payment_id)
+    if crossover is not None:
+        # A store bills the plan now (Phase 4b): the money is back, and the
+        # store's subscription and seat are left alone.
+        revoke_action = REVOKE_ACTION_STORE_CROSSOVER
+        _log_refund_after_crossover(payment_id, user_id, crossover, "self_serve")
+    else:
+        # Only now — the RPC refuses a row that is not yet 'refunded'.
+        revoke_action = await run_db(_revoke_plan_grant, supabase, payment_id)
 
-    # A refund releases the seat and voids the status (early_adopters.md §1.5) —
-    # they may buy back in while seats remain. Same never-raises posture as the
-    # revoke above: the money is already back with the customer, so nothing here
-    # may turn a completed refund into an error.
-    await run_db(
-        subscription_service.release_early_adopter_seat,
-        supabase,
-        user_id,
-        reason=subscription_service.RELEASE_REASON_REFUND,
-        plan_id=row.get("plan_id"),
-    )
+        # A refund releases the seat and voids the status (early_adopters.md
+        # §1.5) — they may buy back in while seats remain. Same never-raises
+        # posture as the revoke above: the money is already back with the
+        # customer, so nothing here may turn a completed refund into an error.
+        await run_db(
+            subscription_service.release_early_adopter_seat,
+            supabase,
+            user_id,
+            reason=subscription_service.RELEASE_REASON_REFUND,
+            plan_id=row.get("plan_id"),
+        )
 
     await run_db(
         write_audit_log,
@@ -3329,7 +3618,7 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     )
 
     # إيصال استرداد — self-claiming + never raises (see receipt_service).
-    await send_refund_receipt(supabase, updated)
+    await _send_refund_receipt(supabase, updated)
 
     summary = transaction_summary(updated)
     summary["revoked"] = revoke_action in REVOKE_ACTIONS_OK

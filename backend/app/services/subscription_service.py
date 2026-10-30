@@ -61,6 +61,15 @@ Note there is NO ``status`` column on ``user_subscriptions`` (migration 091
 dropped it — it exists only on the ``user_subscriptions_live`` VIEW, derived at
 read time). Active-ness is derived here from ``expires_at``, exactly as
 ``payment_service._fetch_subscription`` does.
+
+IN-APP PURCHASES (mobile Phase 4b, `.claude/plans/mobile/08_phase4b_build_spec.md`
+§3, B6) ─────────────────────────────────────────────────────────────────────
+A running plan whose ``source`` is ``apple`` / ``google`` / ``test_store`` is
+billed by the store (migration 194). The web cannot cancel, reactivate or sell
+over it (409 ``SUBSCRIPTION_MANAGED_BY_STORE``), and ``GET /subscription``
+says who bills it (``managed_by``). ``store_billing_issue_at`` is 194's column,
+so it is read on its own and only for a store row: a backend ahead of 194 never
+selects it.
 """
 from __future__ import annotations
 
@@ -70,7 +79,12 @@ from typing import Any, Optional
 
 from supabase import Client as SupabaseClient
 
-from backend.app.errors import ErrorCode, LunaHTTPException, MSG_SERVICE_UNAVAILABLE
+from backend.app.errors import (
+    ErrorCode,
+    LunaHTTPException,
+    MSG_SERVICE_UNAVAILABLE,
+    MSG_SUBSCRIPTION_MANAGED_BY_STORE,
+)
 from backend.app.services.audit_service import write_audit_log
 from shared.db.run import run_db
 
@@ -95,6 +109,19 @@ COMMENT_MAX_CHARS = 2000
 # manual / signup grants expire on their own and renew nothing, so a cancel
 # button on them is noise at best and an implied refund promise at worst.
 PAID_SOURCE = "payment"
+
+# ── In-app purchases (Phase 4b) ──────────────────────────────────────────────
+# `source` values the store webhook writes (194). test_store is RevenueCat's
+# Test Store — QA accounts only, no money.
+STORE_SOURCES: frozenset[str] = frozenset({"apple", "google", "test_store"})
+
+# Sources where money moved for the running plan (`resolve_paid_activated_at`).
+# Apple and Google are real purchases; the Test Store is not.
+PAID_ACTIVATION_SOURCES: frozenset[str] = frozenset({PAID_SOURCE, "apple", "google"})
+
+# `managed_by` on GET /subscription, per running source. test_store is absent on
+# purpose (→ null): the contract's ManagedBy has no Test Store value.
+MANAGED_BY_SOURCE: dict[str, str] = {PAID_SOURCE: "moyasar", "apple": "apple", "google": "google"}
 
 # Plans that never represent a customer purchase, whatever `source` says. `dev`
 # is an internal grant AND a plan the owner runs real test checkouts against —
@@ -182,6 +209,27 @@ def _fetch_subscription(supabase: SupabaseClient, user_id: str) -> Optional[dict
     )
     rows = getattr(res, "data", None) or []
     return rows[0] if rows else None
+
+
+def _fetch_store_billing_issue(supabase: SupabaseClient, user_id: str) -> bool:
+    """``store_billing_issue_at IS NOT NULL`` (194) — Apple billing retry / Google
+    account hold. Its own query, so the shared column list stays pre-194, and
+    never raises: any failure (42703 included) reads False, a missing line on
+    the settings screen rather than a 500."""
+    try:
+        res = (
+            supabase.table("user_subscriptions")
+            .select("store_billing_issue_at")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("store_billing_issue_at unreadable for user=%s (reading False): %s",
+                       user_id, exc)
+        return False
+    rows = getattr(res, "data", None) or []
+    return bool(rows and isinstance(rows[0], dict) and rows[0].get("store_billing_issue_at"))
 
 
 def _fetch_plan_name(supabase: SupabaseClient, plan_id: Optional[str]) -> Optional[str]:
@@ -311,6 +359,34 @@ def _is_cancellable(row: Optional[dict]) -> bool:
     return bool(row and row.get("source") == PAID_SOURCE and _term_is_running(row))
 
 
+def is_store_managed(row: Optional[dict]) -> bool:
+    """Is the running plan billed by App Store / Google Play (or the Test Store)?
+
+    Public because ``payment_service.create_checkout`` refuses on the same
+    predicate. A lapsed store row is NOT managed: the user may buy on the web.
+    """
+    return bool(row and row.get("source") in STORE_SOURCES and _term_is_running(row))
+
+
+def managed_by(row: Optional[dict]) -> Optional[str]:
+    """``"moyasar"`` / ``"apple"`` / ``"google"`` for a running plan billed that
+    way, else None (no running plan, a code / manual / signup grant, or the
+    Test Store)."""
+    if not _term_is_running(row):
+        return None
+    return MANAGED_BY_SOURCE.get(str((row or {}).get("source") or ""))
+
+
+def store_managed_error() -> LunaHTTPException:
+    """409 SUBSCRIPTION_MANAGED_BY_STORE — one instance shape for checkout,
+    cancel and reactivate."""
+    return LunaHTTPException(
+        status_code=409,
+        code=ErrorCode.SUBSCRIPTION_MANAGED_BY_STORE,
+        detail=MSG_SUBSCRIPTION_MANAGED_BY_STORE,
+    )
+
+
 def resolve_paid_activated_at(row: Optional[dict]) -> Optional[datetime]:
     """WHEN this account last activated a paid plan **by paying for it** — or
     None, which is the answer for the overwhelming majority of accounts.
@@ -327,9 +403,10 @@ def resolve_paid_activated_at(row: Optional[dict]) -> Optional[datetime]:
 
     Three walls, all of which must hold:
 
-    * ``source == 'payment'`` — money actually moved. Deliberately the SAME
-      constant the cancel flow gates on: code / marketing / manual / signup
-      grants are not purchases there and are not purchases here either.
+    * ``source`` in ``PAID_ACTIVATION_SOURCES`` — money actually moved: a web
+      payment, or an App Store / Google Play purchase (Phase 4b). Code /
+      marketing / manual / signup grants are not purchases, and neither is the
+      RevenueCat Test Store.
     * the plan is a customer plan — ``dev`` is excluded by name, because the
       owner does test the real checkout against it and a test purchase must
       not look like a customer's first buy.
@@ -344,7 +421,7 @@ def resolve_paid_activated_at(row: Optional[dict]) -> Optional[datetime]:
     later of the two makes this "the last time money landed on this
     subscription" rather than "the first time".
     """
-    if not row or row.get("source") != PAID_SOURCE:
+    if not row or row.get("source") not in PAID_ACTIVATION_SOURCES:
         return None
     if row.get("plan_id") in NON_CUSTOMER_PLAN_IDS:
         return None
@@ -362,14 +439,21 @@ def _state_payload(
     row: Optional[dict],
     plan_name_ar: Optional[str],
     early_adopter: Optional[dict] = None,
+    *,
+    store_billing_issue: bool = False,
 ) -> dict:
     return {
         "plan_id": (row or {}).get("plan_id"),
         "plan_name_ar": plan_name_ar,
         "expires_at": (row or {}).get("expires_at"),
         "source": (row or {}).get("source"),
+        # Never true for a store row: the store owns cancellation (Phase 4b).
         "cancellable": _is_cancellable(row),
         "renewal_cancelled_at": (row or {}).get("renewal_cancelled_at"),
+        # Phase 4b, additive: who bills the running plan, and whether the store
+        # reports a billing problem on it.
+        "managed_by": managed_by(row),
+        "store_billing_issue": bool(store_billing_issue),
         # المشتركون الأوائل — the caller's OWN membership and nothing else. There
         # is no seat count, no seat total and no closing date on this payload (or
         # on any other): the remaining count never leaves the server (§1.10). The
@@ -389,7 +473,12 @@ async def get_subscription(supabase: SupabaseClient, user_id: str) -> dict:
     row = await run_db(_fetch_subscription, supabase, user_id)
     plan_name_ar = await run_db(_fetch_plan_name, supabase, (row or {}).get("plan_id"))
     seat = await run_db(early_adopter_status, supabase, user_id)
-    return _state_payload(row, plan_name_ar, seat)
+    billing_issue = (
+        await run_db(_fetch_store_billing_issue, supabase, user_id)
+        if is_store_managed(row)
+        else False
+    )
+    return _state_payload(row, plan_name_ar, seat, store_billing_issue=billing_issue)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -413,8 +502,9 @@ async def cancel_renewal(
 ) -> dict:
     """Record the user's opt-out of renewal + their exit-survey answer.
 
-    Guards, in order: a known reason → a paid subscription with a running term →
-    not already cancelled. Then the flag, then the survey.
+    Guards, in order: a known reason → not billed by a store → a paid
+    subscription with a running term → not already cancelled. Then the flag,
+    then the survey.
 
     Returns the same payload as ``get_subscription`` so the dialog can render
     the cancelled state straight from the response.
@@ -425,6 +515,9 @@ async def cancel_renewal(
         )
 
     row = await run_db(_fetch_subscription, supabase, user_id)
+    if is_store_managed(row):
+        # The store bills it, so only the store can stop it (Phase 4b, B6).
+        raise store_managed_error()
     if not _is_cancellable(row):
         raise LunaHTTPException(
             status_code=409,
@@ -529,11 +622,15 @@ async def cancel_renewal(
 async def reactivate_renewal(supabase: SupabaseClient, user_id: str) -> dict:
     """Undo a cancellation. Free by construction — no money moved either way.
 
-    Guards: the flag is set, and the term has not already ended. Reactivating a
-    term that already lapsed would be a lie — the plan is gone and only a new
-    purchase brings it back.
+    Guards: not billed by a store, the flag is set, and the term has not
+    already ended. Reactivating a term that already lapsed would be a lie — the
+    plan is gone and only a new purchase brings it back.
     """
     row = await run_db(_fetch_subscription, supabase, user_id)
+    if is_store_managed(row):
+        # A store row's renewal_cancelled_at is the store's (webhook); only
+        # the store's own UNCANCELLATION may clear it (Phase 4b, B6).
+        raise store_managed_error()
     if not row or not row.get("renewal_cancelled_at"):
         raise LunaHTTPException(
             status_code=409,
@@ -632,6 +729,10 @@ def clear_renewal_cancellation(supabase: SupabaseClient, user_id: str) -> bool:
         row = _fetch_subscription(supabase, user_id)
         if not row or not row.get("renewal_cancelled_at"):
             return False                       # the common case: nothing to do
+        if is_store_managed(row):
+            # The store's CANCELLATION set it (Phase 4b); a replayed web
+            # payment must not undo the store's own state.
+            return False
         _write_renewal_flag(supabase, user_id, None)
         logger.info("renewal opt-out cleared by a new purchase: user=%s", user_id)
         return True

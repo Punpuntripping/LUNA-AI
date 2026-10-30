@@ -1,0 +1,59 @@
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import type { SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
+
+import { noticeUpgrade } from "../notice-upgrade";
+
+function quota(over: Partial<SSEQuotaExceeded> = {}): SSEQuotaExceeded {
+  return {
+    meter: "plan",
+    period: "daily",
+    used: 20,
+    limit: 20,
+    resets_at: "2026-10-29T00:00:00Z",
+    message_ar: "وصلت إلى الحد اليومي",
+    plan_id: "pro",
+    upgrade_options: ["max"],
+    ...over,
+  };
+}
+
+function parallel(upgrade_plan: "max" | null): SSEParallelLimit {
+  return { detail: "وصلت إلى الحد", limit: 1, running: 1, running_conversation_ids: ["a"], upgrade_plan };
+}
+
+describe("noticeUpgrade", () => {
+  test("a paying user who ran a window down: «ترقية الباقة» → quota", () => {
+    assert.deepEqual(noticeUpgrade({ kind: "quota", info: quota() }), { label: "ترقية الباقة", reason: "quota" });
+  });
+
+  test("a free user: «عرض الباقات» (web QuotaBanner)", () => {
+    assert.deepEqual(noticeUpgrade({ kind: "quota", info: quota({ plan_id: "free", upgrade_options: ["pro", "max"] }) }), {
+      label: "عرض الباقات",
+      reason: "quota",
+    });
+  });
+
+  test("nothing that would unblock the send → no action", () => {
+    assert.equal(noticeUpgrade({ kind: "quota", info: quota({ upgrade_options: [] }) }), null);
+    assert.equal(noticeUpgrade({ kind: "quota", info: quota({ upgrade_options: undefined }) }), null);
+  });
+
+  test("a parallel reserve is not a limit — no pitch", () => {
+    assert.equal(noticeUpgrade({ kind: "quota", info: quota({ reason: "parallel_reserve", detail: "انتظر" }) }), null);
+  });
+
+  test("parallel limit offers Max only when Max lifts the cap", () => {
+    assert.deepEqual(noticeUpgrade({ kind: "parallel_limit", info: parallel("max") }), {
+      label: "عرض باقة «القصوى»",
+      reason: "parallel_limit",
+    });
+    assert.equal(noticeUpgrade({ kind: "parallel_limit", info: parallel(null) }), null);
+  });
+
+  test("a duplicate send sells nothing", () => {
+    assert.equal(noticeUpgrade({ kind: "duplicate", detail: "أُرسلت" }), null);
+  });
+});

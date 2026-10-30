@@ -866,7 +866,13 @@ def create_app() -> FastAPI:
     # it authenticates on a shared secret inside the body — so it must stay
     # carved out of any edge challenge rule, like /internal/*.
     from backend.app.api.payments import router as payments_router
+    # In-app purchases (mobile/08_phase4b_build_spec.md §2): RevenueCat webhook
+    # (NO JWT — carve it out of edge challenges like /webhook/moyasar),
+    # app-offers, app-sync. Same prefix, included FIRST so its literal paths
+    # can never be shadowed by payments' /{payment_id}/… templates.
+    from backend.app.api.store_payments import router as store_payments_router
 
+    application.include_router(store_payments_router, prefix="/api/v1/payments", tags=["payments"])
     application.include_router(
         payments_router,
         prefix="/api/v1/payments",

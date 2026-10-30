@@ -137,6 +137,8 @@ async def checkout(
 
     Errors: 400 PAYMENT_PLAN_NOT_PURCHASABLE (unknown plan / price_sar NULL),
     409 PAYMENT_DOWNGRADE_BLOCKED (a higher plan is still active),
+    409 SUBSCRIPTION_MANAGED_BY_STORE (App Store / Google Play bills the running
+    plan — Phase 4b; nothing is written),
     503 SERVICE_UNAVAILABLE (Moyasar keys not configured),
     503 PAYMENT_PRICING_UNAVAILABLE («تعذّر تجهيز الدفع الآن، حاول مرة أخرى بعد
     قليل» — promo_checkout_price failed; nothing is written and the catalog
@@ -280,6 +282,9 @@ async def history(
     supabase: SupabaseClient = Depends(get_supabase),
 ):
     """The caller's own receipts, newest first, capped at 50.
+
+    Moyasar payments only (Phase 4b): an App Store / Google Play purchase is
+    receipted and refunded by the store, so it never appears here.
 
     Returns ``{"payments": [ …summary… ]}`` where each item is::
 
@@ -472,9 +477,14 @@ async def subscription(
           "plan_id": "pro",                     # null when there is no row
           "plan_name_ar": "الاحترافية",
           "expires_at": "2026-09-02T…",         # null for a non-expiring grant
-          "source": "payment",                  # payment|code|manual|signup
-          "cancellable": true,                  # a PAID term still running
+          "source": "payment",                  # payment|code|manual|signup|apple|google|test_store
+          "cancellable": true,                  # a PAID (web) term still running — never a store row
           "renewal_cancelled_at": null,         # set = already opted out
+          "managed_by": "moyasar",              # Phase 4b: who bills the RUNNING plan —
+                                                #   "moyasar" | "apple" | "google" | null
+                                                #   (no running plan, a grant, or the Test Store)
+          "store_billing_issue": false,         # Phase 4b: the store reports a billing problem
+                                                #   on a running store plan
           "early_adopter": {                    # المشتركون الأوائل — the CALLER's own seat
             "is_member": true,
             "promo_ends_at": "2026-11-14T…",    # null when not a member
@@ -526,9 +536,10 @@ async def cancel_subscription(
     and in Wave 1 it stops no automatic charge, because there is none.
 
     Errors: 400 VALIDATION_ERROR (unknown reason),
-    409 SUBSCRIPTION_NOT_CANCELLABLE (no paid subscription with a running term),
-    409 SUBSCRIPTION_ALREADY_CANCELLED (a second call — never a second survey
-    row), 503 when the write itself fails.
+    409 SUBSCRIPTION_MANAGED_BY_STORE (App Store / Google Play bills it — cancel
+    there), 409 SUBSCRIPTION_NOT_CANCELLABLE (no paid subscription with a
+    running term), 409 SUBSCRIPTION_ALREADY_CANCELLED (a second call — never a
+    second survey row), 503 when the write itself fails.
     """
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     result = await subscription_service.cancel_renewal(
@@ -549,7 +560,8 @@ async def reactivate_subscription(
     Clears ``renewal_cancelled_at`` and stamps ``revoked_at`` on the newest
     un-revoked survey row. Returns the refreshed ``GET /subscription`` shape.
 
-    Errors: 409 SUBSCRIPTION_NOT_CANCELLABLE (nothing to undo, or the term has
+    Errors: 409 SUBSCRIPTION_MANAGED_BY_STORE (App Store / Google Play bills it),
+    409 SUBSCRIPTION_NOT_CANCELLABLE (nothing to undo, or the term has
     already ended — a lapsed plan comes back only through a new purchase),
     503 when the write itself fails.
     """
@@ -729,7 +741,8 @@ async def refund(
     Errors: 404 PAYMENT_NOT_FOUND (not the caller's / unknown),
     409 PAYMENT_REFUND_WINDOW_CLOSED (past 24h, already refunded, not paid, or
     superseded by a later upgrade),
-    409 PAYMENT_NOT_REFUNDABLE (an عرض الشهر الأول first month),
+    409 PAYMENT_NOT_REFUNDABLE (an عرض الشهر الأول first month, or an App Store /
+    Google Play payment — the store refunds those, Phase 4b),
     502 PAYMENT_PROVIDER_ERROR (Moyasar refused the refund).
     """
     validate_uuid(payment_id, "معرف عملية الدفع")

@@ -14,6 +14,9 @@ interface UpdateGateState {
   available: boolean;
   bannerDismissed: boolean;
   storeUrl: string | null;
+  /** `/app/config` `iap_enabled` (Phase 4b kill switch). False until a config
+   *  read says exactly true — a failed / older read keeps every buy entry hidden. */
+  iapEnabled: boolean;
   applyConfig: (config: AppConfig) => void;
   markUpdateRequired: () => void;
   dismissBanner: () => void;
@@ -24,6 +27,7 @@ export const useUpdateGate = create<UpdateGateState>((set) => ({
   available: false,
   bannerDismissed: false,
   storeUrl: APP_PLATFORM === "android" ? ANDROID_STORE_FALLBACK : null,
+  iapEnabled: false,
 
   applyConfig: (config) => {
     const min = config.min_supported_version[APP_PLATFORM];
@@ -34,6 +38,7 @@ export const useUpdateGate = create<UpdateGateState>((set) => ({
       required: s.required || isVersionBelow(APP_VERSION, min),
       available: isVersionBelow(APP_VERSION, latest),
       storeUrl: url || s.storeUrl,
+      iapEnabled: config.iap_enabled === true,
     }));
   },
 

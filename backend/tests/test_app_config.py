@@ -76,6 +76,7 @@ def test_shape_and_values(client, monkeypatch) -> None:
             "ios": "https://apps.apple.com/app/id123",
             "android": "https://play.google.com/store/apps/details?id=ai.rayhan",
         },
+        "iap_enabled": False,
     }
 
 
@@ -85,6 +86,29 @@ def test_defaults_served(client, monkeypatch) -> None:
     assert body["min_supported_version"] == {"ios": "1.0.0", "android": "1.0.0"}
     assert body["latest_version"] == {"ios": "1.0.0", "android": "1.0.0"}
     assert body["store_urls"] == {"ios": "", "android": ""}
+    assert body["iap_enabled"] is False          # purchases stay dark by default
+
+
+class _WithIap:
+    """Settings plus an ``APP_IAP_ENABLED`` value, whether or not the field
+    exists on ``Settings`` yet (another agent adds it in shared/config.py)."""
+
+    def __init__(self, base: Settings, value) -> None:
+        self._base = base
+        self.APP_IAP_ENABLED = value
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+
+@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("true", False)])
+def test_iap_enabled_follows_the_setting(client, monkeypatch, value, expected) -> None:
+    """Phase 4b kill switch. Only a real True switches purchases on."""
+    settings = _WithIap(Settings.model_construct(), value)
+    monkeypatch.setattr(app_config_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(gate_mod, "get_settings", lambda: settings)
+    body = client.get("/api/v1/app/config").json()
+    assert body["iap_enabled"] is expected
 
 
 def test_cache_header(client, monkeypatch) -> None:

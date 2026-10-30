@@ -5,7 +5,8 @@ import { Text } from "react-native";
 import { fontFamilyFor } from "@/theme/fonts";
 
 import { decodeEntities } from "../../entities";
-import { citationNumber, isExternalHref, LRI, openExternal, PDI } from "../../links";
+import { linkTarget, LRI, PDI } from "../../links";
+import { openExternal } from "../../open-external";
 import { MONO, type RenderCtx } from "./context";
 
 /** Inline tokens → nested <Text>. Nested Text inherits family/size/colour
@@ -68,17 +69,18 @@ export function renderInline(tokens: Token[] | undefined, ctx: RenderCtx, keyPre
 }
 
 function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string): ReactNode {
-  const n = citationNumber(href);
-  if (n !== null) return <CitationPill key={key} n={n} ctx={ctx} />;
-  if (!isExternalHref(href)) {
-    // Any other scheme is dropped — the text stays, the link does not (K3).
-    return <Text key={key}>{renderInline(children, ctx, key)}</Text>;
-  }
+  const target = linkTarget(href);
+  if (target.kind === "citation") return <CitationPill key={key} n={target.n} ctx={ctx} />;
+  // The web checkout never opens in the browser (P6, store rules): the paywall
+  // when entry points are visible, else plain text like any dropped scheme (K3).
+  const onPress =
+    target.kind === "external" ? () => openExternal(target.url) : target.kind === "checkout" ? ctx.onCheckoutPress : undefined;
+  if (!onPress) return <Text key={key}>{renderInline(children, ctx, key)}</Text>;
   return (
     <Text
       key={key}
       accessibilityRole="link"
-      onPress={() => openExternal(href)}
+      onPress={onPress}
       style={{ color: ctx.colours.primary, textDecorationLine: "underline" }}
     >
       {renderInline(children, ctx, key)}

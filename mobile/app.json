@@ -75,6 +75,7 @@
         }
       ],
       "./plugins/with-android-config-changes",
+      "./plugins/with-android-launch-mode",
       [
         "@sentry/react-native/expo",
         {

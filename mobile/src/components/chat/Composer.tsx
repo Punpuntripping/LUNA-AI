@@ -10,6 +10,8 @@ import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { LRI, PDI } from "@/components/markdown/links";
+import { useIapEntryVisible } from "@/purchases/entry";
+import { openPaywall } from "@/purchases/open-paywall";
 import { formatNumber } from "@/lib/format";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -104,6 +106,7 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
   ref,
 ) {
   const { colours, radius } = useTheme();
+  const iapEntryVisible = useIapEntryVisible();
 
   // ---- attachments (F4) ----
   const attachEnabled = conversationId !== undefined;
@@ -208,9 +211,26 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
     <View style={[styles.wrap, { borderTopColor: colours.border, backgroundColor: colours.canvas }]}>
       {atParallelCap ? (
         <AppText variant="xs" tone="muted" style={styles.note} testID="composer-parallel-note">
-          {parallelCap === 1
-            ? "محادثة أخرى قيد الإجابة — انتظر اكتمالها ثم أرسل."
-            : "وصلت إلى الحدّ الأقصى للمحادثات المتزامنة — انتظر اكتمال إحداها."}
+          {parallelCap !== 1 ? (
+            "وصلت إلى الحدّ الأقصى للمحادثات المتزامنة — انتظر اكتمال إحداها."
+          ) : iapEntryVisible ? (
+            // web ChatInput parallel-cap note, «عرض الباقات» → the paywall
+            <>
+              محادثة أخرى قيد الإجابة — تتيح باقة «القصوى» حتى 5 محادثات متزامنة.{" "}
+              <AppText
+                variant="xs"
+                weight={600}
+                tone="link"
+                accessibilityRole="link"
+                onPress={() => openPaywall("parallel_limit")}
+                testID="composer-parallel-plans"
+              >
+                عرض الباقات
+              </AppText>
+            </>
+          ) : (
+            "محادثة أخرى قيد الإجابة — انتظر اكتمالها ثم أرسل."
+          )}
         </AppText>
       ) : null}
 

@@ -11,6 +11,7 @@ export type { User, AuthTokens, AuthResponse } from "@/lib/contracts";
 // re-exports its names in place. These are the ones this file uses itself.
 import type {
   ConversationSummary,
+  ManagedBy,
   Reference,
   TemplateScope,
   WorkspaceCreator,
@@ -1350,4 +1351,19 @@ export interface SubscriptionState {
    * a `returnable` intro-offer member, that they may come back at it.
    */
   early_adopter?: EarlyAdopterState | null;
+  /**
+   * Who bills the running paid plan (mobile Phase 4b, `08_phase4b_build_spec.md`
+   * §3). `apple` / `google` = the App Store / Google Play own it: the web never
+   * sells, cancels or reactivates it, and the server refuses all three with
+   * `SUBSCRIPTION_MANAGED_BY_STORE`. `cancellable` stays false for these rows.
+   * Older backends omit the field; treat a missing value as `null`. Read it
+   * through `storeManagingPlan` (`@/lib/store-billing`).
+   */
+  managed_by?: ManagedBy;
+  /**
+   * The store couldn't charge the renewal (Apple billing retry / Google
+   * account hold). The fix is in the store's own settings, not on the web.
+   * Older backends omit the field; treat a missing value as `false`.
+   */
+  store_billing_issue?: boolean;
 }

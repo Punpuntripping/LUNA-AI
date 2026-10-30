@@ -1,4 +1,7 @@
-import * as WebBrowser from "expo-web-browser";
+import { isWebCheckoutUrl } from "@/purchases/web-checkout-links";
+
+// Link rules for answer markdown — pure (no native imports, unit-tested under
+// node). The browser itself opens in `open-external.ts`.
 
 const CITE_RE = /^cite:(\d+)$/;
 
@@ -15,9 +18,26 @@ export function isExternalHref(href: string): boolean {
   return /^https?:\/\//i.test(href.trim());
 }
 
-export function openExternal(href: string): void {
-  if (!isExternalHref(href)) return;
-  WebBrowser.openBrowserAsync(href.trim()).catch(() => undefined);
+/**
+ * What a tap on a markdown link does:
+ * - `citation` → the source reader for `[n]`;
+ * - `checkout` → the web's /pricing or /pay page (P6): never the browser —
+ *   the paywall when purchase entry points are visible, else plain text;
+ * - `external` → the in-app browser;
+ * - `none` → any other scheme: plain text, no link (K3).
+ */
+export type LinkTarget =
+  | { kind: "citation"; n: number }
+  | { kind: "checkout" }
+  | { kind: "external"; url: string }
+  | { kind: "none" };
+
+export function linkTarget(href: string): LinkTarget {
+  const n = citationNumber(href);
+  if (n !== null) return { kind: "citation", n };
+  if (!isExternalHref(href)) return { kind: "none" };
+  if (isWebCheckoutUrl(href)) return { kind: "checkout" };
+  return { kind: "external", url: href.trim() };
 }
 
 /** Bidi isolate: a `[4]` marker keeps its brackets on its number inside Arabic

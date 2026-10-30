@@ -364,6 +364,15 @@ class FakeSupabase(PromoLadderModel):
         # pricing campaigns v2 (192): `db.ladder_v2`, `db.promo_batches`.
         self._init_promo_model()
 
+        # The paid row behind a source='payment' term (Phase 4b, B4). The job
+        # refuses a term whose newest paid row is not a Moyasar one, and in
+        # production every such term was granted FROM one. `fund()` seeds it
+        # for a subscription appended later.
+        if subscription and subscription.get("source") == "payment" \
+                and subscription.get("plan_id") in ("pro", "max"):
+            fund(self, user_id=subscription.get("user_id") or USER,
+                 plan_id=subscription["plan_id"])
+
     def table(self, name: str) -> _Query:
         self._sync_promo_table(name)
         return _Query(self, name)
@@ -571,6 +580,22 @@ def sub(
         "renewal_attempt_at": attempt_at,
         "renewal_failed_count": failed_count,
     }
+
+
+def fund(db, *, user_id=USER, plan_id="pro", provider="moyasar", days_ago=30, **over):
+    """The purchase a running term stands on: paid, granted, never revoked.
+    ``provider`` = apple / google / test_store models a store-billed term."""
+    price = next(p["price_sar"] for p in PLAN_ROWS if p["plan_id"] == plan_id)
+    at = _iso(_now() - timedelta(days=days_ago))
+    row = {
+        "payment_id": str(uuid.uuid4()), "user_id": user_id, "plan_id": plan_id,
+        "amount_sar": price, "currency": "SAR", "status": "paid", "provider": provider,
+        "initiated_by": "user", "renewal_attempt": 0, "upgrade_credit_sar": "0.00",
+        "paid_at": at, "fulfilled_at": at, "created_at": at,
+    }
+    row.update(over)
+    db.tables["payment_transactions"].append(row)
+    return row
 
 
 def store_method(db, *, user_id=USER, token=TOKEN, consent=True, revoked=False):
@@ -1948,6 +1973,7 @@ def test_one_bad_subscription_never_stops_the_sweep(flag_on, charges, no_smtp, m
     db.tables["user_subscriptions"].append(
         sub("pro", hours_left=5, user_id=OTHER_USER)
     )
+    fund(db, user_id=OTHER_USER)
     store_method(db, user_id=OTHER_USER, token="token_other")
 
     calls = {"n": 0}

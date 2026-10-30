@@ -5,6 +5,10 @@
 
 export interface User {
   user_id: string;
+  /** Opaque id the app hands RevenueCat (`Purchases.logIn`) — `users.purchases_user_id`
+   *  (migration 194). Only `/auth/me` returns it; never put it in a URL, an email or a log.
+   *  Missing (older backend / login payload) → the app keeps in-app purchases off. */
+  purchases_user_id?: string | null;
   email: string;
   full_name_ar?: string | null;
   /** «بماذا تحب أن نناديك؟» (users.preferred_name, migration 122). null = never

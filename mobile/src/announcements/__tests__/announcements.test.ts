@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 import { unreadOldestFirst, type Announcement, type AnnouncementsResponse } from "@contracts";
 
 import {
+  announcementLinkTarget,
   announcementLinkUrl,
   normalizeAnnouncements,
   readBatches,
@@ -128,5 +129,39 @@ describe("link button target", () => {
     assert.equal(announcementLinkUrl("http://example.com"), null);
     assert.equal(announcementLinkUrl("javascript:alert(1)"), null);
     assert.equal(announcementLinkUrl("https:///x"), null);
+  });
+});
+
+describe("web-checkout links (P6)", () => {
+  test("never a browser URL, whatever the entry points say", () => {
+    assert.equal(announcementLinkUrl("/pricing"), null);
+    assert.equal(announcementLinkUrl("/pay/pro"), null);
+    assert.equal(announcementLinkUrl("https://rayhanai.com/pricing?x=1"), null);
+    assert.equal(announcementLinkUrl("https://www.rayhanai.com/pay"), null);
+  });
+
+  test("the paywall while entry points are visible", () => {
+    assert.deepEqual(announcementLinkTarget("/pricing", true), { kind: "paywall" });
+    assert.deepEqual(announcementLinkTarget("https://rayhanai.com/pay/max", true), { kind: "paywall" });
+  });
+
+  test("no button at all while they are hidden", () => {
+    assert.equal(announcementLinkTarget("/pricing", false), null);
+    assert.equal(announcementLinkTarget("https://www.rayhanai.com/pricing", false), null);
+  });
+
+  test("terms pages and other pages stay browser links either way", () => {
+    for (const visible of [true, false]) {
+      assert.deepEqual(announcementLinkTarget("/promo-terms", visible), {
+        kind: "browser",
+        url: "https://rayhanai.com/promo-terms",
+      });
+      assert.deepEqual(announcementLinkTarget("/terms", visible), { kind: "browser", url: "https://rayhanai.com/terms" });
+      assert.deepEqual(announcementLinkTarget("https://example.com/pricing", visible), {
+        kind: "browser",
+        url: "https://example.com/pricing",
+      });
+    }
+    assert.equal(announcementLinkTarget("javascript:alert(1)", true), null);
   });
 });

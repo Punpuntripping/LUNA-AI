@@ -11,6 +11,9 @@ export interface RenderCtx {
   body: TypeVariant;
   selectable: boolean;
   onCitationPress?: (n: number) => void;
+  /** A web-checkout link (P6): the paywall when purchase entry points are
+   *  visible; undefined → the link renders as plain text. */
+  onCheckoutPress?: () => void;
 }
 
 export const MONO = Platform.select({ ios: "Menlo", default: "monospace" });

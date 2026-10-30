@@ -67,6 +67,11 @@ class TokenResponse(BaseModel):
 class UserProfileResponse(BaseModel):
     """GET /api/v1/auth/me — full profile from users table."""
     user_id: str
+    # The opaque RevenueCat App User ID the app passes to `Purchases.logIn`
+    # (users.purchases_user_id, migration 194 A4 — security review M1). ONLY
+    # here: never on the login / signup payloads, never in a URL, email or log.
+    # None before 194 is applied (the app then keeps in-app purchases off).
+    purchases_user_id: Optional[str] = None
     email: str
     full_name_ar: Optional[str] = None
     # See UserProfile above — same pair, same meaning (migration 122).

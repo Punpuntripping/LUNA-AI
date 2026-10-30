@@ -32,6 +32,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { DeleteAccountDialog } from "@/components/Settings/DeleteAccountDialog";
 import { QuotaUpgradeDialog } from "@/components/chat/QuotaUpgradeDialog";
 import { formatSar, pricingPlansAbove } from "@/lib/pricing";
+import { STORE_NAMES, storeManagingPlan } from "@/lib/store-billing";
 import { useEarlyAdopterStore } from "@/stores/early-adopter-store";
 import { usePaymentMethod, useRemovePaymentMethod } from "@/hooks/use-payments";
 import type { CancelSubscriptionReason, SubscriptionState } from "@/types";
@@ -430,16 +431,30 @@ export function AccountSettingsDialog({
     }
   };
 
+  // Billed by the App Store / Google Play (mobile Phase 4b,
+  // `08_phase4b_build_spec.md` §5)? Then the store owns cancel, reactivate and
+  // upgrade, and the server refuses all three here
+  // (`SUBSCRIPTION_MANAGED_BY_STORE`). The section shows the plan and points to
+  // the store instead. An older backend omits `managed_by`, which reads as null.
+  const managingStore = storeManagingPlan(subscription?.managed_by);
+  const storeBillingIssue =
+    managingStore !== null && subscription?.store_billing_issue === true;
+
   // Visibility (plan §4): a paid term still running, or one already cancelled
   // but not yet ended. `cancellable` already implies a running term, so the
-  // second clause only matters if the server ever narrows that flag.
+  // second clause only matters if the server ever narrows that flag. A store
+  // plan is never `cancellable`, but `managed_by` is only set while a paid plan
+  // runs, so it gets the section too.
   const termEndsAt = formatTermDate(subscription?.expires_at);
   const isCancelled = Boolean(subscription?.renewal_cancelled_at);
   const termStillRunning = subscription?.expires_at
     ? Date.parse(subscription.expires_at) > Date.now()
     : false;
   const showSubscription = Boolean(
-    subscription && (subscription.cancellable || (isCancelled && termStillRunning)),
+    subscription &&
+      (subscription.cancellable ||
+        (isCancelled && termStillRunning) ||
+        managingStore !== null),
   );
 
   // The upgrade path, offered BEFORE a wall is hit — the quota banner only ever
@@ -514,7 +529,10 @@ export function AccountSettingsDialog({
     !hasCard &&
     RENEWING_PLAN_IDS.has(subscription?.plan_id ?? "") &&
     subscription?.cancellable === true &&
-    !isCancelled;
+    !isCancelled &&
+    // A store plan renews through the store, never through a card stored
+    // here. `cancellable` is already false for one; this says it outright.
+    managingStore === null;
 
   return (
     <>
@@ -739,25 +757,31 @@ export function AccountSettingsDialog({
                         {termEndsAt ? ` حتى ${termEndsAt}` : ""} ثم تنتقل إلى
                         الباقة المجانية.
                       </p>
-                      <Button
-                        variant="outline"
-                        className="w-full"
-                        onClick={handleReactivateSubscription}
-                        disabled={isReactivating}
-                        data-testid="subscription-reactivate"
-                      >
-                        {isReactivating && (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        )}
-                        تراجع عن الإلغاء
-                      </Button>
-                      {reactivateError && (
-                        <p
-                          className="text-sm text-destructive"
-                          data-testid="subscription-reactivate-error"
-                        >
-                          {reactivateError}
-                        </p>
+                      {/* A store plan is resumed in the store, so there is no
+                          undo here (the server would refuse it). */}
+                      {!managingStore && (
+                        <>
+                          <Button
+                            variant="outline"
+                            className="w-full"
+                            onClick={handleReactivateSubscription}
+                            disabled={isReactivating}
+                            data-testid="subscription-reactivate"
+                          >
+                            {isReactivating && (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            )}
+                            تراجع عن الإلغاء
+                          </Button>
+                          {reactivateError && (
+                            <p
+                              className="text-sm text-destructive"
+                              data-testid="subscription-reactivate-error"
+                            >
+                              {reactivateError}
+                            </p>
+                          )}
+                        </>
                       )}
                     </>
                   ) : (
@@ -770,34 +794,66 @@ export function AccountSettingsDialog({
                           تنتهي في {termEndsAt}
                         </p>
                       )}
-                      <div className="flex flex-wrap items-center gap-3">
-                        {upgradePlans.length > 0 && (
+                      {/* No upgrade and no cancel for a store plan: buying,
+                          changing and cancelling all happen in the store, and
+                          the server refuses them here. */}
+                      {!managingStore && (
+                        <div className="flex flex-wrap items-center gap-3">
+                          {upgradePlans.length > 0 && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setUpgradeOpen(true)}
+                              data-testid="subscription-upgrade-open"
+                            >
+                              ترقية الباقة
+                            </Button>
+                          )}
+                          {/* Subdued: cancelling is allowed, not encouraged,
+                              and it sits one section above منطقة الخطر — it
+                              must not read as destructive either. */}
                           <Button
-                            variant="outline"
+                            variant="ghost"
                             size="sm"
-                            onClick={() => setUpgradeOpen(true)}
-                            data-testid="subscription-upgrade-open"
+                            className="w-fit px-0 text-muted-foreground hover:text-foreground"
+                            onClick={() => {
+                              resetCancelForm();
+                              setCancelOpen(true);
+                            }}
+                            data-testid="subscription-cancel-open"
                           >
-                            ترقية الباقة
+                            إلغاء الاشتراك
                           </Button>
-                        )}
-                        {/* Subdued: cancelling is allowed, not encouraged, and
-                            it sits one section above منطقة الخطر — it must not
-                            read as destructive either. */}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="w-fit px-0 text-muted-foreground hover:text-foreground"
-                          onClick={() => {
-                            resetCancelForm();
-                            setCancelOpen(true);
-                          }}
-                          data-testid="subscription-cancel-open"
-                        >
-                          إلغاء الاشتراك
-                        </Button>
-                      </div>
+                        </div>
+                      )}
                     </>
+                  )}
+
+                  {managingStore && (
+                    <div
+                      className="flex flex-col gap-2"
+                      data-testid="subscription-store-managed"
+                      data-store={managingStore}
+                    >
+                      <p className="text-sm text-foreground">
+                        اشتراكك يُدار من{" "}
+                        <span dir="ltr">{STORE_NAMES[managingStore]}</span>
+                      </p>
+                      {storeBillingIssue && (
+                        <p
+                          className="rounded-lg border border-warning-fg/25 bg-warning px-3 py-2 text-sm text-warning-fg"
+                          role="status"
+                          data-testid="subscription-store-billing-issue"
+                        >
+                          تعذّر تجديد اشتراكك — حدّث طريقة الدفع من إعدادات
+                          المتجر
+                        </p>
+                      )}
+                      <p className="text-sm leading-relaxed text-muted-foreground">
+                        لإلغاء الاشتراك أو تعديله استخدم إعدادات الاشتراكات في{" "}
+                        <span dir="ltr">{STORE_NAMES[managingStore]}</span>
+                      </p>
+                    </div>
                   )}
                 </div>
 

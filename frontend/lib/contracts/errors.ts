@@ -73,6 +73,10 @@ export type ErrorCode =
   // Subscription lifecycle
   | "SUBSCRIPTION_NOT_CANCELLABLE"
   | "SUBSCRIPTION_ALREADY_CANCELLED"
+  // In-app purchases (Phase 4b). MANAGED_BY_STORE: web checkout / cancel refused
+  // while App Store / Google Play bills the plan. The app never sees it.
+  | "SUBSCRIPTION_MANAGED_BY_STORE"
+  | "APP_PURCHASES_DISABLED"
   // Library entitlement (HTTP 402)
   | "LIBRARY_QUOTA_EXCEEDED"
   | "LIBRARY_FROZEN"

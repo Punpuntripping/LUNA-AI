@@ -10,6 +10,8 @@ import { Sheet } from "@/components/ActionSheet";
 import { Button } from "@/components/Button";
 import { modalCoordinator } from "@/lib/modal-coordinator";
 import { useProfessionGate } from "@/profession/use-profession-gate";
+import { useIapEntryVisible } from "@/purchases/entry";
+import { PAYWALL_PATH } from "@/purchases/open-paywall";
 
 import { AnnouncementBody, AnnouncementHeading, hasAnnouncementLink } from "./AnnouncementContent";
 
@@ -37,21 +39,25 @@ function useAppForeground(): boolean {
  *     first-run dialogs claim the screen first);
  *   - closing it any way (حسناً, back, backdrop) marks it read optimistically
  *     → the cached list flips, the bell drops, the next one pops;
- *   - its link marks it read, closes it, then opens the page.
+ *   - its link marks it read, closes it, then opens the page (a web-checkout
+ *     link: the paywall while purchase entry points are visible, else no
+ *     button — P6).
  * A failed fetch shows nothing.
  */
 export function AnnouncementPopupHost() {
   const { height } = useWindowDimensions();
   const pathname = usePathname();
-  const onMessages = pathname === MESSAGES_PATH;
+  // The messages screen shows them itself; the paywall must not be covered.
+  const quietRoute = pathname === MESSAGES_PATH || pathname === PAYWALL_PATH;
   const foreground = useAppForeground();
   const { data } = useAnnouncements();
   const markRead = useMarkAnnouncementsRead();
   const [linkOpen, setLinkOpen] = useState(false);
   const professionHold = useProfessionGate().hold;
+  const paywallVisible = useIapEntryVisible();
 
   const nextId = data ? (unreadOldestFirst(data.items)[0]?.announcement_id ?? null) : null;
-  const wanted = nextId !== null && !onMessages && foreground && !linkOpen && !professionHold;
+  const wanted = nextId !== null && !quietRoute && foreground && !linkOpen && !professionHold;
 
   // The message picked for presentation. It stays picked while the sheet
   // slides away (its content must not vanish mid-animation); it hides as
@@ -63,7 +69,7 @@ export function AnnouncementPopupHost() {
   }, [wanted, nextId]);
 
   const current = shownId ? (data?.items.find((a) => a.announcement_id === shownId) ?? null) : null;
-  const visible = current !== null && !current.read && !onMessages;
+  const visible = current !== null && !current.read && !quietRoute;
 
   const dismiss = () => {
     if (current && !current.read) markRead([current.announcement_id]);
@@ -77,13 +83,13 @@ export function AnnouncementPopupHost() {
     // The browser presents once this sheet is fully gone (iOS refuses a
     // presentation over a dismissing modal).
     modalCoordinator.whenSettled(() => {
-      void openAnnouncementLink(url).finally(() => {
+      void openAnnouncementLink(url, paywallVisible).finally(() => {
         setTimeout(() => setLinkOpen(false), LINK_GRACE_MS);
       });
     });
   };
 
-  const link = current !== null && hasAnnouncementLink(current);
+  const link = current !== null && hasAnnouncementLink(current, paywallVisible);
 
   return (
     <Sheet visible={visible} onClose={dismiss} testID="announcement-popup">

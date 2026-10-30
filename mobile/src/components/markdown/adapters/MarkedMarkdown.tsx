@@ -3,8 +3,10 @@ import { StyleSheet, View } from "react-native";
 
 import { splitStreamingContent } from "@contracts";
 
+import { useIapEntryVisible } from "@/purchases/entry";
 import { useTheme } from "@/theme/ThemeProvider";
 
+import { openCheckoutPaywall } from "../open-external";
 import type { MarkdownAdapterProps } from "../types";
 import { Block } from "./marked/blocks";
 import type { RenderCtx } from "./marked/context";
@@ -13,9 +15,16 @@ import { lexMarkdown } from "./marked/lex";
 /** (B) `marked` lexer + our own RN renderer — pure JS, runs in any build. */
 export function MarkedMarkdown({ content, streaming = false, breaks = false, onCitationPress, variant }: MarkdownAdapterProps) {
   const { colours } = useTheme();
+  const onCheckoutPress = useIapEntryVisible() ? openCheckoutPaywall : undefined;
   const ctx = useMemo<RenderCtx>(
-    () => ({ colours, body: variant === "reader" ? "read" : "base", selectable: variant === "reader", onCitationPress }),
-    [colours, variant, onCitationPress],
+    () => ({
+      colours,
+      body: variant === "reader" ? "read" : "base",
+      selectable: variant === "reader",
+      onCitationPress,
+      onCheckoutPress,
+    }),
+    [colours, variant, onCitationPress, onCheckoutPress],
   );
 
   // Streaming: settled prefix parsed once per boundary, tail re-parsed per flush (K4).

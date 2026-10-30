@@ -2,12 +2,14 @@ import { lazy, Suspense, useMemo } from "react";
 import { UIManager } from "react-native";
 
 import { AppText } from "@/components/AppText";
+import { useIapEntryVisible } from "@/purchases/entry";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import type { Colours } from "@/theme/tokens.generated";
 import { MAX_FONT_SCALE, typeVariants } from "@/theme/typography";
 
-import { citationNumber, LRI, openExternal, PDI } from "../links";
+import { linkTarget, LRI, PDI } from "../links";
+import { openCheckoutPaywall, openExternal } from "../open-external";
 import type { MarkdownAdapterProps } from "../types";
 
 // (A) react-native-enriched-markdown — native (Fabric) md4c renderer. It is a
@@ -102,6 +104,7 @@ export function EnrichedMarkdown({ content, streaming = false, onCitationPress, 
   const reader = variant === "reader";
   const markdownStyle = useMemo(() => buildStyle(colours, reader), [colours, reader]);
   const markdown = useMemo(() => isolateCitations(content), [content]);
+  const checkoutEntry = useIapEntryVisible();
 
   if (!isEnrichedAvailable()) {
     return (
@@ -125,9 +128,11 @@ export function EnrichedMarkdown({ content, streaming = false, onCitationPress, 
         streamingAnimation={streaming}
         streamingConfig={{ tableMode: "progressive", codeBlockMode: "progressive" }}
         onLinkPress={({ url }) => {
-          const n = citationNumber(url);
-          if (n !== null) onCitationPress?.(n);
-          else openExternal(url);
+          const target = linkTarget(url);
+          if (target.kind === "citation") onCitationPress?.(target.n);
+          else if (target.kind === "external") openExternal(target.url);
+          // Web checkout (P6): the paywall, or nothing — never the browser.
+          else if (target.kind === "checkout" && checkoutEntry) openCheckoutPaywall();
         }}
       />
     </Suspense>

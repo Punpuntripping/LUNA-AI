@@ -1,6 +1,11 @@
 # Mobile — Phase 4: In-app purchases (RevenueCat)
 
-**Status:** PLANNED 2026-10-27.
+**Status:** 4a DONE (`3d6cb3a`, OTA on `development`). **4b CODE BUILT 2026-10-28/30, uncommitted**: O1/O3–O6 decided
+"as recommended" (owner 2026-10-28); build contract `08_phase4b_build_spec.md`; go-live steps
+`09_phase4_go_live_runbook.md`; migration 194 dry-run green on prod, NOT applied; reviews
+`agents_reports/integration_check_2026-10-28_phase4b.md` + `security_review_2026-10-28_phase4b.md`.
+Waiting on: the store accounts (D-U-N-S → Apple/Play), RevenueCat Pro plan, owner decision on H1 (web pages
+opened in-app carry pricing links), legal text (P9 + store-purchase terms).
 - **4a** (profession step) can be built now.
 - **4b** (store purchases) is blocked on D-U-N-S, which blocks the Apple org account + Paid Apps Agreement and
   the Play org conversion + payments profile (`00_stage0_setup.md` §2).

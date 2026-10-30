@@ -1652,6 +1652,8 @@ def test_subscription_state_of_a_user_with_no_row():
     assert state == {"plan_id": None, "plan_name_ar": None, "expires_at": None,
                      "source": None, "cancellable": False,
                      "renewal_cancelled_at": None,
+                     # Phase 4b, additive — nobody bills a missing plan.
+                     "managed_by": None, "store_billing_issue": False,
                      # 138 — always present, and "not a member" is what every
                      # user reads while the campaign is disabled. No count here,
                      # by design (early_adopters.md §1.10).

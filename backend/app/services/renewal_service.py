@@ -83,6 +83,19 @@ lapsed ``expires_at``. That is more generous than the plan's formula, never less
 — the trap the plan is guarding (§11.3) is shaving hours off every cycle, and
 this cannot do that.
 
+STORE SUBSCRIPTIONS ARE NEVER CHARGED (mobile Phase 4b, B4) ──────────────────
+From migration 194 App Store / Google Play plans live in the same tables
+(``source`` / ``provider`` = apple | google | test_store). Charging one of them
+on a stored card would bill a subscription Apple or Google already bills. Two
+walls: selection keeps ``source = 'payment'``, and ``_renew_one`` re-reads the
+row right before the ledger row and refuses unless the source is still
+``payment`` AND the newest paid row of that plan is a Moyasar one
+(``skipped_not_moyasar``). A store purchase landing DURING the charge is caught
+by the post-charge re-read and held (``held``, reason
+``store_managed_at_settlement``), never granted. Every renewal-row lookup is
+scoped to ``provider = 'moyasar'``, because store renewals are
+``initiated_by='renewal'`` rows too.
+
 DB dependency: migration ``132_subscription_auto_renewal.sql`` (⚠ written, NOT
 applied at the time of writing). Columns this module names, all from 132:
 
@@ -105,11 +118,9 @@ from supabase import Client as SupabaseClient
 
 from backend.app.services import payment_method_service as pm
 from backend.app.services import payment_service as ps
+from backend.app.services import subscription_service as ss
 from backend.app.services.audit_service import write_audit_log
-from backend.app.services.receipt_service import (
-    send_payment_receipt,
-    send_renewal_failed_notice,
-)
+from backend.app.services.receipt_service import send_renewal_failed_notice
 from shared.config import get_settings
 from shared.db.run import run_db
 
@@ -273,11 +284,68 @@ def _existing_renewal_rows(
         .select("payment_id, status, renewal_attempt, period_start, created_at")
         .eq("user_id", user_id)
         .eq("plan_id", plan_id)
+        # A store renewal is an initiated_by='renewal' row too (Phase 4b); it
+        # is not a charge of ours and must not read as one.
+        .eq("provider", ps.PROVIDER)
         .eq("initiated_by", ps.INITIATED_BY_RENEWAL)
         .eq("period_start", period_start)
         .execute()
     )
     return list(getattr(res, "data", None) or [])
+
+
+# The one outcome the store wall answers (Phase 4b, B4).
+OUTCOME_NOT_MOYASAR = "skipped_not_moyasar"
+
+
+def _funding_payment(supabase: SupabaseClient, user_id: str, plan_id: str) -> Optional[dict]:
+    """The newest ``paid``, un-revoked row of this user's plan — WHOEVER billed it.
+
+    Deliberately not ``payment_service._funding_payment_cash``: that one is
+    scoped to Moyasar (it values a web term), and this one exists to notice that
+    a store charged for the plan more recently than we did. ``fulfilled_at`` is
+    not required either: a store row whose grant is still pending counts.
+    """
+    res = (
+        supabase.table("payment_transactions")
+        .select("payment_id, provider, status, paid_at, revoked_at")
+        .eq("user_id", user_id)
+        .eq("plan_id", plan_id)
+        .eq("status", "paid")
+        .order("paid_at", desc=True)
+        .limit(ps.FUNDING_LOOKBACK)
+        .execute()
+    )
+    rows = [
+        r for r in (getattr(res, "data", None) or [])
+        if isinstance(r, dict) and not r.get("revoked_at")
+    ]
+    if not rows:
+        return None
+    # Newest by paid_at here, not by the ORDER BY (NULLs sort FIRST on DESC).
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    return max(rows, key=lambda r: _parse_ts(r.get("paid_at")) or floor)
+
+
+def _not_ours_to_charge(supabase: SupabaseClient, user_id: str, plan_id: str) -> Optional[str]:
+    """B4's second wall: why this term must NOT be charged, or None. Sync.
+
+    Re-reads the subscription (a store purchase may have landed since selection)
+    and the funding payment. Fail-closed: no funding row at all is a refusal
+    too, because a term no Moyasar payment ever paid for has no card behind it
+    that we may use (e.g. a refund that restored a code-granted plan keeps
+    ``source='payment'``).
+    """
+    current = _select_one_subscription(supabase, user_id)
+    source = (current or {}).get("source")
+    if source != "payment":
+        return f"source={source!r}"
+    funding = _funding_payment(supabase, user_id, plan_id)
+    if funding is None:
+        return "no_funding_payment"
+    if funding.get("provider") != ps.PROVIDER:
+        return f"funding_provider={funding.get('provider')!r}"
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -371,9 +439,9 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
     """Attempt one renewal. Returns a short outcome tag for the sweep's stats.
 
     Outcomes: ``renewed`` · ``declined`` · ``lapsed`` (ladder exhausted) ·
-    ``skipped_*`` (a gate refused) · ``ambiguous`` (provider outcome unknown —
-    needs a human) · ``held`` (money in, grant deliberately withheld) ·
-    ``error``.
+    ``skipped_*`` (a gate refused; ``skipped_not_moyasar`` = the store wall) ·
+    ``ambiguous`` (provider outcome unknown — needs a human) · ``held`` (money
+    in, grant deliberately withheld) · ``error``.
     """
     user_id = str(subscription.get("user_id"))
     plan_id = str(subscription.get("plan_id"))
@@ -482,6 +550,17 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
         # This exact rung already ran and failed; the ladder clock will bring
         # the next one around.
         return "skipped_attempt_exists"
+
+    # ── the store wall (Phase 4b, B4) — the last gate before money moves ────
+    # Here, not at the top: the later the re-read, the smaller the window for a
+    # store purchase landing between it and the charge. Nothing is written.
+    not_ours = await run_db(_not_ours_to_charge, supabase, user_id, plan_id)
+    if not_ours:
+        logger.warning(
+            "renewal skipped: user=%s plan=%s is not billed through Moyasar (%s) "
+            "— never charging a stored card for it", user_id, plan_id, not_ours,
+        )
+        return OUTCOME_NOT_MOYASAR
 
     # ── 1. the ledger row, BEFORE the provider call (rule 2) ───────────────
     net, vat = ps.vat_split(price)
@@ -601,6 +680,19 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
         # merely MOVED (they stacked an extension) is not a problem: grant_plan
         # stacks onto whatever expires_at says, which is correct.
         current = await run_db(_select_one_subscription, supabase, user_id)
+        if ss.is_store_managed(current):
+            # Phase 4b: a store purchase landed during the charge (the store
+            # wall ran before it). Granting would hand the plan back to us and
+            # bill twice. _mark_paid_and_grant would hold it too; holding here
+            # keeps the outcome 'held' and the reason exact.
+            store = (current or {}).get("source")
+            ps._warn_store_managed_at_settlement(payment_id, user_id, plan_id, store, "renewal")
+            return await _hold_renewal_for_review(
+                supabase, row=row, fetched=fetched, user_id=user_id,
+                plan_id=plan_id, period_start=period_start,
+                reason=ps.HOLD_REASON_STORE_MANAGED,
+                current_plan_id=(current or {}).get("plan_id"),
+            )
         if str((current or {}).get("plan_id") or "") != plan_id:
             return await _hold_renewal_for_review(
                 supabase, row=row, fetched=fetched, user_id=user_id,
@@ -746,8 +838,9 @@ async def _hold_renewal_for_review(
     )
 
     # The receipt still goes out: there is a charge on the customer's card, and
-    # a charge with no receipt is worse than one whose plan is pending.
-    await send_payment_receipt(supabase, updated)
+    # a charge with no receipt is worse than one whose plan is pending. Through
+    # the Moyasar-only wrapper, like every receipt (Phase 4b).
+    await ps._send_payment_receipt(supabase, updated)
     return "held"
 
 
@@ -887,4 +980,6 @@ async def run_due_renewals(supabase: SupabaseClient) -> dict[str, int]:
     return stats
 
 
-__all__ = ["run_due_renewals", "LADDER_DAYS", "MAX_ATTEMPTS", "DUE_HORIZON"]
+__all__ = [
+    "run_due_renewals", "LADDER_DAYS", "MAX_ATTEMPTS", "DUE_HORIZON", "OUTCOME_NOT_MOYASAR",
+]

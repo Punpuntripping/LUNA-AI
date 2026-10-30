@@ -1,5 +1,5 @@
 import { AR_DATE_LOCALE, AR_NUM_LOCALE } from "@contracts";
-import { router, useFocusEffect } from "expo-router";
+import { router, useFocusEffect, type Href } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
@@ -11,6 +11,7 @@ import { LinkText } from "@/components/LinkText";
 import { Screen } from "@/components/Screen";
 import { DetailLevelControl } from "@/components/settings/DetailLevelControl";
 import { PushNotificationsSection } from "@/components/settings/PushNotificationsSection";
+import { SUBSCRIPTION_PATH } from "@/components/subscription/subscription-model";
 import { APP_BUILD, APP_UPDATE_ID_LABEL, APP_VERSION } from "@/lib/app-info";
 import { formatDate, formatNumber } from "@/lib/format";
 import { useProfessionPrompt } from "@/profession/store";
@@ -106,6 +107,13 @@ export default function SettingsScreen() {
           variant="secondary"
           onPress={() => useProfessionPrompt.getState().open()}
           testID="settings-change-profession"
+        />
+        {/* The running plan and who bills it — shown with in-app purchases off too. */}
+        <Button
+          label="الاشتراك"
+          variant="secondary"
+          onPress={() => router.push(SUBSCRIPTION_PATH as Href)}
+          testID="settings-subscription"
         />
       </View>
 

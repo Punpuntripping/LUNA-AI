@@ -7,6 +7,7 @@ import { AnnouncementPopupHost } from "@/components/announcements/AnnouncementPo
 import { ProfessionPromptHost } from "@/components/profession/ProfessionPromptHost";
 import { StackHeader } from "@/components/StackHeader";
 import { ToastHost } from "@/components/ToastHost";
+import { BasicEndedPromptHost } from "@/purchases/use-basic-ended-prompt";
 import { PushRuntime } from "@/push/PushRuntime";
 import { useTheme } from "@/theme/ThemeProvider";
 
@@ -56,6 +57,8 @@ export default function AppLayout() {
           <Stack.Screen name="settings" options={{ headerShown: true, title: "الإعدادات" }} />
           <Stack.Screen name="change-password" options={{ headerShown: true, title: "تغيير كلمة المرور" }} />
           <Stack.Screen name="messages" options={{ headerShown: true, title: "رسائل ريحان" }} />
+          <Stack.Screen name="subscription" options={{ headerShown: true, title: "الاشتراك" }} />
+          <Stack.Screen name="paywall" />
           {/* K0 spike — dev builds only (the screen redirects home in release). */}
           <Stack.Screen name="dev-markdown" options={{ headerShown: true, title: "Markdown spike" }} />
         </Stack.Protected>
@@ -67,6 +70,7 @@ export default function AppLayout() {
       <PushRuntime />
       {deletionPending ? null : <ProfessionPromptHost />}
       {deletionPending ? null : <AnnouncementPopupHost />}
+      {deletionPending ? null : <BasicEndedPromptHost />}
     </KeyboardProvider>
   );
 }

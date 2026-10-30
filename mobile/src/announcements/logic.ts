@@ -1,6 +1,7 @@
 import type { Announcement, AnnouncementsResponse } from "@contracts";
 
 import { WEB_URL } from "@/config/env";
+import { isWebCheckoutUrl } from "@/purchases/web-checkout-links";
 
 // «رسائل ريحان» — pure rules shared by the bell, the messages screen and the
 // popup (no native imports: unit-tested under node).
@@ -96,15 +97,39 @@ export function unreadAccessibilityValue(count: number): string | undefined {
   return Number.isFinite(count) && count >= 1 ? `غير المقروءة: ${Math.floor(count)}` : undefined;
 }
 
-/**
- * `link_url` → what the browser opens: an in-site path (`/learn/…`) is the
- * public page on rayhanai.com, an absolute `https://` URL stays as it is.
- * Anything else (`//host`, `http:`, other schemes, blanks) → null = no button.
- */
-export function announcementLinkUrl(linkUrl: string | null | undefined): string | null {
+/** `link_url` → an absolute URL: an in-site path (`/learn/…`) is the public
+ *  page on rayhanai.com, an absolute `https://` URL stays as it is. Anything
+ *  else (`//host`, `http:`, other schemes, blanks) → null. */
+function resolveLinkUrl(linkUrl: string | null | undefined): string | null {
   const raw = (linkUrl ?? "").trim();
   if (!raw) return null;
   if (raw.startsWith("/") && !raw.startsWith("//")) return `${WEB_URL}${raw}`;
   if (/^https:\/\/[^/]/i.test(raw)) return raw;
   return null;
+}
+
+/** What a message's link button does: open a page in the browser, or open the
+ *  paywall (P6: a link to the web checkout — /pricing, /pay… — never opens the
+ *  browser, store rules). */
+export type AnnouncementLinkTarget = { kind: "browser"; url: string } | { kind: "paywall" };
+
+/**
+ * `link_url` → the button's action, or null = no button. A web-checkout link
+ * is the paywall when `paywallVisible` (in-app purchase entry points are on),
+ * else no button at all. `/promo-terms`, `/terms`, `/privacy` stay pages.
+ */
+export function announcementLinkTarget(
+  linkUrl: string | null | undefined,
+  paywallVisible: boolean,
+): AnnouncementLinkTarget | null {
+  const url = resolveLinkUrl(linkUrl);
+  if (!url) return null;
+  if (isWebCheckoutUrl(url)) return paywallVisible ? { kind: "paywall" } : null;
+  return { kind: "browser", url };
+}
+
+/** `link_url` → what the browser may open, or null. Never a web-checkout page. */
+export function announcementLinkUrl(linkUrl: string | null | undefined): string | null {
+  const target = announcementLinkTarget(linkUrl, false);
+  return target?.kind === "browser" ? target.url : null;
 }

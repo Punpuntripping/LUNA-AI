@@ -390,6 +390,52 @@ class Settings(BaseSettings):
     APP_STORE_URL_IOS: str = ""
     APP_STORE_URL_ANDROID: str = ""
 
+    # ── In-app purchases (RevenueCat → Apple / Google) — mobile/08_phase4b_build_spec.md §2.1 ──
+    # All optional: with them unset the feature stays dark. Env var name ==
+    # field name (no validation_alias). Settings is lru_cache'd, so a change
+    # needs the redeploy Railway does on every variable edit anyway.
+    #   APP_IAP_ENABLED — kill switch: false → /payments/app-offers answers
+    #     enabled:false, /payments/app-sync answers 403 APP_PURCHASES_DISABLED,
+    #     /app/config says iap_enabled:false. The webhook still records events.
+    #   REVENUECAT_WEBHOOK_AUTH — the exact Authorization header value set in
+    #     the RevenueCat dashboard. Unset → the webhook answers 503 (RevenueCat
+    #     retries) instead of processing an unauthenticated body.
+    #   REVENUECAT_WEBHOOK_HMAC_SECRET — optional per-integration signing secret;
+    #     when set, X-RevenueCat-Webhook-Signature is verified too.
+    #   REVENUECAT_SECRET_API_KEY — sk_… for REST v1 GET /v1/subscribers/{id}
+    #     (the truth re-read). Backend only, never logged.
+    #   REVENUECAT_PROJECT_ID — only for the REST v2 API (ops scripts).
+    #   IAP_TEST_USER_IDS — the NON-LIVE allowlist: csv of users.user_id whose
+    #     sales that moved no real money — Apple / Google SANDBOX (TestFlight,
+    #     App Review, license testers) and the RevenueCat Test Store — grant a
+    #     plan. Everyone else's non-live sale is ignored (`sandbox_ignored`),
+    #     and even an allowlisted one never replaces a running web plan.
+    #   STORE_CROSSOVER_AUTO_REFUND — web → app (B5): refund the unused web value
+    #     through Moyasar automatically. Off → recorded as pending for an operator.
+    #   APPLE_IAP_* — the In-App Purchase key (ES256) for a future intro-offer
+    #     eligibility JWS; unused in v1 (spec §2.4). The PEM is `\n`-escaped.
+    APP_IAP_ENABLED: bool = False
+    REVENUECAT_WEBHOOK_AUTH: Optional[str] = None
+    REVENUECAT_WEBHOOK_HMAC_SECRET: Optional[str] = None
+    REVENUECAT_SECRET_API_KEY: Optional[str] = None
+    REVENUECAT_PROJECT_ID: Optional[str] = None
+    IAP_TEST_USER_IDS: Optional[str] = None
+    STORE_CROSSOVER_AUTO_REFUND: bool = False
+    APPLE_IAP_KEY_ID: Optional[str] = None
+    APPLE_IAP_ISSUER_ID: Optional[str] = None
+    APPLE_IAP_PRIVATE_KEY: Optional[str] = None
+    APPLE_BUNDLE_ID: str = "com.rayhanai.app"
+
+    @property
+    def iap_test_user_ids(self) -> frozenset[str]:
+        """Parse IAP_TEST_USER_IDS (the non-live allowlist) into a lowercased
+        frozenset (empty = nobody)."""
+        return frozenset(
+            u.strip().lower()
+            for u in (self.IAP_TEST_USER_IDS or "").split(",")
+            if u.strip()
+        )
+
     # ── style_profiler (Layer-4 memory) — .claude/plans/unified_responder.md §7
     # Refresh a user's identifier-free writing-style profile (user_style_profiles,
     # migration 176) once they have sent this many NEW user messages since the

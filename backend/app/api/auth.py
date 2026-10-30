@@ -1930,15 +1930,18 @@ async def me(
     Never 403s for an account pending deletion — the frontend's blocking
     restore screen is driven by the deletion_* fields returned here.
     """
-    def _fetch_profile():
+    def _fetch_profile(with_purchases_id: bool = True):
         # plan_id comes from the user_subscriptions SSoT (embedded via the FK),
         # not the legacy users.plan_id mirror. subscription_tier is a dead column.
         # The four columns beside it are what `resolve_paid_activated_at` needs to
         # answer "did this account BUY a plan, and when" — a question `plan_id`
         # alone cannot answer (a dev grant and a purchase look identical to it).
+        # purchases_user_id is migration 194's (in-app purchases, M1): selected
+        # first, and dropped on a retry if the column does not exist yet.
         return (
             supabase.table("users")
-            .select("user_id, auth_id, email, full_name_ar, preferred_name, created_at, "
+            .select(("purchases_user_id, " if with_purchases_id else "")
+                    + "user_id, auth_id, email, full_name_ar, preferred_name, created_at, "
                     "deletion_requested_at, profession_group, profession_label, "
                     "user_subscriptions(plan_id, source, started_at, expires_at, "
                     "usage_reset_at)")
@@ -1949,7 +1952,17 @@ async def me(
 
     try:
         # Run the sync Supabase query off the event loop (httpx is blocking).
-        result = await run_db(_fetch_profile)
+        try:
+            result = await run_db(_fetch_profile)
+        except Exception as e:
+            # Before migration 194 the column does not exist (42703 / PGRST204):
+            # /me must keep answering — the app reads a null id as "purchases
+            # off". Any other failure is re-raised by the retry itself.
+            text = str(e).lower()
+            if "purchases_user_id" not in text and "42703" not in text and "pgrst204" not in text:
+                raise
+            logger.warning("users.purchases_user_id unreadable (migration 194 not applied?) — /me answers null")
+            result = await run_db(_fetch_profile, False)
     except Exception as e:
         logger.exception("Error querying user profile: %s", e)
         raise LunaHTTPException(status_code=500, code=ErrorCode.INTERNAL_ERROR, detail="حدث خطأ داخلي")
@@ -1977,8 +1990,10 @@ async def me(
     plan_id = (sub or {}).get("plan_id")
     paid_activated_at = resolve_paid_activated_at(sub)
     deletion_requested_at = profile.get("deletion_requested_at")
+    purchases_user_id = profile.get("purchases_user_id")
     return UserProfileResponse(
         user_id=profile["user_id"],
+        purchases_user_id=str(purchases_user_id) if purchases_user_id else None,
         email=profile["email"],
         full_name_ar=profile.get("full_name_ar"),
         preferred_name=profile.get("preferred_name"),

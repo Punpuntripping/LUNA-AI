@@ -12,6 +12,10 @@ migration, RLS and a public anon read path.
 
 Exempt from the 426 gate (middleware/app_version.py) — an outdated app must be
 able to read the store link. Falls under the default 60/min/IP rate limit.
+
+``iap_enabled`` (mobile Phase 4b, additive) is the in-app purchases kill switch,
+``APP_IAP_ENABLED``: the app shows no buy entry point while it is false. Read
+with ``getattr`` so this route does not depend on the settings field existing.
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ class AppConfigResponse(BaseModel):
     min_supported_version: PlatformValues
     latest_version: PlatformValues
     store_urls: PlatformValues
+    iap_enabled: bool = False
 
 
 @router.get("/app/config", response_model=AppConfigResponse)
@@ -41,6 +46,8 @@ async def get_app_config(response: Response) -> AppConfigResponse:
     settings = get_settings()
     response.headers["Cache-Control"] = APP_CONFIG_CACHE_CONTROL
     return AppConfigResponse(
+        # Only a real True switches purchases on; anything else stays dark.
+        iap_enabled=getattr(settings, "APP_IAP_ENABLED", False) is True,
         min_supported_version=PlatformValues(
             ios=settings.APP_MIN_VERSION_IOS,
             android=settings.APP_MIN_VERSION_ANDROID,

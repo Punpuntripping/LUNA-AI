@@ -110,6 +110,17 @@ LIBRARY_ITEM_WINDOW_SECONDS = 60
 # Paths that are exempt from rate limiting
 EXEMPT_PATHS = {"/api/v1/health", "/docs", "/redoc", "/openapi.json"}
 
+# Server-to-server webhooks authenticated by a SHARED SECRET, skipped by this
+# per-IP damper on the same reasoning as the /internal/blog-post-jobs skip in
+# dispatch(): the secret is the security boundary, and this limiter is a cost
+# damper. RevenueCat (mobile/08_phase4b_build_spec.md §2.2) delivers every
+# store event from a few shared IPs, at least once, with retries — a 429 here
+# would only defer a purchase grant by 2.5–40 minutes (research §D4) and spend
+# one of its 5 retries. Exact path AND POST only: nothing else on the payments
+# prefix inherits it. ⚠ POST /webhook/moyasar is NOT in this set (it never was
+# exempt); adding it is a separate decision.
+SHARED_SECRET_WEBHOOK_PATHS = frozenset({"/api/v1/payments/revenuecat/webhook"})
+
 # ---------------------------------------------------------------------------
 # ISR bake bypass (2026-08-07)
 # ---------------------------------------------------------------------------
@@ -440,6 +451,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith(
             ("/internal/blog-post-jobs", "/internal/public-blogs")
         ):
+            return await call_next(request)
+
+        # Shared-secret webhooks — see SHARED_SECRET_WEBHOOK_PATHS.
+        if request.method == "POST" and request.url.path in SHARED_SECRET_WEBHOOK_PATHS:
             return await call_next(request)
 
         # Our own renderer's ISR bake — see the ISR_BAKE_SECRET block comment.
