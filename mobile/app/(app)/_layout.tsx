@@ -17,7 +17,8 @@ export const unstable_settings = { anchor: "index" };
 // ONLY the blocking restore screen until it is restored or signed out.
 // Screens that show a header use StackHeader (RTL in Expo Go and in builds)
 // instead of the native one, which lays out LTR when I18nManager isn't RTL.
-// The chat screens draw their own header (they need a «…» menu).
+// The chat screens draw their own header («☰» sidebar, «…» menu, the «المخرجات» leaf).
+// `index` only redirects to `c/new`: the app opens on a new conversation.
 //
 // KeyboardProvider (react-native-keyboard-controller — native module, needs a
 // dev build) drives the chat composer + list; useChatResumeOnForeground
@@ -55,6 +56,11 @@ export default function AppLayout() {
           {/* Source reader (citation `[n]` taps) — owned by the source module; it sets its own title. */}
           <Stack.Screen name="source/[itemId]/[n]" options={{ headerShown: true, title: "المصدر" }} />
           <Stack.Screen name="settings" options={{ headerShown: true, title: "الإعدادات" }} />
+          <Stack.Screen name="account" options={{ headerShown: true, title: "إعدادات الحساب" }} />
+          <Stack.Screen name="delete-account" options={{ headerShown: true, title: "حذف الحساب" }} />
+          <Stack.Screen name="font-settings" options={{ headerShown: true, title: "إعدادات الخط" }} />
+          <Stack.Screen name="usage" options={{ headerShown: true, title: "حدود الاستخدام" }} />
+          <Stack.Screen name="conversation-settings" options={{ headerShown: true, title: "إعدادات المحادثة" }} />
           <Stack.Screen name="change-password" options={{ headerShown: true, title: "تغيير كلمة المرور" }} />
           <Stack.Screen name="messages" options={{ headerShown: true, title: "رسائل ريحان" }} />
           <Stack.Screen name="subscription" options={{ headerShown: true, title: "الاشتراك" }} />

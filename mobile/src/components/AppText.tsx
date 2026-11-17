@@ -1,5 +1,6 @@
 import { StyleSheet, Text, type TextProps } from "react-native";
 
+import { useReadingTextStyle } from "@/components/reading/ReadingText";
 import { fontFamilyFor, type FontWeight } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { MAX_FONT_SCALE, typeVariants, type TypeVariant } from "@/theme/typography";
@@ -36,13 +37,25 @@ export function AppText({
     link: colours.primary,
   }[tone];
 
+  // Inside a reading surface the reader's «إعدادات الخط» resize the variant
+  // (size, leading) and may justify paragraphs; a caller's `style` still wins.
+  const reading = useReadingTextStyle();
+  const base = typeVariants[variant];
+  const type = reading
+    ? {
+        fontSize: Math.round(base.fontSize * reading.scale),
+        lineHeight: Math.round(base.lineHeight * reading.scale * reading.leading),
+      }
+    : base;
+  const textAlign = reading?.justify && align === "auto" ? "justify" : align;
+
   return (
     <Text
       maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[
         styles.base,
-        typeVariants[variant],
-        { fontFamily: fontFamilyFor[weight], color: colour, textAlign: align },
+        type,
+        { fontFamily: fontFamilyFor[weight], color: colour, textAlign },
         style,
       ]}
       {...rest}

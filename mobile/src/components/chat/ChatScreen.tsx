@@ -45,6 +45,7 @@ import { Button } from "@/components/Button";
 import { useComposerExtraActions, useComposerExtrasStore } from "@/components/composer-extras";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { IconButton } from "@/components/IconButton";
+import { Sidebar } from "@/components/sidebar/Sidebar";
 import { StackHeader } from "@/components/StackHeader";
 import { NEW_CHAT_DRAFT, useComposerDrafts, useDraft } from "@/stores/composer-drafts";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -54,6 +55,7 @@ import { Composer } from "./Composer";
 import { ConversationMenu, conversationTitle, DEFAULT_TITLE } from "./ConversationMenu";
 import { MessageRow } from "./MessageRow";
 import { NoticeBanner } from "./NoticeBanner";
+import { OutputsButton } from "./OutputsButton";
 import { ScrollToBottom } from "./ScrollToBottom";
 
 // M1 — the chat. `conversationId === null` is `c/new`: the first send creates
@@ -552,8 +554,13 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
   );
 
   // ---- header ----
-  // Back to the list (a deep link may have opened the chat with no history).
-  const leave = useCallback(() => (router.canGoBack() ? router.back() : router.replace("/")), []);
+  // «☰» (start) opens the sidebar over the whole page; the leaf (end) opens
+  // «المخرجات». There is no back button: the chat is the app's home.
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+  // After deleting the conversation on screen: back to whatever is under it (a
+  // chat opened from a push sits on top of another one), else a new chat.
+  const leave = useCallback(() => (router.canGoBack() ? router.back() : router.replace("/c/new")), []);
   // F9: «محادثة جديدة» only for c/new or a conversation known to be untitled;
   // while an existing one loads, its cached list row's title or a blank header.
   const cached = useMemo(
@@ -563,6 +570,16 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
         : null,
     [qc, conversationId],
   );
+  // The server titles a conversation during its first answer. The list that
+  // used to pick that up now lives in the (closed) sidebar, so re-read the
+  // detail when an answer finishes — the header must not stay «محادثة جديدة».
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running && conversationId) {
+      void qc.invalidateQueries({ queryKey: conversationKeys.detail(conversationId), exact: true });
+    }
+    wasRunning.current = running;
+  }, [running, conversationId, qc]);
   const known = conversation ?? cached;
   const title = !conversationId ? DEFAULT_TITLE : known ? conversationTitle(known) : "";
 
@@ -574,11 +591,14 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     <View style={[styles.root, { backgroundColor: colours.canvas }]}>
       <StackHeader
         title={title}
-        onBack={leave}
+        leading={<IconButton icon="menu" label="فتح الشريط الجانبي" onPress={() => setSidebarOpen(true)} testID="chat-sidebar-open" />}
         actions={
-          conversation ? (
-            <IconButton icon="more" label="خيارات المحادثة" onPress={() => setMenuOpen(true)} testID="chat-menu" />
-          ) : null
+          <>
+            {conversation ? (
+              <IconButton icon="more" label="خيارات المحادثة" onPress={() => setMenuOpen(true)} testID="chat-menu" />
+            ) : null}
+            <OutputsButton conversationId={conversationId} />
+          </>
         }
       />
 
@@ -672,6 +692,8 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
           onClose={closeArtifact}
         />
       ) : null}
+
+      <Sidebar open={sidebarOpen} onClose={closeSidebar} activeConversationId={conversationId} />
     </View>
   );
 }

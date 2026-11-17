@@ -7,6 +7,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 
 import { AppText } from "@/components/AppText";
+import { IconButton } from "@/components/IconButton";
+import { FontSettingsPanel } from "@/components/reading/FontSettingsPanel";
 import { ToastHost } from "@/components/ToastHost";
 import { modalCoordinator, useSheetPresence } from "@/lib/modal-coordinator";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -34,9 +36,10 @@ const DISMISS_VELOCITY = 900;
  * owner decisions 2026-10-15). The chat stays mounted underneath, so dismissing
  * returns to it at the same scroll.
  *
- * iOS: a native page sheet — swipe-down dismisses (`allowSwipeDismissal`).
- * Android: a full-height slide-up modal; the hardware back button, «إغلاق», or
- * dragging the header (grabber + title row) down dismiss it. The drag is a
+ * A full-page slide-up modal on both platforms (owner, 2026-11-13: the output
+ * covers the whole page — iOS used to be a page sheet with a gap on top).
+ * «إغلاق», dragging the header (grabber + title row) down, or Android's back
+ * button dismiss it. The drag is a
  * react-native-gesture-handler Pan (native recogniser — the old JS
  * PanResponder lost the touch to the header's children / the modal window on
  * Android). Gestures inside a RN Modal need their own GestureHandlerRootView
@@ -107,8 +110,7 @@ export function ArtifactSheet({ itemId, isDemo, onClose }: ArtifactSheetProps) {
     <Modal
       visible={visible}
       animationType="slide"
-      presentationStyle={Platform.OS === "ios" ? "pageSheet" : undefined}
-      allowSwipeDismissal
+      presentationStyle={Platform.OS === "ios" ? "fullScreen" : undefined}
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={onClose}
@@ -141,14 +143,14 @@ function SheetContent({ activeId, isDemo, restore, onLeave, onClose }: SheetCont
   const { colours, scheme } = useTheme();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const ios = Platform.OS === "ios";
+  // «إعدادات الخط» open under the header: the output itself is the preview.
+  const [fontOpen, setFontOpen] = useState(false);
 
-  // Android drag-to-dismiss: the sheet follows the finger, then either slides
-  // away (and closes) or springs back.
+  // Drag-to-dismiss: the sheet follows the finger, then either slides away
+  // (and closes) or springs back.
   const dragY = useSharedValue(0);
 
   const drag = Gesture.Pan()
-    .enabled(!ios)
     .activeOffsetY(10)
     .failOffsetX([-24, 24])
     .onUpdate((e) => {
@@ -178,7 +180,7 @@ function SheetContent({ activeId, isDemo, restore, onLeave, onClose }: SheetCont
           styles.root,
           {
             backgroundColor: colours.canvas,
-            paddingTop: ios ? 0 : insets.top,
+            paddingTop: insets.top,
           },
           sheetStyle,
         ]}
@@ -188,6 +190,13 @@ function SheetContent({ activeId, isDemo, restore, onLeave, onClose }: SheetCont
             <View style={[styles.grabber, { backgroundColor: scheme === "dark" ? colours.borderStrong : colours.border }]} />
             <View style={styles.headerRow}>
               <SheetTitle itemId={activeId} />
+              <IconButton
+                icon="textSize"
+                label="إعدادات الخط"
+                colour={fontOpen ? colours.primary : undefined}
+                onPress={() => setFontOpen((v) => !v)}
+                testID="artifact-font-settings"
+              />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="إغلاق"
@@ -203,6 +212,11 @@ function SheetContent({ activeId, isDemo, restore, onLeave, onClose }: SheetCont
             </View>
           </View>
         </GestureDetector>
+        {fontOpen ? (
+          <View style={[styles.fontPanel, { backgroundColor: colours.surface1, borderBottomColor: colours.border }]}>
+            <FontSettingsPanel />
+          </View>
+        ) : null}
         {activeId ? (
           <ArtifactBody
             itemId={activeId}
@@ -237,5 +251,6 @@ const styles = StyleSheet.create({
   grabber: { alignSelf: "center", width: 40, height: 5, borderRadius: 3, marginTop: 10, marginBottom: 10 },
   headerRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, gap: 12 },
   title: { flex: 1 },
+  fontPanel: { paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
   close: { minHeight: 44, justifyContent: "center", paddingHorizontal: 4 },
 });

@@ -62,6 +62,13 @@ interface SessionState {
    *  Resolves true only if the server saved it; never throws (web saveProfession). */
   saveProfession: (group: ProfessionAnswer, label: string | null) => Promise<boolean>;
   restoreAccount: () => Promise<void>;
+  /** «بماذا تحب أن نناديك؟» — `null` clears it. Throws on failure (the screen
+   *  reports it); the server's resolved `call_name` lands in the user. */
+  savePreferredName: (name: string | null) => Promise<void>;
+  /** Ends every session, then signs this device out. Throws if the server refused. */
+  logoutAll: () => Promise<void>;
+  /** Schedules deletion (30-day grace), then signs this device out. Throws on refusal. */
+  deleteAccount: (password?: string) => Promise<void>;
   /** Called when the app returns to the foreground. */
   resume: () => Promise<void>;
   logout: () => Promise<void>;
@@ -104,6 +111,16 @@ export const useSession = create<SessionState>((set, get) => {
     void resetPurchaser();
     queryClient.clear();
     set({ status: "signedOut", user: null, unavailableMessage: null });
+  }
+
+  /** Local teardown after the server already ended this session (logout-all,
+   *  account deletion). */
+  async function leaveDevice(): Promise<void> {
+    const token = getAccessToken();
+    cancelProactiveRefresh();
+    await unregisterPushOnSignOut(token).catch(() => undefined);
+    await clearTokens();
+    signedOut();
   }
 
   setSessionExpiredHandler(signedOut);
@@ -207,6 +224,26 @@ export const useSession = create<SessionState>((set, get) => {
     restoreAccount: async () => {
       await authApi.restoreAccount();
       await get().refreshUser();
+    },
+
+    savePreferredName: async (name) => {
+      const saved = await authApi.updatePreferredName(name);
+      const current = get().user;
+      if (current) set({ user: { ...current, preferred_name: saved.preferred_name, call_name: saved.call_name } });
+    },
+
+    // Unlike logout(), a server failure is NOT swallowed: the point is ending
+    // the other sessions / scheduling the deletion. The push token is removed
+    // best-effort afterwards (the session may already be revoked — same
+    // outcome as a forced sign-out, owner decision O4).
+    logoutAll: async () => {
+      await authApi.logoutAll();
+      await leaveDevice();
+    },
+
+    deleteAccount: async (password) => {
+      await authApi.deleteAccount(password);
+      await leaveDevice();
     },
 
     resume: async () => {

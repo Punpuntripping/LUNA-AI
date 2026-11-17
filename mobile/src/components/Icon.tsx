@@ -24,6 +24,17 @@ const ICONS = {
   settings: { ios: "gearshape", android: "settings" },
   newChat: { ios: "square.and.pencil", android: "edit_square" },
   more: { ios: "ellipsis", android: "more_horiz" },
+  // Chat header: «☰» opens the sidebar, the leaf opens «المخرجات».
+  menu: { ios: "line.3.horizontal", android: "menu" },
+  leaf: { ios: "leaf", android: "eco" },
+  // Settings rows (web SidebarFooter: lucide UserCog, Gauge, User). The chevron
+  // is deliberately physical: it points left = «forward» in this RTL-only app.
+  account: { ios: "person.crop.circle", android: "manage_accounts" },
+  usage: { ios: "speedometer", android: "speed" },
+  user: { ios: "person", android: "person" },
+  // «إعدادات الخط» (the reader's «Aa»).
+  textSize: { ios: "textformat.size", android: "format_size" },
+  chevronForward: { ios: "chevron.left", android: "chevron_left" },
   close: { ios: "xmark", android: "close" },
   check: { ios: "checkmark", android: "check" },
   checkCircle: { ios: "checkmark.circle.fill", android: "check_circle" },

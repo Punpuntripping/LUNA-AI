@@ -3,18 +3,17 @@ import { router, useFocusEffect, type Href } from "expo-router";
 import { useCallback, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { MESSAGES_PATH, unreadBadgeLabel } from "@/announcements/logic";
+import { useAnnouncements } from "@/announcements/use-announcements";
 import { useSession } from "@/auth/session-store";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { LinkText } from "@/components/LinkText";
 import { Screen } from "@/components/Screen";
-import { DetailLevelControl } from "@/components/settings/DetailLevelControl";
-import { PushNotificationsSection } from "@/components/settings/PushNotificationsSection";
-import { SUBSCRIPTION_PATH } from "@/components/subscription/subscription-model";
+import { SettingsRow } from "@/components/settings/SettingsRow";
 import { APP_BUILD, APP_UPDATE_ID_LABEL, APP_VERSION } from "@/lib/app-info";
 import { formatDate, formatNumber } from "@/lib/format";
-import { useProfessionPrompt } from "@/profession/store";
 import { useNotice } from "@/stores/notice";
 import { useThemePreference, type ThemePreference } from "@/stores/theme-preference";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -29,7 +28,7 @@ export default function SettingsScreen() {
   const { colours, radius } = useTheme();
   const preference = useThemePreference((s) => s.preference);
   const setPreference = useThemePreference((s) => s.setPreference);
-  const email = useSession((s) => s.user?.email ?? "");
+  const unread = useAnnouncements().data?.unread_count ?? 0;
   const logout = useSession((s) => s.logout);
   const [leaving, setLeaving] = useState(false);
   const notice = useNotice((s) => s.notice);
@@ -74,46 +73,28 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      {/* Web «إعدادات المحادثة» (ConversationSettingsDialog) — مستوى التفصيل + الإشعارات. */}
-      <View style={styles.section}>
-        <AppText variant="sm" weight={600} tone="secondary">
-          إعدادات المحادثة
-        </AppText>
-        <AppText variant="xs" tone="muted">
-          خيارات تتحكم في طريقة إجابة ريحان في جميع محادثاتك.
-        </AppText>
-        <AppText variant="base" weight={600} style={styles.subheading}>
-          مستوى التفصيل
-        </AppText>
-        <DetailLevelControl />
-        <PushNotificationsSection />
-      </View>
-
-      <View style={styles.section}>
-        <AppText variant="sm" weight={600} tone="secondary">
-          الحساب
-        </AppText>
-        <AppText variant="base">{email}</AppText>
-        <Button
-          label="تغيير كلمة المرور"
-          variant="secondary"
-          onPress={() => router.push("/change-password")}
-          testID="settings-change-password"
+      {/* The web's settings menu (SidebarFooter popover): each row opens its own screen. */}
+      <View style={styles.rows}>
+        <SettingsRow icon="account" label="إعدادات الحساب" onPress={() => router.push("/account" as Href)} testID="settings-account" />
+        <SettingsRow icon="usage" label="حدود الاستخدام" onPress={() => router.push("/usage" as Href)} testID="settings-usage" />
+        <SettingsRow
+          icon="sliders"
+          label="إعدادات المحادثة"
+          onPress={() => router.push("/conversation-settings" as Href)}
+          testID="settings-conversation"
         />
-        {/* Web sidebar settings «تغيير المهنة»: reopens «وش أقرب وصف لك؟»
-            with the stored answer pre-selected (ProfessionPromptHost). */}
-        <Button
-          label="تغيير المهنة"
-          variant="secondary"
-          onPress={() => useProfessionPrompt.getState().open()}
-          testID="settings-change-profession"
+        <SettingsRow
+          icon="textSize"
+          label="إعدادات الخط"
+          onPress={() => router.push("/font-settings" as Href)}
+          testID="settings-font"
         />
-        {/* The running plan and who bills it — shown with in-app purchases off too. */}
-        <Button
-          label="الاشتراك"
-          variant="secondary"
-          onPress={() => router.push(SUBSCRIPTION_PATH as Href)}
-          testID="settings-subscription"
+        <SettingsRow
+          icon="bell"
+          label="رسائل ريحان"
+          badge={unreadBadgeLabel(unread)}
+          onPress={() => router.push(MESSAGES_PATH as Href)}
+          testID="settings-messages"
         />
       </View>
 
@@ -163,7 +144,7 @@ function DigitsCheck() {
 
 const styles = StyleSheet.create({
   section: { gap: 6 },
-  subheading: { marginTop: 4 },
+  rows: { gap: 8 },
   segment: { flexDirection: "row", padding: 4, gap: 4 },
   segmentItem: { flex: 1, minHeight: 44, paddingVertical: 8, justifyContent: "center" },
 });

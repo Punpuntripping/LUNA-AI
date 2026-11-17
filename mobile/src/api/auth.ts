@@ -59,6 +59,33 @@ export function updateProfession(body: UpdateProfessionRequest): Promise<UpdateP
   return apiFetch<UpdateProfessionResponse>("/auth/profession", { method: "PATCH", body });
 }
 
+/** «بماذا تحب أن نناديك؟» → users.preferred_name; `null` clears the override.
+ *  The reply carries the resolved `call_name` (web `authApi.updatePreferredName`). */
+export function updatePreferredName(
+  preferred_name: string | null,
+): Promise<{ preferred_name: string | null; call_name: string | null }> {
+  return apiFetch("/auth/preferred-name", { method: "PATCH", body: { preferred_name } });
+}
+
+/** Ends every session of this account, this device's included. */
+export function logoutAll(): Promise<SuccessResponse> {
+  return apiFetch<SuccessResponse>("/auth/logout-all", { method: "POST" });
+}
+
+/** Schedules deletion (30-day grace). `password` only for accounts that have one. */
+export function deleteAccount(password?: string): Promise<SuccessResponse> {
+  return apiFetch<SuccessResponse>("/auth/delete-account", { method: "POST", body: { password } });
+}
+
+/** Marketing-email consent (users.marketing_opt_in — PDPL Art. 25). */
+export function getMarketingEmail(): Promise<{ marketing_opt_in: boolean }> {
+  return apiFetch("/preferences/marketing-email");
+}
+
+export function setMarketingEmail(marketing_opt_in: boolean): Promise<{ marketing_opt_in: boolean }> {
+  return apiFetch("/preferences/marketing-email", { method: "PATCH", body: { marketing_opt_in } });
+}
+
 export function restoreAccount(): Promise<SuccessResponse> {
   return apiFetch<SuccessResponse>("/auth/restore-account", { method: "POST" });
 }

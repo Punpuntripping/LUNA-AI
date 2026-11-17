@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 
 import { splitStreamingContent } from "@contracts";
 
+import { ReadingText } from "@/components/reading/ReadingText";
 import { useIapEntryVisible } from "@/purchases/entry";
 import { useTheme } from "@/theme/ThemeProvider";
 
@@ -32,7 +33,7 @@ export function MarkedMarkdown({ content, streaming = false, breaks = false, onC
   const head = useMemo(() => lexMarkdown(prefix, breaks), [prefix, breaks]);
   const rest = useMemo(() => lexMarkdown(tail, breaks), [tail, breaks]);
 
-  return (
+  const blocks = (
     <View style={styles.root}>
       {head.map((t, i) => (
         <Block key={`p${i}`} token={t} ctx={ctx} />
@@ -42,6 +43,10 @@ export function MarkedMarkdown({ content, streaming = false, breaks = false, onC
       ))}
     </View>
   );
+  // «إعدادات الخط» apply to what is READ — answers, outputs, sources. «رسائل
+  // ريحان» bodies (the only `breaks` caller) are app messages and keep the
+  // theme's size.
+  return breaks ? blocks : <ReadingText>{blocks}</ReadingText>;
 }
 
 const styles = StyleSheet.create({

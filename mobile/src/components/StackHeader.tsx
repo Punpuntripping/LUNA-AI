@@ -10,6 +10,8 @@ export interface StackHeaderProps {
   title: string;
   /** Renders the «رجوع» button when the screen has somewhere to go back to. */
   onBack?: () => void;
+  /** Replaces the back button at the start (right in RTL), e.g. the chat's «☰». */
+  leading?: ReactNode;
   /** Buttons at the end of the row (left in RTL), e.g. the chat's «…» menu. */
   actions?: ReactNode;
 }
@@ -22,14 +24,16 @@ export interface StackHeaderProps {
  * second flip. The arrow is drawn with plain transforms (no start/end, no
  * glyph), so it always points right: «back» in an RTL app.
  */
-export function StackHeader({ title, onBack, actions }: StackHeaderProps) {
+export function StackHeader({ title, onBack, leading, actions }: StackHeaderProps) {
   const { colours } = useTheme();
   const insets = useSafeAreaInsets();
 
   return (
     <View style={[styles.bar, { paddingTop: insets.top, backgroundColor: colours.surface1 }]}>
       <View style={styles.row}>
-        {onBack ? (
+        {leading ? (
+          leading
+        ) : onBack ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="رجوع"
