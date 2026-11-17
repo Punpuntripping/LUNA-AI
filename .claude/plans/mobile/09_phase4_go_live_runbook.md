@@ -199,8 +199,9 @@ key files in the repo or in OneDrive.
    npx eas-cli@latest env:set --name EXPO_PUBLIC_REVENUECAT_ANDROID_KEY --value goog_... --environment preview --environment production --visibility plaintext --non-interactive
    npx eas-cli@latest env:set --name EXPO_PUBLIC_REVENUECAT_TEST_KEY --value test_... --environment development --visibility plaintext --non-interactive
    ```
-   The `test_` key goes in **development only**: release builds crash on purpose with it, and `eas.json` blanks
-   it for preview/production.
+   The `test_` key goes in **development only**: release builds crash on purpose with it. `eas.json` can't
+   blank it (EAS rejects an empty `env` value — fixed 2026-11-17); the app's `__DEV__` gate in
+   `src/purchases/keys.ts` ignores it in release builds anyway.
 2. `npx eas-cli@latest build -p ios --profile production` → `npx eas-cli@latest submit -p ios --latest` → TestFlight.
 3. `npx eas-cli@latest build -p android --profile production` → `npx eas-cli@latest submit -p android --latest`
    (internal track; the first upload was manual in B9).

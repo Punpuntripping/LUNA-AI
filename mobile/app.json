@@ -12,6 +12,9 @@
       "icon": "./assets/expo.icon",
       "bundleIdentifier": "com.rayhanai.app",
       "supportsTablet": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "infoPlist": {
         "ExpoLocalization_supportsRTL": true,
         "ExpoLocalization_forcesRTL": true

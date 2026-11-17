@@ -1,8 +1,9 @@
 // RevenueCat public SDK keys (plan 08 §4.1 P2). Public by design (`appl_…` /
 // `goog_…` only identify the app to RevenueCat) — never a secret behind an
 // EXPO_PUBLIC_ name. Expo inlines `process.env.EXPO_PUBLIC_*` at bundle time,
-// so each is read with its full literal name. Set per EAS environment; eas.json
-// blanks the test key on preview / production.
+// so each is read with its full literal name. Set per EAS environment; the test
+// key lives in the `development` environment only (eas.json can't blank it —
+// EAS rejects an empty `env` value — so the `dev` gate below is the guard).
 //
 // The Test Store key (`test_…`) crashes RELEASE builds on purpose (research §F:
 // "In release builds, the SDK crashes on purpose when it finds a Test Store API
