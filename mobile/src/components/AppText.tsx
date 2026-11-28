@@ -1,7 +1,6 @@
 import { StyleSheet, Text, type TextProps } from "react-native";
 
 import { useReadingTextStyle } from "@/components/reading/ReadingText";
-import { useLayoutFontScale } from "@/theme/font-scale-store";
 import { fontFamilyFor, type FontWeight } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { MAX_FONT_SCALE, typeVariants, type TypeVariant } from "@/theme/typography";
@@ -28,12 +27,6 @@ export function AppText({
   ...rest
 }: AppTextProps) {
   const { colours } = useTheme();
-  // Keyed by the settled OS font scale: a font-size change while the app is
-  // open leaves mounted text measured at the old scale (theme/font-scale.ts) —
-  // a Text created once the change has settled is measured at the new one.
-  // Screens remount whole (FontScaleBoundary); this covers text outside them
-  // (headers, toasts, root popups).
-  const fontScale = useLayoutFontScale();
   const colour = {
     primary: colours.textPrimary,
     secondary: colours.textSecondary,
@@ -58,7 +51,6 @@ export function AppText({
 
   return (
     <Text
-      key={fontScale}
       maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[
         styles.base,
