@@ -61,7 +61,11 @@ export const lightColours = {
   caseAdminBg: "#D5E0E5",
   caseAdminFg: "#264652",
   caseExecutionBg: "#DDE5E0",
-  caseExecutionFg: "#2A4438"
+  caseExecutionFg: "#2A4438",
+  fileRefBg: "#ECE8F1",
+  fileRefFg: "#4C4158",
+  fileRefBorder: "#D3CCDD",
+  fileRefHover: "#E0DAE8"
 } as const;
 
 export type ColourName = keyof typeof lightColours;
@@ -126,10 +130,15 @@ export const darkColours: Colours = {
   caseAdminBg: "#18282E",
   caseAdminFg: "#AECCD6",
   caseExecutionBg: "#18271F",
-  caseExecutionFg: "#ADD6BE"
+  caseExecutionFg: "#ADD6BE",
+  fileRefBg: "rgba(167, 156, 190, 0.16)",
+  fileRefFg: "#CFC6DE",
+  fileRefBorder: "rgba(167, 156, 190, 0.32)",
+  fileRefHover: "rgba(167, 156, 190, 0.26)"
 };
 
 export const lightShadows = {
+  fileRefShadow: "0 1px 2px rgba(76, 65, 88, 0.18)",
   shadowXs: "0 1px 1px rgba(24, 20, 26, 0.04)",
   shadowSm: "0 1px 2px rgba(24, 20, 26, 0.06)",
   shadowMd: "0 4px 8px rgba(24, 20, 26, 0.06), 0 1px 2px rgba(24, 20, 26, 0.04)",
@@ -141,6 +150,7 @@ export type ShadowName = keyof typeof lightShadows;
 export type Shadows = Record<ShadowName, string>;
 
 export const darkShadows: Shadows = {
+  fileRefShadow: "0 1px 2px rgba(0, 0, 0, 0.45)",
   shadowXs: "0 1px 2px rgba(0, 0, 0, 0.45)",
   shadowSm: "0 1px 2px rgba(0, 0, 0, 0.45)",
   shadowMd: "0 4px 10px rgba(0, 0, 0, 0.45)",

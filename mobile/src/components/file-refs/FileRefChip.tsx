@@ -13,9 +13,12 @@ import { fileRefChipMetrics, FILE_REF_SQUARE_CHROME, isWholeDocument } from "./f
 
 /**
  * The square of a file ref (port of the web's FileRefChip.tsx): the «الخيوط»
- * section-number square with NO colour — neutral (owner D2) — showing the
- * section number only (D1); a whole-document ref (`[F2]`) shows the file icon
- * in the same square (D8). The document is named in the sheet it opens.
+ * section-number square showing the section number only (D1); a
+ * whole-document ref (`[F2]`) shows the file icon in the same square (D8).
+ * Colour (D14, owner 2026-11-28 — replaces D2's neutral): the brand's
+ * aubergine/mauve pair with a soft shadow (web `--file-ref-*`, generated into
+ * the theme), so the user's own file never looks like a library `[n]`. The
+ * document is named in the sheet it opens.
  */
 
 /** The same square, not interactive — the «من مستنداتك» list's lead. */
@@ -34,7 +37,7 @@ export function FileRefSquare({
   minHeight?: number;
   style?: StyleProp<ViewStyle>;
 }) {
-  const { colours, radius } = useTheme();
+  const { colours, radius, shadows } = useTheme();
   return (
     <View
       accessible={false}
@@ -42,8 +45,9 @@ export function FileRefSquare({
       style={[
         styles.square,
         {
-          borderColor: colours.border,
-          backgroundColor: pressed ? colours.surface2 : colours.surface1,
+          borderColor: colours.fileRefBorder,
+          backgroundColor: pressed ? colours.fileRefHover : colours.fileRefBg,
+          boxShadow: shadows.fileRefShadow,
           borderRadius: radius.md,
           minHeight,
         },
@@ -51,9 +55,13 @@ export function FileRefSquare({
       ]}
     >
       {isWholeDocument(row) ? (
-        <Icon name="document" size={14} colour={colours.textPrimary} />
+        <Icon name="document" size={14} colour={colours.fileRefFg} />
       ) : (
-        <AppText variant="xs" weight={600} style={lineHeight ? { lineHeight } : undefined}>
+        <AppText
+          variant="xs"
+          weight={600}
+          style={[{ color: colours.fileRefFg }, lineHeight ? { lineHeight } : undefined]}
+        >
           {`${row.section_seq}`}
         </AppText>
       )}

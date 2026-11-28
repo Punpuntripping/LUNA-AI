@@ -105,7 +105,7 @@ function toColour(value, name) {
 const looksLikeColour = (v) =>
   isHex(v) || isRgba(v) || v.startsWith("oklch(") || v.startsWith("hsl(") || v.startsWith("color(");
 
-const SHADOW_KEYS = /^(shadow-|ring-focus$)/;
+const SHADOW_KEYS = /^(shadow-|ring-focus$|file-ref-shadow$)/;
 const px = (v, name) => {
   const m = v.match(/^(-?[\d.]+)px$/);
   if (!m) fail(`expected px for --${name}: ${v}`);
