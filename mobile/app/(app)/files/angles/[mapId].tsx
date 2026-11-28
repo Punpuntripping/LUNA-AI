@@ -1,20 +1,12 @@
 import { Redirect, useLocalSearchParams } from "expo-router";
 
-import { AppText } from "@/components/AppText";
-import { Screen } from "@/components/Screen";
-import { ANGLES_COPY } from "@/files/copy";
+import { AngleMapScreen } from "@/components/files/angles/AngleMapScreen";
 
 /** `/files/angles/{mapId}` — one «الخيوط» map in full (web
- *  app/files/angles/[mapId]/page.tsx). PLACEHOLDER (plan 10 P0): WP-C replaces
- *  the body with the map view. */
+ *  app/files/angles/[mapId]/page.tsx). The stack header «الخيوط» comes from
+ *  `(app)/_layout.tsx`. */
 export default function AngleMapRoute() {
   const { mapId } = useLocalSearchParams<{ mapId: string }>();
   if (typeof mapId !== "string" || !mapId) return <Redirect href="/" />;
-  return (
-    <Screen scroll={false} centred>
-      <AppText variant="lg" weight={600} align="center">
-        {ANGLES_COPY.viewAngles}
-      </AppText>
-    </Screen>
-  );
+  return <AngleMapScreen key={mapId} mapId={mapId} />;
 }

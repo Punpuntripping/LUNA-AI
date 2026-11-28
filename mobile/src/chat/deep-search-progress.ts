@@ -1,10 +1,24 @@
-import type { DeepSearchStage, SSEAgentProgress } from "@contracts";
+import {
+  DEEP_STEPS,
+  EXTENDED_STEPS,
+  activeSearchStep,
+  fillPercent,
+  isMerging,
+  searchStepStatus,
+  type DeepSearchStage,
+  type SSEAgentProgress,
+  type SearchStep,
+} from "@contracts";
 
 import { formatCount, type ArabicPlural } from "@/lib/format";
 
+import { NOTE_LEAVE_AR, type StageCell } from "./stage-card";
+
 // Live deep_search tracker state — pure port of the web's chat-store
 // `setDeepSearchProgress` / `appendDeepSearchLog` / `sealDeepSearchSummary`
-// (frontend/stores/chat-store.ts). The UI (M6) reads it; the engine feeds it.
+// (frontend/stores/chat-store.ts). The engine feeds it; the card
+// (components/chat/DeepSearchProgress.tsx) reads it through the pure card
+// rules at the bottom of this file (the web's DeepSearchProgress config).
 
 export interface DeepSearchProgressState {
   stage: DeepSearchStage;
@@ -144,4 +158,227 @@ export function sealSummary(run: DeepSearchProgressState, nowMs: number): DeepSe
     log: run.log,
     extended: run.searches !== null,
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The card — EDITABLE CONFIG copied from the web's DeepSearchProgress.tsx.
+// Two runs share it:
+//   • «بحث عميق» — one search (5 stages, 3 + 2);
+//   • «بحث شامل» — parallel searches (`data.searches` on the events) and the
+//     merger: 6 stages, 3 + 3, «دمج المصادر» before «عرض الإجابة».
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Card title — the first word of the header line. */
+export const DEEP_TITLE = "بحث عميق";
+export const EXTENDED_TITLE = "بحث شامل";
+
+/** Header detail once the run has finished (before the card collapses). */
+export const DONE_LINE = "اكتملت الإجابة";
+
+/** Standing note ABOVE the card («شكرًا لتجربتك ريحان», StageNote): this run is
+ *  long *by design*, and leaving is safe — the answer is here on return. */
+export const DEEP_NOTE_BODY =
+  "البحث العميق مصمَّم ليمرّ على كل المصادر ذات الصلة بسؤالك، وقد يستغرق من 3 إلى 5 دقائق. " +
+  NOTE_LEAVE_AR;
+export const EXTENDED_NOTE_BODY =
+  "البحث الشامل يبحث في خيوط ملفك ببحوث متوازية ثم يدمجها في جواب واحد، وقد يستغرق من 5 إلى 10 دقائق. " +
+  NOTE_LEAVE_AR;
+
+interface StepCopy {
+  /** Full name — shown whenever it fits; always the screen-reader name. */
+  label: string;
+  /** One-word fallback when three cells share a row and don't fit (phones). */
+  short: string;
+}
+
+// Each step names what the pipeline is ACTUALLY doing at that point:
+//   searching   = the executors' expanders + vector search
+//   evaluating  = the per-sub-query rerankers. They live INSIDE the search
+//                 loops, so this stage overlaps the tail of `searching` —
+//                 hence the dashed seam between the two cells.
+//   aggregating = the AGGREGATOR writing the answer (one search) — or, on
+//                 «بحث شامل», every search's aggregator writing its report
+//   merging     = «بحث شامل» only: the merger turning the reports into ONE
+//                 answer (the backend stays at `aggregating`; every search done)
+//   writing     = the responder turning that answer into the chat summary
+const DEEP_COPY: Record<SearchStep, StepCopy> = {
+  planning: { label: "تخطيط البحث", short: "التخطيط" },
+  searching: { label: "البحث في الأنظمة والأحكام", short: "البحث" },
+  evaluating: { label: "تقييم النتائج وترتيبها", short: "التقييم" },
+  aggregating: { label: "كتابة الإجابة", short: "كتابة الإجابة" },
+  merging: { label: "دمج المصادر", short: "الدمج" },
+  writing: { label: "عرض الإجابة", short: "عرض الإجابة" },
+};
+
+const EXTENDED_COPY: Record<SearchStep, StepCopy> = {
+  ...DEEP_COPY,
+  aggregating: { label: "كتابة التقارير", short: "التقارير" },
+  merging: { label: "دمج المصادر", short: "الدمج" },
+  writing: { label: "عرض الإجابة", short: "العرض" },
+};
+
+/** Retrieved sources in the header ("24 مصدرًا") — same wording as the chip. */
+export const SOURCE_FORMS: ArabicPlural = {
+  one: "مصدر واحد",
+  two: "مصدران",
+  few: "مصادر",
+  many: "مصدرًا",
+};
+
+/** Phones: «اكتمل 1 من 4» — the long form pushes the timer off the card. */
+export function formatSearchesShort(searches: { total: number; done: number }): string {
+  return `اكتمل ${searches.done} من ${searches.total}`;
+}
+
+/**
+ * Cosmetic labels rotated in the header detail so the card never looks frozen.
+ * The backend never relays sub-query lines (they expose the search logic —
+ * owner, 2026-10-26), so these name a real running stage — never a query; they
+ * do NOT fake counts or move a bar. `writing` has none: it shows the backend's
+ * own label (`progress.text`).
+ */
+const DEEP_PHRASES: Partial<Record<SearchStep, readonly string[]>> = {
+  planning: ["تحليل السؤال…", "تحديد نطاق البحث…", "اختيار المصادر…"],
+  searching: ["صياغة استعلامات البحث…", "البحث في المصادر…", "جمع النتائج المرشّحة…"],
+  evaluating: ["مطابقة النتائج بالأسئلة…", "استبعاد غير المتصل…", "ترجيح الأقوى…"],
+  aggregating: ["ربط الأحكام بالمصادر…", "صياغة الإجابة…", "توثيق المراجع…"],
+};
+
+const EXTENDED_PHRASES: Partial<Record<SearchStep, readonly string[]>> = {
+  planning: ["تجهيز البحوث المتوازية…"],
+  searching: DEEP_PHRASES.searching,
+  evaluating: DEEP_PHRASES.evaluating,
+  aggregating: ["كتابة تقارير البحوث…", "ربط الأحكام بالمصادر…", "توثيق المراجع…"],
+  merging: ["دمج التقارير في جواب واحد…", "التوفيق بين التقارير…", "توثيق المراجع…"],
+};
+
+/**
+ * Each stage's creep time constant (≈ observed p50), not a promise.
+ * «بحث عميق» — Logfire p50s over 109 turns (12–26 Oct 2026): planning ~19s,
+ * aggregator 41–84s, responder ~57s; search ~30s.
+ * «بحث شامل» — offline e2e 2026-11-24 + prod 11-27: searches with their reports
+ * 4–6 min, the merger ~3 min (longer under load).
+ */
+const DEEP_EXPECTED_MS: Record<SearchStep, number> = {
+  planning: 20_000,
+  searching: 35_000,
+  evaluating: 20_000,
+  aggregating: 60_000,
+  merging: 60_000,
+  writing: 55_000,
+};
+
+const EXTENDED_EXPECTED_MS: Record<SearchStep, number> = {
+  planning: 5_000,
+  searching: 120_000,
+  evaluating: 60_000,
+  aggregating: 120_000,
+  merging: 200_000,
+  writing: 55_000,
+};
+
+/** The window widths where the web header changes (`sm:` / `min-[380px]:`). */
+const SM_MIN_WIDTH = 640;
+const SOURCES_MIN_WIDTH = 380;
+
+/** Where a run stands, as the card reads it. */
+export interface DeepSearchCardState {
+  /** «بحث شامل» (`data.searches` seen). */
+  extended: boolean;
+  isDone: boolean;
+  steps: readonly SearchStep[];
+  /** «بحث شامل»: every search ended and the merger is writing the answer. */
+  merging: boolean;
+  /** The step running now; `null` once done. */
+  activeKey: SearchStep | null;
+}
+
+export function deepSearchCardState(progress: DeepSearchProgressState): DeepSearchCardState {
+  const isDone = progress.stage === "done";
+  const extended = progress.searches !== null;
+  const steps = extended ? EXTENDED_STEPS : DEEP_STEPS;
+  const merging = isMerging(progress.stage, progress.searches, progress.text);
+  const activeKey = isDone ? null : activeSearchStep(steps, progress.stage, merging);
+  return { extended, isDone, steps, merging, activeKey };
+}
+
+/** The rotating phrases of the active step (none for `writing` / once done). */
+export function deepSearchPhrases(card: DeepSearchCardState): readonly string[] | undefined {
+  if (card.activeKey === null) return undefined;
+  return (card.extended ? EXTENDED_PHRASES : DEEP_PHRASES)[card.activeKey];
+}
+
+/** Header detail: the active step's rotating phrase; `writing` (no phrases)
+ *  shows the backend's own label; a finished run says so. */
+export function deepSearchDetail(
+  progress: DeepSearchProgressState,
+  card: DeepSearchCardState,
+  phraseIndex: number,
+): string {
+  if (card.isDone) return DONE_LINE;
+  const phrases = deepSearchPhrases(card);
+  return phrases ? phrases[phraseIndex % phrases.length] : (progress.text ?? "");
+}
+
+/** The ONLY announced text: the active stage's name (or the done line). */
+export function deepSearchLiveLabel(card: DeepSearchCardState): string {
+  if (card.isDone || card.activeKey === null) return DONE_LINE;
+  return (card.extended ? EXTENDED_COPY : DEEP_COPY)[card.activeKey].label;
+}
+
+/** When each step was first seen — the origin of that step's creep. Kept per
+ *  step (not just the current one) because `searching` keeps creeping while
+ *  `evaluating` runs beside it. Same object back when nothing is new. */
+export function markStepStart(
+  starts: Partial<Record<SearchStep, number>>,
+  activeKey: SearchStep | null,
+  nowMs: number,
+): Partial<Record<SearchStep, number>> {
+  if (activeKey === null || starts[activeKey] !== undefined) return starts;
+  return { ...starts, [activeKey]: nowMs };
+}
+
+/** The card's cells — every one its own bar (`fillPercent`), a step done only
+ *  when the pipeline really moved past it. Deep: 3 + 2; «بحث شامل»: 3 + 3. */
+export function deepSearchCells(
+  progress: DeepSearchProgressState,
+  card: DeepSearchCardState,
+  stepStarts: Partial<Record<SearchStep, number>>,
+  nowMs: number,
+): StageCell[] {
+  const copy = card.extended ? EXTENDED_COPY : DEEP_COPY;
+  const expected = card.extended ? EXTENDED_EXPECTED_MS : DEEP_EXPECTED_MS;
+  return card.steps.map((step, i) => {
+    const status = searchStepStatus(step, card.steps, progress.stage, card.merging);
+    const begin = stepStarts[step] ?? (step === "searching" ? stepStarts.evaluating : undefined) ?? nowMs;
+    const span: 2 | 3 = card.extended || i < 3 ? 2 : 3;
+    return {
+      key: step,
+      label: copy[step].label,
+      short: copy[step].short,
+      span,
+      seamBefore: step === "evaluating",
+      status,
+      fill: fillPercent(status, Math.max(0, nowMs - begin), expected[step]),
+    };
+  });
+}
+
+/** The counts before the timer, as the web's phone header shows them:
+ *  «بحث شامل» → «اكتمل 1 من 4» (the long form from 640 px up) and no sources
+ *  below 640 px (the searches count wins the room); «بحث عميق» → sources from
+ *  380 px up. `null` = not shown. */
+export function deepSearchExtras(
+  progress: DeepSearchProgressState,
+  windowWidth: number,
+): { searches: string | null; sources: string | null } {
+  const wide = windowWidth >= SM_MIN_WIDTH;
+  const searches = progress.searches
+    ? wide
+      ? formatSearches(progress.searches)
+      : formatSearchesShort(progress.searches)
+    : null;
+  const roomForSources = progress.searches ? wide : windowWidth >= SOURCES_MIN_WIDTH;
+  const sources = progress.sources > 0 && roomForSources ? formatCount(progress.sources, SOURCE_FORMS) : null;
+  return { searches, sources };
 }

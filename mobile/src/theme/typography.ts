@@ -16,5 +16,9 @@ export const typeVariants = {
 
 export type TypeVariant = keyof typeof typeVariants;
 
+/** Tailwind's fixed `leading-N` (N × 4 px) — where the web pins a line height
+ *  over the tier's own (the stage cards: `leading-5`, the chip's log: `leading-4`). */
+export const leading = { 4: 16, 5: 20 } as const;
+
 /** Cap OS font scaling on chrome so large-text settings don't break layouts. */
 export const MAX_FONT_SCALE = 1.3;

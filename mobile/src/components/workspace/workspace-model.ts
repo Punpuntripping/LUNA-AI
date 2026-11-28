@@ -352,6 +352,78 @@ export function attachmentView(item: Pick<WorkspaceItem, "content_md" | "metadat
   return { kind: "original", canBack: hasText, banner: hasText ? null : ocrStatusText(meta.ocrStatus) };
 }
 
+// --- partial read (web AttachmentRenderer `PartialReadNote`) --------------------
+
+type PageRun = [number, number];
+
+/** The OCR page-budget fields of an attachment's metadata (plan
+ *  ocr_page_budget.md): set when only some pages were read. */
+export interface PartialReadMeta {
+  ocr_partial?: boolean;
+  ocr_pages?: number;
+  ocr_page_total?: number | null;
+  ocr_page_ranges?: PageRun[];
+  /** Pages read from the PDF's own text layer because OCR failed (free). */
+  ocr_text_layer_ranges?: PageRun[];
+  /** Planned pages neither OCR nor the text layer could read. */
+  ocr_lost_ranges?: PageRun[];
+}
+
+function pageRuns(value: unknown): PageRun[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (r): r is PageRun => Array.isArray(r) && r.length === 2 && typeof r[0] === "number" && typeof r[1] === "number",
+  );
+}
+
+/** Reads the page-budget fields off untyped metadata (wrong types dropped). */
+export function partialReadMeta(metadata: unknown): PartialReadMeta {
+  const m = (metadata ?? {}) as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  return {
+    ocr_partial: m.ocr_partial === true,
+    ocr_pages: num(m.ocr_pages),
+    ocr_page_total: num(m.ocr_page_total) ?? null,
+    ocr_page_ranges: pageRuns(m.ocr_page_ranges),
+    ocr_text_layer_ranges: pageRuns(m.ocr_text_layer_ranges),
+    ocr_lost_ranges: pageRuns(m.ocr_lost_ranges),
+  };
+}
+
+/** Web `hasPartialReadNote`. */
+export function hasPartialReadNote(meta: PartialReadMeta): boolean {
+  return Boolean(meta.ocr_partial || meta.ocr_text_layer_ranges || meta.ocr_lost_ranges);
+}
+
+/** «3، 5–9» — Latin digits, Arabic comma, en dash (web `fmt`). */
+function formatRuns(runs: PageRun[] | undefined): string {
+  return (runs ?? []).map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join("، ");
+}
+
+/** The lasting record of a partial read — web `PartialReadNote`'s lines, word
+ *  for word: which pages the reading allowance covered, the text-layer pages,
+ *  the pages that could not be read. */
+export function partialReadLines(meta: PartialReadMeta): string[] {
+  const read = meta.ocr_pages ?? 0;
+  const lines: string[] = [];
+  if (meta.ocr_partial) {
+    lines.push(
+      meta.ocr_page_total
+        ? `استُخرجت ${read} صفحة من أصل ${meta.ocr_page_total} حسب رصيدك: ${formatRuns(meta.ocr_page_ranges)}`
+        : `استُخرجت أول ${read} صفحة حسب رصيدك، وقد تكون في الملف صفحات أخرى لم تُستخرج`,
+    );
+  }
+  if (meta.ocr_text_layer_ranges?.length) {
+    lines.push(
+      `الصفحات ${formatRuns(meta.ocr_text_layer_ranges)} من طبقة النص في الملف لا من OCR، ولم تُحسب من رصيدك؛ قد تكون الأرقام والتواريخ والجداول فيها غير مرتّبة`,
+    );
+  }
+  if (meta.ocr_lost_ranges?.length) {
+    lines.push(`تعذّر استخراج الصفحات ${formatRuns(meta.ocr_lost_ranges)}`);
+  }
+  return lines;
+}
+
 /** How the original opens on a phone: images inline (web `<img>`), PDFs in
  *  the in-app browser (web `<iframe>`), anything else the browser too (the
  *  web's download link). */

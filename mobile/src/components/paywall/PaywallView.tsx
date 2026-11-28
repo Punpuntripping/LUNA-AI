@@ -1,5 +1,6 @@
 import { LEGAL_ROUTES, type PaywallReason } from "@contracts";
 import { useQuery } from "@tanstack/react-query";
+import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
@@ -15,11 +16,13 @@ import { modalCoordinator } from "@/lib/modal-coordinator";
 import { usePurchasesAvailable } from "@/purchases/availability";
 import { PAYWALL_COPY, type PlanId } from "@/purchases/catalog";
 import { loadPaywall } from "@/purchases/offers";
+import { PAID_FEATURE_COPY, parsePaidFeature } from "@/purchases/paid-features";
 import { buildPaywallModel, DISABLED_PAYWALL, endsWebPlanFor, type PlanCard as PlanCardModel } from "@/purchases/paywall-model";
 import { buyOffer, openManageSubscriptions, restoreStorePurchases } from "@/purchases/purchase";
 import { showToast } from "@/stores/toast";
 import { useTheme } from "@/theme/ThemeProvider";
 
+import { PaidFeatureNotice } from "./PaidFeatureNotice";
 import { LegalLinks, openLegalPage, PaywallFooter } from "./PaywallFooter";
 import { PlanCard, type CardFeedback } from "./PlanCard";
 
@@ -34,9 +37,15 @@ type Target = PlanId | "restore";
  * error · disabled («الاشتراك من التطبيق غير متاح حالياً», no buy buttons) ·
  * billed by the other store · web subscriber (line only, no link — O5) · ready.
  * There is no link or button to web checkout anywhere on it.
+ *
+ * Opened by a paid-only feature (`reason` `paid_feature` + route param
+ * `feature`, see `openPaidFeaturePaywall`): the plans are headed by that
+ * feature's copy — the web's `QuotaUpgradeDialog paidFeature`.
  */
 export function PaywallView({ reason }: { reason: PaywallReason | null }) {
   const { colours, radius } = useTheme();
+  const params = useLocalSearchParams<{ feature?: string }>();
+  const paidFeature = reason === "paid_feature" ? parsePaidFeature(params.feature) : null;
   const available = usePurchasesAvailable();
   const [busy, setBusy] = useState<Target | null>(null);
   const [activating, setActivating] = useState<PlanId | null>(null);
@@ -129,6 +138,9 @@ export function PaywallView({ reason }: { reason: PaywallReason | null }) {
       {reason === "basic_ended" && model.state === "ready" ? (
         <ErrorBanner tone="info" message={PAYWALL_COPY.basicEnded} />
       ) : null}
+      {/* Only while something can be sold: «الاشتراك يفعّل هذه الميزة فوراً»
+          beside «الاشتراك من التطبيق غير متاح حالياً» would contradict it. */}
+      {paidFeature && model.state === "ready" ? <PaidFeatureNotice copy={PAID_FEATURE_COPY[paidFeature]} /> : null}
       {model.managedNotice ? (
         <View style={styles.notice} testID="paywall-managed">
           <ErrorBanner tone="info" message={model.managedNotice} />

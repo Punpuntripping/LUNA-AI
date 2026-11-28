@@ -59,6 +59,10 @@ export interface PdfPageCounter {
   feed(slice: Uint8Array): void;
   /** Page objects found; at least 1 (the server's floor). */
   end(): number;
+  /** After `end()`: the page objects actually found — 0 = unknown (all of
+   *  them hidden in object streams). The OCR preview uses this, never the
+   *  floor: a file of unknown length gets no preview (web `planFiles`). */
+  found(): number;
 }
 
 export function createPdfPageCounter(): PdfPageCounter {
@@ -88,6 +92,9 @@ export function createPdfPageCounter(): PdfPageCounter {
       scan(carry, true);
       carry = new Uint8Array(0);
       return Math.max(1, pages);
+    },
+    found() {
+      return pages;
     },
   };
 }

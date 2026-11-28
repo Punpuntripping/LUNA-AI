@@ -8,6 +8,8 @@ import {
   type WorkspaceFeedback,
 } from "@contracts";
 
+import { PAID_LOCKED_HINT } from "@/purchases/paid-features";
+
 // Pure rules behind the agent-output action bar — a port of the web's
 // WorkspaceItemActionBar + ShareArtifactDialog + SaveAsBlogDialog + ExportMenu
 // + MarkdownDocEditor autosave (frontend/components/workspace/*). No React
@@ -176,6 +178,21 @@ export const EXPORT_FALLBACK_NAME = "مستند";
 export const EXPORT_ERROR = "تعذّر تنزيل الملف";
 const FILENAME_MAX = 120;
 const TITLE_MAX = 200;
+
+/** The menu items' hints (web ExportMenu). */
+export const EXPORT_HINT: Record<ExportFormat, string> = {
+  pdf: "ملف جاهز للطباعة والإرسال",
+  docx: "مستند قابل للتعديل",
+};
+
+/**
+ * Paid plans only (owner 2026-11-25): on free / marketing_* the PDF control
+ * stays, with a lock, and both items say «متاح في الباقات المدفوعة» — the web
+ * ExportMenu. Choosing one opens the plans instead (نسخ is the way out).
+ */
+export function exportHint(format: ExportFormat, paid: boolean): string {
+  return paid ? EXPORT_HINT[format] : PAID_LOCKED_HINT;
+}
 
 export const EXPORT_EXTENSION: Record<ExportFormat, string> = { pdf: ".pdf", docx: ".docx" };
 export const EXPORT_MIME: Record<ExportFormat, string> = {

@@ -1,3 +1,4 @@
+import { fileRefFromHref } from "@/lib/markdown/file-refs";
 import { isWebCheckoutUrl } from "@/purchases/web-checkout-links";
 
 // Link rules for answer markdown — pure (no native imports, unit-tested under
@@ -21,6 +22,8 @@ export function isExternalHref(href: string): boolean {
 /**
  * What a tap on a markdown link does:
  * - `citation` → the source reader for `[n]`;
+ * - `fileRef` → a «من مستنداتك» tag (`fileref:F3.S7`, made by
+ *   `linkifyFileRefs`): the host's chip, never a browser link;
  * - `checkout` → the web's /pricing or /pay page (P6): never the browser —
  *   the paywall when purchase entry points are visible, else plain text;
  * - `external` → the in-app browser;
@@ -28,6 +31,7 @@ export function isExternalHref(href: string): boolean {
  */
 export type LinkTarget =
   | { kind: "citation"; n: number }
+  | { kind: "fileRef"; ref: string }
   | { kind: "checkout" }
   | { kind: "external"; url: string }
   | { kind: "none" };
@@ -35,6 +39,8 @@ export type LinkTarget =
 export function linkTarget(href: string): LinkTarget {
   const n = citationNumber(href);
   if (n !== null) return { kind: "citation", n };
+  const ref = fileRefFromHref(href);
+  if (ref !== null) return { kind: "fileRef", ref };
   if (!isExternalHref(href)) return { kind: "none" };
   if (isWebCheckoutUrl(href)) return { kind: "checkout" };
   return { kind: "external", url: href.trim() };

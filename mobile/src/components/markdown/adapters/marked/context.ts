@@ -3,6 +3,8 @@ import { Platform } from "react-native";
 import type { Colours } from "@/theme/tokens.generated";
 import type { TypeVariant } from "@/theme/typography";
 
+import type { RenderFileRef } from "../../file-ref-render";
+
 /** Everything a block/inline renderer needs — built once per render of the
  *  root, so memoized blocks compare by identity. */
 export interface RenderCtx {
@@ -11,6 +13,8 @@ export interface RenderCtx {
   body: TypeVariant;
   selectable: boolean;
   onCitationPress?: (n: number) => void;
+  /** «من مستنداتك»: a `fileref:` link → the host's chip (or nothing). */
+  renderFileRef?: RenderFileRef;
   /** A web-checkout link (P6): the paywall when purchase entry points are
    *  visible; undefined → the link renders as plain text. */
   onCheckoutPress?: () => void;

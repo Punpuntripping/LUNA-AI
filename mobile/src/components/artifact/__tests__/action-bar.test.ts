@@ -16,6 +16,8 @@ import {
   draftPatch,
   exportDocTitle,
   exportFileName,
+  EXPORT_HINT,
+  exportHint,
   initialViewMode,
   isPreviewLockedBody,
   nextFeedback,
@@ -198,5 +200,14 @@ describe("draft autosave rules", () => {
     assert.equal(shouldAdoptServer("v1", "v1", "v1"), false);
     // The user has unsaved keystrokes — never overwrite them.
     assert.equal(shouldAdoptServer("v2", "v1-typing", "v1"), false);
+  });
+});
+
+describe("PDF / Word on an unpaid plan (web ExportMenu, owner 2026-11-25)", () => {
+  test("paid: the format hints; unpaid: «متاح في الباقات المدفوعة» on both", () => {
+    assert.equal(exportHint("pdf", true), EXPORT_HINT.pdf);
+    assert.equal(exportHint("docx", true), EXPORT_HINT.docx);
+    assert.equal(exportHint("pdf", false), "متاح في الباقات المدفوعة");
+    assert.equal(exportHint("docx", false), "متاح في الباقات المدفوعة");
   });
 });

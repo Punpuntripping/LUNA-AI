@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import type { SourceView } from "@contracts";
 
 import { chunkMarkdown } from "../chunk-markdown";
-import { failureCopy, unlockedNotice } from "../copy";
+import { failureCopy, paidSourcesAction, paidSourcesCopy, unlockedNotice } from "../copy";
 import { libraryWebUrl } from "../exits-url";
 import { extractSourceContent, sourceRows } from "../source-rows";
 
@@ -137,6 +137,20 @@ describe("reader copy", () => {
     assert.equal(err("unauthorized").copy.title, "انتهت جلستك");
     assert.equal(err("rate_limited").action, "retry");
     assert.equal(err("not_found").action, "dismiss");
+  });
+
+  test("403 is the paid-only gate, not «انتهت جلستك»: the sources copy, the plans only while the app sells", () => {
+    const forbidden = { ok: false as const, kind: "error" as const, error: "unauthorized" as const, status: 403 };
+    const selling = failureCopy(forbidden, { plansVisible: true });
+    assert.equal(selling.copy.title, "عرض المصادر متاح في الباقات المدفوعة");
+    assert.equal(selling.copy, paidSourcesCopy);
+    assert.equal(selling.action, "plans");
+    assert.equal(failureCopy(forbidden).action, "dismiss");
+    assert.equal(failureCopy(forbidden, { plansVisible: false }).action, "dismiss");
+    assert.equal(paidSourcesAction(true), "plans");
+    assert.equal(paidSourcesAction(false), "dismiss");
+    // A real expired session (401) is still the login card.
+    assert.equal(failureCopy({ ...forbidden, status: 401 }, { plansVisible: true }).action, "login");
   });
 
   test("unlocked notice names a whole نظام and keeps «81 مكرر» verbatim", () => {

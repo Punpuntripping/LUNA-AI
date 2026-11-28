@@ -1,15 +1,12 @@
-import { AppText } from "@/components/AppText";
-import { Screen } from "@/components/Screen";
-import { FILES_COPY } from "@/files/copy";
+import { FilesFeatureGate } from "@/components/files/FilesFeatureGate";
+import { FilesScreen } from "@/components/files/FilesScreen";
 
-/** `/files` — «الملفات» (web app/files/page.tsx). PLACEHOLDER (plan 10 P0):
- *  WP-B replaces the body with the library + WP-C's «الخيوط» switch. */
+/** `/files` — «الملفات», the user's file library (web app/files/page.tsx).
+ *  Per-user gate first (`GET /files/status`); the stack header is the layout's. */
 export default function FilesRoute() {
   return (
-    <Screen scroll={false} centred>
-      <AppText variant="lg" weight={600} align="center">
-        {FILES_COPY.pageTitle}
-      </AppText>
-    </Screen>
+    <FilesFeatureGate>
+      <FilesScreen />
+    </FilesFeatureGate>
   );
 }

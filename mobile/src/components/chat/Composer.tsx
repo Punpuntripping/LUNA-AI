@@ -1,24 +1,31 @@
-import { forwardRef, useCallback, useState, type ReactNode } from "react";
+import type { FileMatch, FileMatchDecision } from "@contracts";
+import { forwardRef, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 
-import { attachmentGate, useConversationAttachments } from "@/attachments/hooks";
+import { attachmentGate, useConversationAttachments, useOcrPreviews } from "@/attachments/hooks";
+import { MSG_LIBRARY_NEEDS_CONVERSATION, planLibraryPicks, type LibraryFilePick } from "@/attachments/library";
 import { MAX_ATTACHMENTS, MSG_TOO_MANY, validatePicks, type PickedFile } from "@/attachments/limits";
 import { pickDocuments, PickerDenied, pickPhotos, takePhoto } from "@/attachments/pickers";
+import { useFileMatchQueue } from "@/attachments/use-file-match-queue";
 import { attachmentUploads } from "@/attachments/uploader";
 import type { SheetAction } from "@/components/ActionSheet";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
 import { LRI, PDI } from "@/components/markdown/links";
+import { useFilesEnabled } from "@/files/use-files";
 import { useIapEntryVisible } from "@/purchases/entry";
 import { openPaywall } from "@/purchases/open-paywall";
 import { formatNumber } from "@/lib/format";
+import { modalCoordinator } from "@/lib/modal-coordinator";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { typeVariants } from "@/theme/typography";
 
 import { AttachmentChips } from "./composer/AttachmentChips";
 import { AttachSheet, type AttachSource } from "./composer/AttachSheet";
+import { FileMatchSheet } from "./composer/FileMatchSheet";
+import { LibraryFileSheet } from "./composer/LibraryFileSheet";
 import { MAX_MESSAGE_CHARS } from "./UserBubble";
 
 // M7 — the composer. Multiline; Enter inserts a newline (touch rule, web
@@ -37,6 +44,13 @@ import { MAX_MESSAGE_CHARS } from "./UserBubble";
 // (`onRequireConversation`, web create-on-attach) and uploads there. The
 // screen's قالب / مدونة pills ride in `extraChips`; `sendableWithoutText` /
 // `blockSend` fold them into the same send gate.
+//
+// «الملفات» (web parity plan 10, only while `useFilesEnabled()`): the sheet's
+// «من الملفات» opens the library list — a pick becomes a chip attached by the
+// from-file call (#11). A file picked in an existing conversation is checked
+// against the library beside its upload; a copy already in this conversation
+// is PROPOSED in the same-file popup, never switched silently (#12). PDF chips
+// say how many pages OCR will read when the allowance does not cover them (#20).
 
 export const AI_FOOTER = "ريحان مساعد بالذكاء الاصطناعي وقد يخطئ — تحقق من المصادر";
 const COUNTER_FROM = 9_000;  // «9,500 / 10,000» kept LTR inside the RTL line
@@ -112,7 +126,10 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
   const attachEnabled = conversationId !== undefined;
   const chips = useConversationAttachments(conversationId ?? null);
   const gate = attachmentGate(chips);
+  const ocrPreviews = useOcrPreviews(chips);
+  const filesEnabled = useFilesEnabled();
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   // The web's one `validationError` line (ChatInput.tsx): cleared when files
   // are picked again, on a قالب / مدونة pick (`errorResetKey`) and on send —
   // never left standing until the screen is left (QA F6).
@@ -143,15 +160,86 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
         }
         id = await onRequireConversation();
         if (!id) return;
+        // A conversation created for this pick holds no files: nothing to match.
+        attachmentUploads.add(id, picked);
+        return;
       }
-      attachmentUploads.add(id, picked);
+      attachmentUploads.add(id, picked, { matchExisting: true });
     },
     [chips.length, conversationId, onRequireConversation],
   );
 
+  // «+» → «من الملفات» (web queueLibraryFiles): dedup against the chips already
+  // holding the same file, share the 5-file cap with uploads, and ride the
+  // create-on-attach flow on c/new.
+  const onPickLibrary = useCallback(
+    async (pick: LibraryFilePick) => {
+      const plan = planLibraryPicks(chips, [pick]);
+      if (plan.kind === "nothing") return;
+      if (plan.kind === "error") {
+        setAttachError(plan.error);
+        return;
+      }
+      setAttachError(null);
+      let id = conversationId ?? null;
+      if (!id) {
+        if (!onRequireConversation) {
+          setAttachError(MSG_LIBRARY_NEEDS_CONVERSATION);
+          return;
+        }
+        id = await onRequireConversation();
+        if (!id) return;
+      }
+      attachmentUploads.addFromLibrary(id, plan.picks);
+    },
+    [chips, conversationId, onRequireConversation],
+  );
+
+  // ---- same-file approval (#12) ----
+  const isStillPending = useCallback(
+    (key: string) => (conversationId ? attachmentUploads.isOpenForMatch(conversationId, key) : false),
+    [conversationId],
+  );
+  const applyMatchDecision = useCallback(
+    (key: string, match: FileMatch, decision: FileMatchDecision) => {
+      if (conversationId) attachmentUploads.applyMatchDecision(conversationId, key, match, decision);
+    },
+    [conversationId],
+  );
+  const matchQueue = useFileMatchQueue({
+    enabled: filesEnabled,
+    conversationId: conversationId ?? null,
+    isStillPending,
+    onDecision: applyMatchDecision,
+  });
+  const { check: checkForMatch, dismissAll: dismissMatchPopup, drop: dropMatchQuestion } = matchQueue;
+  // A prepared pick registers its question in the manager; ask it here, beside
+  // the upload (never before it).
+  useEffect(() => {
+    if (!filesEnabled || !conversationId || chips.length === 0) return;
+    for (const c of attachmentUploads.takeMatchChecks(conversationId)) checkForMatch(c.id, c.request);
+  }, [chips, filesEnabled, conversationId, checkForMatch]);
+  // An open popup belongs to this conversation's chips (web: dismissed on
+  // navigation) — closing it keeps every new upload.
+  useEffect(() => () => dismissMatchPopup(), [conversationId, dismissMatchPopup]);
+  // The popup presents itself unasked: only once no other sheet is up or
+  // dismissing (iOS refuses a modal over a dismissing one).
+  const matchWanted = filesEnabled && matchQueue.items.length > 0;
+  const matchKey = matchQueue.dialogKey;
+  const [presentedMatchKey, setPresentedMatchKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!matchWanted) return undefined;
+    return modalCoordinator.whenClear(() => setPresentedMatchKey(matchKey));
+  }, [matchWanted, matchKey]);
+  const matchVisible = matchWanted && presentedMatchKey === matchKey;
+
   const onPick = useCallback(
     async (source: AttachSource) => {
       setAttachError(null);
+      if (source === "library") {
+        setLibraryOpen(true);
+        return;
+      }
       const remaining = MAX_ATTACHMENTS - chips.length;
       if (remaining <= 0) {
         setAttachError(MSG_TOO_MANY);
@@ -171,8 +259,9 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
   const onRemoveChip = useCallback(
     (id: string) => {
       if (conversationId) attachmentUploads.remove(conversationId, id);
+      dropMatchQuestion(id);
     },
-    [conversationId],
+    [conversationId, dropMatchQuestion],
   );
   const onRetryChip = useCallback(
     (id: string) => {
@@ -235,7 +324,9 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
       ) : null}
 
       {extraChips}
-      {attachEnabled ? <AttachmentChips chips={chips} onRemove={onRemoveChip} onRetry={onRetryChip} /> : null}
+      {attachEnabled ? (
+        <AttachmentChips chips={chips} onRemove={onRemoveChip} onRetry={onRetryChip} ocrPreviews={ocrPreviews} />
+      ) : null}
       {attachError ? (
         <AppText variant="xs" tone="destructive" style={styles.note} testID="composer-attach-error">
           {attachError}
@@ -297,6 +388,10 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
                 // Web: a send clears the line (a too-long text replaces it
                 // with its own error, shown by the screen).
                 setAttachError(null);
+                // Sending never waits on the same-file popup: a pending one
+                // counts as «رفع نسخة جديدة» (the manager closes every chip
+                // this send takes to later answers).
+                dismissMatchPopup();
                 onSend();
               }}
               style={({ pressed }) => [
@@ -327,13 +422,31 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
       <Footer />
 
       {attachEnabled ? (
-        <AttachSheet
-          visible={sheetOpen}
-          onClose={() => setSheetOpen(false)}
-          onPick={(source) => void onPick(source)}
-          canAttach={canAttach}
-          actions={attachActions}
-        />
+        <>
+          <AttachSheet
+            visible={sheetOpen}
+            onClose={() => setSheetOpen(false)}
+            onPick={(source) => void onPick(source)}
+            canAttach={canAttach}
+            libraryEnabled={filesEnabled}
+            actions={attachActions}
+          />
+          {filesEnabled ? (
+            <>
+              <LibraryFileSheet
+                visible={libraryOpen}
+                onClose={() => setLibraryOpen(false)}
+                onPick={(pick) => void onPickLibrary(pick)}
+              />
+              <FileMatchSheet
+                key={matchKey}
+                visible={matchVisible}
+                items={matchQueue.items}
+                onResolve={matchQueue.resolve}
+              />
+            </>
+          ) : null}
+        </>
       ) : null}
     </View>
   );

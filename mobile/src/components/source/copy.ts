@@ -8,6 +8,7 @@ import {
 } from "@contracts";
 
 import type { ReferenceSourceResult } from "@/api/workspace";
+import { PAID_FEATURE_COPY } from "@/purchases/paid-features";
 
 // Reader copy — the same Arabic as the web's lib/library/gate-copy.ts (its
 // reveal/balance/error strings; not in contracts because that module also
@@ -61,18 +62,43 @@ export const sourceUnavailableCopy: RefusalCardCopy = {
   body: "لا يتوفر نص هذا المصدر حالياً. يمكنك فتح المصدر الرسمي من بطاقة المرجع.",
 };
 
-export type FailureAction = "retry" | "login" | "dismiss";
+/** Paid-only sources (owner 2026-11-25): the web's `PAID_FEATURE_COPY.sources`
+ *  — shown when the list was withheld (`paid_locked_count`) or the reveal
+ *  answered 403 `PAID_PLAN_REQUIRED`. */
+export const paidSourcesCopy: RefusalCardCopy = {
+  title: PAID_FEATURE_COPY.sources.title,
+  body: PAID_FEATURE_COPY.sources.message,
+};
+
+/** `plans` = «عرض الباقات» → the in-app paywall (sources copy). */
+export type FailureAction = "retry" | "login" | "dismiss" | "plans";
+
+/** The paid-sources card's action: the plans while the app sells, else «حسناً». */
+export function paidSourcesAction(plansVisible: boolean): FailureAction {
+  return plansVisible ? "plans" : "dismiss";
+}
 
 /**
  * A failed reveal → its card copy and the one action it offers. The refusal
  * CTAs are deliberately `null`: the app never links to web pricing, and the
  * in-app purchase screen does not exist yet (📏) — so the card closes with
  * «حسناً».
+ *
+ * A 403 is the paid-only gate (`require_paid_feature(…, "sources")` — the
+ * reveal route's only 403; an expired session is a 401), so NOT «انتهت جلستك»:
+ * it gets the paid-sources card and, while the app sells (`plansVisible`),
+ * «عرض الباقات».
  */
-export function failureCopy(result: Extract<ReferenceSourceResult, { ok: false }>): {
+export function failureCopy(
+  result: Extract<ReferenceSourceResult, { ok: false }>,
+  opts: { plansVisible?: boolean } = {},
+): {
   copy: RefusalCardCopy;
   action: FailureAction;
 } {
+  if (result.kind === "error" && result.status === 403) {
+    return { copy: paidSourcesCopy, action: paidSourcesAction(opts.plansVisible === true) };
+  }
   if (result.kind === "refusal") {
     const { reason, resets_at, stored_count } = result.refusal;
     const copy = refusalCardCopy({ reason, resetsAt: resets_at, storedCount: stored_count }, { upgrade: null, signup: null });

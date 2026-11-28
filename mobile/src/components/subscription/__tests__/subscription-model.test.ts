@@ -10,6 +10,7 @@ import {
   BILLING_ISSUE_LINE,
   FREE_PLAN_LABEL,
   GOOGLE_MANAGE_URL,
+  hasPlanAbove,
   subscriptionView,
 } from "../subscription-model";
 
@@ -108,6 +109,44 @@ describe("subscriptionView", () => {
     assert.equal(pro.canUpgrade, true);
     const max = subscriptionView(sub({ plan_id: "max", plan_name_ar: "القصوى", source: "code", managed_by: null }), NOW);
     assert.equal(max.canUpgrade, false);
+  });
+
+  test("Pro Plus renews like pro / max (web RENEWING_PLAN_IDS) and shows its server name", () => {
+    const store = subscriptionView(
+      sub({ plan_id: "pro_plus", plan_name_ar: "الاحترافية بلس", source: "google", managed_by: "google" }),
+      NOW,
+    );
+    assert.equal(store.plan, "باقة الاحترافية بلس");
+    assert.equal(store.dateLine, `يتجدد في ${LATER_AR}`);
+    assert.equal(store.manageUrl, GOOGLE_MANAGE_URL);
+    assert.equal(store.canUpgrade, false);
+    // Its usual home: a web (Moyasar) subscription — line only, nothing to tap (O5).
+    const web = subscriptionView(sub({ plan_id: "pro_plus", plan_name_ar: "الاحترافية بلس" }), NOW);
+    assert.equal(web.dateLine, `تنتهي في ${LATER_AR}`);
+    assert.equal(web.managedLine, "اشتراكك مُدار من موقع ريحان");
+    assert.equal(web.canUpgrade, false);
+  });
+
+  test("«ترقية الباقة» follows the web's price ladder: Max above Pro Plus, nothing above Max or a grant", () => {
+    const grant = (plan_id: string) =>
+      subscriptionView(sub({ plan_id, plan_name_ar: "باقة", source: "code", managed_by: null, cancellable: false }), NOW);
+    assert.equal(grant("basic").canUpgrade, true);
+    assert.equal(grant("pro").canUpgrade, true);
+    assert.equal(grant("pro_plus").canUpgrade, true);
+    assert.equal(grant("max").canUpgrade, false);
+    // No card to rank against: the web offers nothing (Basic would be a downgrade).
+    assert.equal(grant("marketing_lawyer").canUpgrade, false);
+    assert.equal(grant("dev").canUpgrade, false);
+  });
+
+  test("hasPlanAbove: web pricingPlansAbove(planId).length > 0", () => {
+    assert.equal(hasPlanAbove("basic"), true);
+    assert.equal(hasPlanAbove("pro"), true);
+    assert.equal(hasPlanAbove("pro_plus"), true);
+    assert.equal(hasPlanAbove("max"), false);
+    assert.equal(hasPlanAbove("free"), false);
+    assert.equal(hasPlanAbove("toString"), false);
+    assert.equal(hasPlanAbove(null), false);
   });
 
   test("an older backend without managed_by: read off source", () => {

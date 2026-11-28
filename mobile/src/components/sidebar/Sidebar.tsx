@@ -29,6 +29,9 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { Icon } from "@/components/Icon";
 import { IconButton } from "@/components/IconButton";
 import { UpdateBanner } from "@/components/UpdateBanner";
+import { FILES_COPY } from "@/files/copy";
+import { filesHref } from "@/files/hrefs";
+import { useFilesEnabled } from "@/files/use-files";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -45,7 +48,10 @@ import { typeVariants } from "@/theme/typography";
 // The list keeps what the old home screen had: search (300 ms debounce →
 // server search over titles + message text), «الكل / المميّزة», infinite
 // scroll, pull-to-refresh, long-press menu. The web's «قوالبي / مدوناتي /
-// مكتبتي» rows are left out — the app has no such screens.
+// مكتبتي» rows are left out — the app has no such screens. «الملفات» (web
+// Sidebar NavItem, my_files.md) is the one nav row, under «محادثة جديدة», only
+// while the feature is on for this user (`useFilesEnabled`); the web's
+// «المحادثات» row (/chats) has no app screen — the list below is it.
 
 const SEARCH_DEBOUNCE_MS = 300;
 const SLIDE_MS = 220;
@@ -119,6 +125,7 @@ function SidebarBody({ onClose, activeConversationId }: Omit<SidebarProps, "open
   const { colours, radius } = useTheme();
   const insets = useSafeAreaInsets();
   const user = useSession((s) => s.user);
+  const filesOn = useFilesEnabled();
   const displayName = user?.call_name?.trim() || user?.full_name_ar?.trim() || user?.email || "مستخدم";
   const initial = Array.from(displayName)[0]?.toUpperCase() ?? "ر";
 
@@ -208,6 +215,21 @@ function SidebarBody({ onClose, activeConversationId }: Omit<SidebarProps, "open
             محادثة جديدة
           </AppText>
         </Pressable>
+
+        {filesOn ? (
+          <Pressable
+            testID="sidebar-nav-files"
+            accessibilityRole="button"
+            accessibilityLabel={FILES_COPY.sidebarFiles}
+            onPress={() => router.push(filesHref())}
+            style={({ pressed }) => [styles.navRow, { borderRadius: radius.default, backgroundColor: pressed ? colours.surface2 : "transparent" }]}
+          >
+            <Icon name="files" size={18} colour={colours.textMuted} />
+            <AppText variant="base" tone="muted" numberOfLines={1} style={styles.navLabel}>
+              {FILES_COPY.sidebarFiles}
+            </AppText>
+          </Pressable>
+        ) : null}
 
         <AppText variant="sm" weight={600} tone="muted" style={styles.sectionTitle}>
           المحادثات
@@ -341,6 +363,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderWidth: 1,
   },
+  // Web NavItem: icon + label, a quiet row (44 pt target on the phone).
+  navRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 14 },
+  navLabel: { flex: 1 },
   sectionTitle: { marginTop: 6 },
   search: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, minHeight: 44 },
   searchInput: { flex: 1, paddingVertical: 8, textAlign: "right", writingDirection: "rtl" },

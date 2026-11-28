@@ -9,7 +9,9 @@ import { AppText } from "@/components/AppText";
 import { ActionChip } from "@/components/artifact/ActionChip";
 import { ArtifactBody } from "@/components/artifact/ArtifactBody";
 import { useWorkspaceItem } from "@/components/artifact/use-artifact";
+import { AttachmentFileDetail } from "@/components/files/AttachmentFileDetail";
 import { StackHeader } from "@/components/StackHeader";
+import { useFilesEnabled } from "@/files/use-files";
 import { useTheme } from "@/theme/ThemeProvider";
 
 import { AttachmentViewer } from "./AttachmentViewer";
@@ -29,12 +31,15 @@ const noop = () => undefined;
  * reader, المراجع, disclaimer, the full action bar); notes, attachments,
  * ملخص المحادثة and المراجع have their own viewers. Every bar gets «المزيد»
  * (إخفاء/إظهار · حذف) except on the demo conversation and convo_context.
+ * «الملفات» on (`useFilesEnabled`): an attachment with extracted text opens in
+ * the file viewer (summary, sections — web `AttachmentFileDetail`).
  */
 export function WorkspaceItemScreen({ itemId }: { itemId: string }) {
   const { colours } = useTheme();
   const insets = useSafeAreaInsets();
   const query = useWorkspaceItem(itemId);
   const item = query.data;
+  const filesOn = useFilesEnabled();
   const detail = useConversationDetail(item?.conversation_id ?? undefined);
   // Until the conversation is known, behave as the demo (no إخفاء / حذف).
   const isDemo = item?.conversation_id ? detail.data?.is_demo === true : false;
@@ -87,7 +92,11 @@ export function WorkspaceItemScreen({ itemId }: { itemId: string }) {
         body = <NoteViewer key={item.item_id} item={item} {...common} />;
         break;
       case "attachment":
-        body = <AttachmentViewer key={item.item_id} item={item} {...common} />;
+        body = filesOn ? (
+          <AttachmentFileDetail key={item.item_id} item={item} {...common} />
+        ) : (
+          <AttachmentViewer key={item.item_id} item={item} {...common} />
+        );
         break;
       case "convo_context":
       case "references":

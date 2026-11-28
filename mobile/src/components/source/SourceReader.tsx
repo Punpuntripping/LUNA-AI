@@ -1,6 +1,6 @@
 import { FlashList } from "@shopify/flash-list";
 import { router } from "expo-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -18,9 +18,21 @@ import { refreshAccessToken } from "@/auth/refresh";
 import { ReferenceCard } from "@/components/artifact/ReferenceCard";
 import { useReferences } from "@/components/artifact/use-artifact";
 import { AppText } from "@/components/AppText";
+import { openPaidFeaturePaywall, syncPaidFeatures } from "@/components/paywall/use-paid-features";
+import { useIapEntryVisible } from "@/purchases/entry";
+import { PAID_PLANS_CTA, showsPaidLockedReferences } from "@/purchases/paid-features";
 import { useTheme } from "@/theme/ThemeProvider";
 
-import { balanceCopy, failureCopy, readerCopy, sourceUnavailableCopy, unlockedNotice } from "./copy";
+import {
+  balanceCopy,
+  failureCopy,
+  paidSourcesAction,
+  paidSourcesCopy,
+  readerCopy,
+  sourceUnavailableCopy,
+  unlockedNotice,
+  type FailureAction,
+} from "./copy";
 import { CrossRefs } from "./CrossRefs";
 import { libraryWebUrl } from "./exits";
 import { RefusalCard } from "./RefusalCard";
@@ -39,22 +51,36 @@ export interface SourceReaderProps {
  * once from the FREE list (normally already cached by the artifact sheet);
  * the METERED reveal fires once, on open, only when the list says a source
  * exists. Long bodies are block-chunked into a virtualised list.
+ *
+ * Paid-only sources (owner 2026-11-25): when the list was withheld for this
+ * plan (`paid_locked_count`) a tapped `[n]` lands here with no card — the
+ * reveal is not even asked (the server would 403); the paid-sources card
+ * shows instead, with «عرض الباقات» while the app sells.
  */
 export function SourceReader({ itemId, n }: SourceReaderProps) {
   const { colours } = useTheme();
   const insets = useSafeAreaInsets();
+  const plansVisible = useIapEntryVisible();
   const refs = useReferences(itemId);
   const reference = refs.data?.references.find((r) => r.n === n) ?? null;
+  const paidLocked = showsPaidLockedReferences(refs.data);
 
   // Wait for the free list (no charge for a stub card). A list that failed, or
   // a number it does not know, still asks — the backend has the last word.
   const listSettled = !refs.isPending;
   const knownNoSource = reference !== null && !reference.has_source;
-  const source = useReferenceSource(itemId, n, listSettled && !knownNoSource);
+  const source = useReferenceSource(itemId, n, listSettled && !knownNoSource && !paidLocked);
   const [relogging, setRelogging] = useState(false);
 
   const result = source.data;
   const ok = result?.ok ? result.data : null;
+
+  // A 403 from the reveal = `/auth/me` still said paid (the plan ended): re-read
+  // it so the list's cache key — and the locks — follow.
+  const refusedPaid = result !== undefined && !result.ok && result.kind === "error" && result.status === 403;
+  useEffect(() => {
+    if (refusedPaid) syncPaidFeatures();
+  }, [refusedPaid]);
 
   const rows = useMemo<SourceRow[]>(() => {
     if (!ok) return [];
@@ -85,7 +111,7 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
     <View style={styles.header}>
       {reference ? (
         <ReferenceCard reference={reference} snippetLines={4} />
-      ) : refs.isPending ? null : (
+      ) : refs.isPending || paidLocked ? null : (
         <AppText variant="sm" tone="muted">
           {readerCopy.missingReference}
         </AppText>
@@ -94,6 +120,8 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
         reference={reference}
         loading={refs.isPending || source.isFetching}
         knownNoSource={knownNoSource}
+        paidLocked={paidLocked}
+        plansVisible={plansVisible}
         result={result}
         ok={ok}
         onRetry={() => void source.refetch()}
@@ -117,10 +145,25 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
   );
 }
 
+function actionLabel(action: FailureAction): string {
+  switch (action) {
+    case "retry":
+      return readerCopy.retry;
+    case "login":
+      return readerCopy.login;
+    case "plans":
+      return PAID_PLANS_CTA;
+    case "dismiss":
+      return readerCopy.dismiss;
+  }
+}
+
 function ReaderState({
   reference,
   loading,
   knownNoSource,
+  paidLocked,
+  plansVisible,
   result,
   ok,
   onRetry,
@@ -131,6 +174,10 @@ function ReaderState({
   reference: Reference | null;
   loading: boolean;
   knownNoSource: boolean;
+  /** The list was withheld for this plan (`paid_locked_count`). */
+  paidLocked: boolean;
+  /** Purchase entry points are visible (the app sells). */
+  plansVisible: boolean;
   result: ReturnType<typeof useReferenceSource>["data"];
   ok: ReferenceSourceResponse | null;
   onRetry: () => void;
@@ -138,6 +185,17 @@ function ReaderState({
   relogging: boolean;
   loaderColour: string;
 }) {
+  const run = (action: FailureAction) => {
+    if (action === "retry") onRetry();
+    else if (action === "login") onLogin();
+    else if (action === "plans") openPaidFeaturePaywall("sources");
+    else router.back();
+  };
+
+  if (paidLocked && !ok) {
+    const action = paidSourcesAction(plansVisible);
+    return <RefusalCard copy={paidSourcesCopy} actionLabel={actionLabel(action)} onAction={() => run(action)} />;
+  }
   if (knownNoSource) return <RefusalCard copy={sourceUnavailableCopy} />;
   if (loading && !relogging) {
     return (
@@ -158,10 +216,8 @@ function ReaderState({
   }
   if (!result || result.ok) return null;
 
-  const { copy, action } = failureCopy(result);
-  const label = action === "retry" ? readerCopy.retry : action === "login" ? readerCopy.login : readerCopy.dismiss;
-  const onAction = action === "retry" ? onRetry : action === "login" ? onLogin : () => router.back();
-  return <RefusalCard copy={copy} actionLabel={label} onAction={onAction} actionLoading={relogging} />;
+  const { copy, action } = failureCopy(result, { plansVisible });
+  return <RefusalCard copy={copy} actionLabel={actionLabel(action)} onAction={() => run(action)} actionLoading={relogging} />;
 }
 
 function ReaderFooter({

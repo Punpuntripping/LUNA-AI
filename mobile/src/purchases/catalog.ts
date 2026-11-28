@@ -7,6 +7,12 @@ import type { AppStore, PaywallReason } from "@contracts";
 // from the store product / offer (`store-pricing.ts`). ⚠ No seat count, batch,
 // tier number or closing date anywhere — «المقاعد محدودة» is the only scarcity
 // signal (web `SEATS_LIMITED_NOTE`, plan pricing_campaigns_v2 §1.10).
+//
+// «الاحترافية بلس» (`pro_plus`, between pro and max) is NOT here on purpose:
+// the stores carry no product for it yet (owner task) and `GET
+// /payments/app-offers` never offers it, so the app sells only these three. A
+// Pro Plus subscriber still sees the plan by its server name (`plan_name_ar`)
+// in «الاشتراك», and the paywall offers them only what ranks above it (Max).
 
 export type PlanId = "basic" | "pro" | "max";
 
@@ -32,7 +38,8 @@ export const PLAN_COPY: Readonly<Record<PlanId, PlanCopy>> = {
     features: [
       "75 نقطة استخدام طوال الاشتراك (7 أيام)",
       "15 نقطة لكل جلسة (5 ساعات)",
-      "15 صفحة استخراج نص",
+      "50 صفحة استخراج نص",
+      "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
     highlighted: false,
@@ -45,7 +52,8 @@ export const PLAN_COPY: Readonly<Record<PlanId, PlanCopy>> = {
     features: [
       "100 نقطة استخدام أسبوعياً",
       "20 نقطة لكل جلسة (5 ساعات)",
-      "40 صفحة استخراج نص شهرياً",
+      "150 صفحة استخراج نص شهرياً",
+      "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
     highlighted: true,
@@ -58,8 +66,9 @@ export const PLAN_COPY: Readonly<Record<PlanId, PlanCopy>> = {
     features: [
       "500 نقطة استخدام أسبوعياً",
       "100 نقطة لكل جلسة (5 ساعات)",
-      "500 صفحة استخراج نص شهرياً",
+      "1000 صفحة استخراج نص شهرياً",
       "حتى 5 محادثات متزامنة",
+      "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
     highlighted: false,
@@ -119,7 +128,14 @@ export const PAYWALL_COPY = {
   offerTerms: "شروط العروض",
 } as const;
 
-const PAYWALL_REASONS: readonly PaywallReason[] = ["settings", "quota", "parallel_limit", "basic_ended", "pricing_link"];
+const PAYWALL_REASONS: readonly PaywallReason[] = [
+  "settings",
+  "quota",
+  "parallel_limit",
+  "basic_ended",
+  "pricing_link",
+  "paid_feature",
+];
 
 /** The paywall route's `reason` param, validated (anything else → null). */
 export function parsePaywallReason(raw: string | string[] | undefined): PaywallReason | null {

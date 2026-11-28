@@ -1,7 +1,14 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { parseExtendedPlan, parseNextSteps, parseTemplatesUsed, type Message } from "@contracts";
+import {
+  parseExtendedPlan,
+  parseNextSteps,
+  parseQuoteRefs,
+  parseTemplatesUsed,
+  type Message,
+  type QuoteRef,
+} from "@contracts";
 
 import { useDeepSearchSummary, useIsConversationRunning } from "@/chat/stream-store";
 import { citationTarget } from "@/chat/use-workspace-lookup";
@@ -10,15 +17,19 @@ import { AppText } from "@/components/AppText";
 import { copyActions, CopyMenu } from "@/components/CopyMenu";
 import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/markdown/Markdown";
+import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
+import { typeVariants } from "@/theme/typography";
 
 import { AgentQuestion } from "./AgentQuestion";
+import { answerCopyText, citationPress, citationsPressable, ocrNoticeLines } from "./answer-extras";
 import { useChatRow } from "./ChatContext";
 import { DeepSearchSummaryChip } from "./DeepSearchProgress";
 import { RetryButton } from "./FailedBubble";
 import { NextStepChips } from "./NextStepChips";
 import { OpenArtifactButton, viewableArtifacts } from "./OpenArtifactButton";
 import { PlanCard } from "./PlanCard";
+import { QuoteRefSheet } from "./QuoteRefSheet";
 import { TemplatesUsedLine } from "./TemplatesUsedLine";
 
 // M4 — an assistant answer: unframed full-width markdown (port of the web's
@@ -29,6 +40,11 @@ import { TemplatesUsedLine } from "./TemplatesUsedLine";
 // the same frame (a malformed card falls back to the row's text).
 // «افتح ال…» reopens the turn's agent output over the chat; referenced-item
 // chips arrive with the workspace (2b).
+// OCR page-budget notices (`metadata.ocr_notices`) sit above the answer that
+// rests on them. A reply built from a prior report (`metadata.quote_refs`):
+// its `[n]` open the quote itself (QuoteRefSheet), and نسخ appends the quotes.
+
+const NO_QUOTES: QuoteRef[] = [];
 
 export interface AssistantBodyProps {
   message: Message;
@@ -63,16 +79,30 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
   const rawPlan =
     isQuestion && message.metadata?.pause_reason === "extended_plan" ? message.metadata?.extended_plan : undefined;
   const planCard = useMemo(() => (rawPlan === undefined ? null : parseExtendedPlan(rawPlan)), [rawPlan]);
+  // Persisted with the reply (they arrive with the refetch at done); never on
+  // the agent_question callout. Memoized on the raw values.
+  const rawQuoteRefs = isQuestion ? undefined : message.metadata?.quote_refs;
+  const quoteRefs = useMemo(() => parseQuoteRefs(rawQuoteRefs), [rawQuoteRefs]);
+  const rawOcrNotices = isQuestion ? undefined : message.metadata?.ocr_notices;
+  const ocrNotices = useMemo(() => ocrNoticeLines(rawOcrNotices), [rawOcrNotices]);
+  const [openQuote, setOpenQuote] = useState<QuoteRef | null>(null);
 
-  // Copy reads at tap time: the live stream while it arrives (Y2).
-  const getText = useCallback(() => content ?? "", [content]);
+  // Copy reads at tap time: the live stream while it arrives (Y2); settled,
+  // with the quotes its [n] open.
+  const getText = useCallback(() => answerCopyText(content ?? "", streaming, quoteRefs), [content, streaming, quoteRefs]);
 
-  // K2 — `[n]` is pressable only when the message has an agent_search artifact.
+  // K2 — `[n]` opens the agent_search artifact's reference n; a prior-report
+  // reply's quotes win over it (web `renderCitation`). Inert while streaming.
   const target = isQuestion || streaming ? null : citationTarget(message, artifactKinds);
-  const onCitationPress = useMemo(
-    () => (target ? (n: number) => openCitation(target, n) : undefined),
-    [target, openCitation],
-  );
+  const quotes = streaming ? NO_QUOTES : quoteRefs;
+  const onCitationPress = useMemo(() => {
+    if (!citationsPressable(quotes, target)) return undefined;
+    return (n: number) => {
+      const press = citationPress(n, quotes, target);
+      if (press?.kind === "quote") setOpenQuote(press.quote);
+      else if (press?.kind === "source") openCitation(press.target, n);
+    };
+  }, [quotes, target, openCitation]);
 
   const templates = useMemo(
     () => (settled && !isQuestion && !message.isFailed ? parseTemplatesUsed(message.metadata?.templates_used) : undefined),
@@ -89,6 +119,7 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
   );
 
   const body = <Markdown content={content ?? ""} streaming={streaming} variant="chat" onCitationPress={onCitationPress} />;
+  const notices = ocrNotices.length > 0 ? <OcrNotices lines={ocrNotices} /> : null;
 
   return (
     <View style={[styles.wrap, isQuestion && styles.tight]} testID={streaming ? "assistant-message-streaming" : "assistant-message"}>
@@ -119,9 +150,15 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
         ) : isQuestion ? (
           <AgentQuestion suggestions={message.metadata?.suggestions}>{body}</AgentQuestion>
         ) : message.isFailed ? (
-          <View style={[styles.failedFrame, { borderColor: colours.destructive }]}>{body}</View>
+          <View style={[styles.failedFrame, { borderColor: colours.destructive }]}>
+            {notices}
+            {body}
+          </View>
         ) : (
-          body
+          <>
+            {notices}
+            {body}
+          </>
         )}
       </Pressable>
 
@@ -155,11 +192,36 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
       ) : null}
 
       <ActionSheet visible={menu} onClose={() => setMenu(false)} actions={copyActions(getText)} testID="assistant-message-menu" />
+      {quoteRefs.length > 0 ? <QuoteRefSheet quote={openQuote} onClose={() => setOpenQuote(null)} /> : null}
     </View>
   );
 });
 
+/** Which pages of the turn's files were extracted (web MessageBubble
+ *  `ocr_page_budget` note): one line each, in the warning family. */
+function OcrNotices({ lines }: { lines: string[] }) {
+  const { colours, radius } = useTheme();
+  return (
+    <View
+      testID="ocr-notices"
+      style={[
+        styles.notices,
+        { backgroundColor: colours.warningBg, borderColor: withAlpha(colours.warningFg, 0.25), borderRadius: radius.md },
+      ]}
+    >
+      {lines.map((line, i) => (
+        <AppText key={i} variant="xs" style={[styles.noticeLine, { color: colours.warningFg }]}>
+          {line}
+        </AppText>
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  notices: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8, marginBottom: 10 },
+  // Web `leading-relaxed`.
+  noticeLine: { lineHeight: Math.round(typeVariants.xs.fontSize * 1.625) },
   wrap: { alignSelf: "stretch", marginBottom: 28 },
   tight: { marginBottom: 12 },
   caption: { marginBottom: 4 },

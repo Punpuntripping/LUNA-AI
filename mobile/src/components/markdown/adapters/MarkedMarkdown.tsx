@@ -14,7 +14,14 @@ import type { RenderCtx } from "./marked/context";
 import { lexMarkdown } from "./marked/lex";
 
 /** (B) `marked` lexer + our own RN renderer — pure JS, runs in any build. */
-export function MarkedMarkdown({ content, streaming = false, breaks = false, onCitationPress, variant }: MarkdownAdapterProps) {
+export function MarkedMarkdown({
+  content,
+  streaming = false,
+  breaks = false,
+  onCitationPress,
+  renderFileRef,
+  variant,
+}: MarkdownAdapterProps) {
   const { colours } = useTheme();
   const onCheckoutPress = useIapEntryVisible() ? openCheckoutPaywall : undefined;
   const ctx = useMemo<RenderCtx>(
@@ -23,9 +30,10 @@ export function MarkedMarkdown({ content, streaming = false, breaks = false, onC
       body: variant === "reader" ? "read" : "base",
       selectable: variant === "reader",
       onCitationPress,
+      renderFileRef,
       onCheckoutPress,
     }),
-    [colours, variant, onCitationPress, onCheckoutPress],
+    [colours, variant, onCitationPress, renderFileRef, onCheckoutPress],
   );
 
   // Streaming: settled prefix parsed once per boundary, tail re-parsed per flush (K4).

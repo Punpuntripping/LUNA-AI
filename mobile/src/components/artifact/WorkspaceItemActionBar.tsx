@@ -14,8 +14,10 @@ import { KeyboardStickyView } from "react-native-keyboard-controller";
 
 import type { ExportFormat, WorkspaceFeedback } from "@contracts";
 
-import { errorMessage } from "@/api/errors";
+import { errorMessage, isPaidPlanRequiredError } from "@/api/errors";
 import { ActionSheet, type SheetAction } from "@/components/ActionSheet";
+import { showPaidFeatureWall, syncPaidFeatures, usePaidFeatures } from "@/components/paywall/use-paid-features";
+import { PAID_FEATURE_COPY } from "@/purchases/paid-features";
 import {
   DELETE_CONFIRM,
   VISIBILITY_HINT,
@@ -32,6 +34,7 @@ import {
   compressionLadder,
   compressionsAt,
   EXPORT_ERROR,
+  exportHint,
   hexWithAlpha,
   nextFitLevel,
   nextFeedback,
@@ -121,6 +124,13 @@ interface Fit {
  * control at a time until the row fits (see `compressionLadder`) — the label
  * stays as the accessibilityLabel and a long-press toast. Every affordance is
  * opt-in by prop, exactly like the web.
+ *
+ * PDF / Word are paid plans only (owner 2026-11-25, web ExportMenu): on free /
+ * marketing_* (`/auth/me` `paid_features: false`) «PDF» keeps its place with a
+ * lock, both items read «متاح في الباقات المدفوعة», and choosing one opens the
+ * plans (`paid_feature`, export copy) — only while the app sells; otherwise a
+ * toast with the web's export line. A 403 `PAID_PLAN_REQUIRED` (a stale plan
+ * flag) does the same and re-reads `/auth/me`.
  */
 export function WorkspaceItemActionBar({
   copyText,
@@ -142,6 +152,7 @@ export function WorkspaceItemActionBar({
   const { width, fontScale } = useWindowDimensions();
   const [menu, setMenu] = useState<Menu>(null);
   const [exporting, setExporting] = useState(false);
+  const paid = usePaidFeatures();
   const mounted = useRef(true);
   useEffect(
     () => () => {
@@ -196,6 +207,11 @@ export function WorkspaceItemActionBar({
   const exportBusy = useRef(false);
   const runExport = async (format: ExportFormat) => {
     if (exportBusy.current || exportTitle === undefined) return;
+    // Locked on this plan: the plans instead of a request the server refuses.
+    if (!paid) {
+      showPaidFeatureWall("export", PAID_FEATURE_COPY.export.message);
+      return;
+    }
     exportBusy.current = true;
     setExporting(true);
     try {
@@ -204,7 +220,13 @@ export function WorkspaceItemActionBar({
       const outcome = await exportAndDeliver(format, exportTitle, copyText, settled);
       if (outcome === "saved") showToast("تم حفظ الملف");
     } catch (err) {
-      showToast(errorMessage(err, EXPORT_ERROR));
+      if (isPaidPlanRequiredError(err)) {
+        // `/auth/me` said paid, the server did not (the plan ended): same wall.
+        syncPaidFeatures();
+        showPaidFeatureWall("export", errorMessage(err, PAID_FEATURE_COPY.export.message));
+      } else {
+        showToast(errorMessage(err, EXPORT_ERROR));
+      }
     } finally {
       exportBusy.current = false;
       if (mounted.current) setExporting(false);
@@ -212,8 +234,8 @@ export function WorkspaceItemActionBar({
   };
 
   const exportActions: SheetAction[] = [
-    { key: "pdf", label: "PDF", hint: "ملف جاهز للطباعة والإرسال", icon: "filePdf", onPress: () => void runExport("pdf") },
-    { key: "docx", label: "Word", hint: "مستند قابل للتعديل", icon: "fileWord", onPress: () => void runExport("docx") },
+    { key: "pdf", label: "PDF", hint: exportHint("pdf", paid), icon: "filePdf", onPress: () => void runExport("pdf") },
+    { key: "docx", label: "Word", hint: exportHint("docx", paid), icon: "fileWord", onPress: () => void runExport("docx") },
   ];
 
   const showManage = manage !== undefined && (manage.onToggleVisibility !== undefined || manage.onDelete !== undefined);
@@ -372,7 +394,8 @@ export function WorkspaceItemActionBar({
             <BarButton
               label="PDF"
               a11yLabel={exporting ? "جارٍ تجهيز الملف" : "تنزيل كملف PDF أو Word"}
-              icon="download"
+              // Web ExportMenu: a lock on the trigger while the plan has no export.
+              icon={paid ? "download" : "lock"}
               iconOnly={compact.has("export")}
               busy={exporting}
               disabled={!canCopy || exporting}

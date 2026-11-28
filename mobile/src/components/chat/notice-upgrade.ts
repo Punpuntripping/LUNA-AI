@@ -44,3 +44,15 @@ export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
       return null;
   }
 }
+
+/** The action's test id — the web QuotaBanner's `data-testid` per refusal. */
+export function noticeUpgradeTestId(reason: PaywallReason): string {
+  switch (reason) {
+    case "parallel_limit":
+      return "parallel-limit-upgrade";
+    case "paid_feature":
+      return "paid-feature-open";
+    default:
+      return "quota-upgrade-open";
+  }
+}

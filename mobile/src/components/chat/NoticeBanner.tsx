@@ -1,22 +1,35 @@
-import { memo } from "react";
+import { useIsFocused } from "expo-router";
+import { memo, useEffect } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import { MSG_PAID_PLAN_REQUIRED } from "@/api/errors";
 import { streamStore, useChatError, useChatNotice, type ChatNotice } from "@/chat/stream-store";
 import { AppText } from "@/components/AppText";
 import { Icon } from "@/components/Icon";
-import { useIapEntryVisible } from "@/purchases/entry";
+import { openPaidFeaturePaywall } from "@/components/paywall/use-paid-features";
+import { modalCoordinator } from "@/lib/modal-coordinator";
+import { isIapEntryVisible, useIapEntryVisible } from "@/purchases/entry";
 import { openPaywall } from "@/purchases/open-paywall";
+import { createPaidWallTracker, isSameRefusal, paidFeatureOf } from "@/purchases/paid-features";
 import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
 
-import { noticeUpgrade } from "./notice-upgrade";
+import { noticeUpgrade, noticeUpgradeTestId } from "./notice-upgrade";
 
 // M8 — refusals and run errors for ONE conversation, above the composer.
 // The server's Arabic text. 📏 Never a web link (store rules). The quota /
 // parallel-limit refusals get the web QuotaBanner's buy action («ترقية الباقة»
 // / «عرض الباقات» / «عرض باقة «القصوى»») → the in-app paywall (plan 08 §4.2),
 // only while purchase entry points are visible; otherwise no action at all.
+//
+// A paid-only refusal (`paid_feature_gated`, owner 2026-11-25) also OPENS the
+// plans by itself, once per new refusal — the web's QuotaBanner opens
+// `QuotaUpgradeDialog paidFeature` the same way — headed by the feature's copy.
+// Only while this chat is on screen and the app sells (store rules); never
+// over another sheet, and never again for a refusal already shown.
+
+/** Module scope: a remounted chat must not open the same refusal twice. */
+const paidWall = createPaidWallTracker();
 
 const ARABIC = /[؀-ۿ]/;
 const FALLBACK = "تعذّر إرسال رسالتك الآن — حاول مجدداً بعد قليل";
@@ -55,6 +68,22 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
   const error = useChatError(conversationId);
   const { colours, radius } = useTheme();
   const entryVisible = useIapEntryVisible();
+  const focused = useIsFocused();
+
+  // The plans, by themselves, once per NEW paid-only refusal (web QuotaBanner).
+  useEffect(() => {
+    if (!focused || !entryVisible) return undefined;
+    const info = paidWall.pending(notice);
+    if (!info) return undefined;
+    // Never over a sheet (the artifact sheet, a menu) or one still dismissing.
+    return modalCoordinator.whenClear(() => {
+      // Dismissed / replaced meanwhile, or the app stopped selling: nothing.
+      if (!isSameRefusal(streamStore.getState().notices[conversationId], info) || !isIapEntryVisible()) return;
+      paidWall.markShown(info);
+      openPaidFeaturePaywall(paidFeatureOf(info.feature));
+    });
+  }, [focused, entryVisible, notice, conversationId]);
+
   if (!notice && !error) return null;
 
   const isError = !notice;
@@ -62,6 +91,16 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
   const bg = isError ? colours.errorBg : colours.warningBg;
   const fg = isError ? colours.errorFg : colours.warningFg;
   const upgrade = notice && entryVisible ? noticeUpgrade(notice) : null;
+  const openUpgrade = () => {
+    if (!upgrade) return;
+    if (notice?.kind === "paid_feature_gated") {
+      // Asked for it: the auto-open must not follow with a second paywall.
+      paidWall.markShown(notice.info);
+      openPaidFeaturePaywall(paidFeatureOf(notice.info.feature));
+    } else {
+      openPaywall(upgrade.reason);
+    }
+  };
 
   return (
     <View
@@ -78,9 +117,9 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={upgrade.label}
-            onPress={() => openPaywall(upgrade.reason)}
+            onPress={openUpgrade}
             style={({ pressed }) => [styles.action, { opacity: pressed ? 0.7 : 1 }]}
-            testID={upgrade.reason === "quota" ? "quota-upgrade-open" : "parallel-limit-upgrade"}
+            testID={noticeUpgradeTestId(upgrade.reason)}
           >
             <View style={[styles.actionPill, { borderColor: withAlpha(fg, 0.3), borderRadius: radius.md }]}>
               <AppText variant="xs" weight={600} style={{ color: fg }}>

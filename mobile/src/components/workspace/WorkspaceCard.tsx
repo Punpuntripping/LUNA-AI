@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import type { WorkspaceItem, WorkspaceItemKind } from "@contracts";
 
 import { AppText } from "@/components/AppText";
+import { ReattachAdvice } from "@/components/files/ReattachAdvice";
 import { Icon, type IconName } from "@/components/Icon";
 import { formatRelativeTime } from "@/lib/format";
 import type { ColourName } from "@/theme/tokens.generated";
@@ -13,7 +14,7 @@ import { WiBadge } from "./WiBadge";
 import { cardLabel, HIDDEN_BADGE, isUserHidden } from "./workspace-model";
 
 // Web WorkspaceCard `KIND_ICON` (lucide Paperclip / NotebookPen / BookOpen /
-// FileText / MessageSquare) mapped onto the app's existing glyphs.
+// FileText / MessageSquare / Pin) mapped onto the app's existing glyphs.
 const KIND_ICON: Record<WorkspaceItemKind, IconName> = {
   attachment: "attachFile",
   note: "draft",
@@ -21,7 +22,7 @@ const KIND_ICON: Record<WorkspaceItemKind, IconName> = {
   agent_writing: "template",
   convo_context: "chat",
   references: "open",
-  pinned_texts: "open",
+  pinned_texts: "pin",
 };
 
 // Web `KIND_COLORS`, on the same tokens (light + dark come from globals.css).
@@ -41,7 +42,8 @@ export interface WorkspaceCardProps {
 }
 
 /** One item: kind glyph · title · «WI-n» · kind/subtype pill · relative time
- *  (+ «مخفي» when the user hid it from ريحان). */
+ *  (+ «مخفي» when the user hid it from ريحان), and «ننصح بإعادة إرفاق هذا
+ *  الملف» on an attachment the server flags (`reattach_advised`, web). */
 export const WorkspaceCard = memo(function WorkspaceCard({ item, onPress }: WorkspaceCardProps) {
   const { colours, radius } = useTheme();
   const tint = KIND_COLOURS[item.kind] ?? { bg: "surface2", fg: "textMuted" };
@@ -91,6 +93,7 @@ export const WorkspaceCard = memo(function WorkspaceCard({ item, onPress }: Work
             </AppText>
           ) : null}
         </View>
+        {item.reattach_advised === true ? <ReattachAdvice /> : null}
       </View>
     </Pressable>
   );

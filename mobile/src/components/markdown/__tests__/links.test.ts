@@ -25,6 +25,13 @@ describe("linkTarget", () => {
     assert.deepEqual(linkTarget("cite:3"), { kind: "citation", n: 3 });
   });
 
+  test("a file ref («من مستنداتك») routes to the host's chip, never the browser", () => {
+    assert.deepEqual(linkTarget("fileref:F3.S7"), { kind: "fileRef", ref: "F3.S7" });
+    assert.deepEqual(linkTarget("fileref:F2"), { kind: "fileRef", ref: "F2" });
+    assert.deepEqual(linkTarget("fileref:F0"), { kind: "none" });
+    assert.deepEqual(linkTarget("fileref:https://x.y"), { kind: "none" });
+  });
+
   test("the web checkout never becomes a browser link (P6)", () => {
     assert.deepEqual(linkTarget("https://rayhanai.com/pricing"), { kind: "checkout" });
     assert.deepEqual(linkTarget("http://www.rayhanai.com/pricing"), { kind: "checkout" });

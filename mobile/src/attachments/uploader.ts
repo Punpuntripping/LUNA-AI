@@ -4,12 +4,16 @@ import { AppState } from "react-native";
 
 import { cancelAttachment, finalizeAttachment, initAttachment } from "@/api/attachments";
 import { ApiError } from "@/api/errors";
+import { attachFromFile } from "@/api/files";
+import { deleteWorkspaceItem } from "@/api/workspace";
 import { refreshAccessToken, SessionExpiredError } from "@/auth/refresh";
 import { useSession } from "@/auth/session-store";
 import { getAccessToken } from "@/auth/token-store";
 import { workspaceKeys } from "@/chat/keys";
+import { fileKeys } from "@/files/keys";
 import { queryClient } from "@/lib/query-client";
 
+import { MSG_ATTACH_FAILED } from "./library";
 import {
   classifyPick,
   MAX_ATTACHMENT_BYTES,
@@ -90,8 +94,10 @@ function readRange(uri: string, offset: number, length: number): Uint8Array {
   }
 }
 
-async function countPages(uri: string, size: number, signal: AbortSignal): Promise<number> {
+/** `pageCount` for `/init` (≥ 1) + the pages actually found (0 = unknown). */
+async function countPages(uri: string, size: number, signal: AbortSignal): Promise<{ pageCount: number; pagesFound: number }> {
   const counter = createPdfPageCounter();
+  let complete = true;
   try {
     const handle = new File(uri).open(FileMode.ReadOnly);
     try {
@@ -107,8 +113,11 @@ async function countPages(uri: string, size: number, signal: AbortSignal): Promi
   } catch (err) {
     if (err instanceof TusAbortedError) throw err;
     // Estimate only: an unreadable scan falls back to the 1-page floor.
+    complete = false;
   }
-  return counter.end();
+  const pageCount = counter.end();
+  // A partial scan's count is no length to preview against.
+  return { pageCount, pagesFound: complete ? counter.found() : 0 };
 }
 
 async function toJpeg(uri: string): Promise<string> {
@@ -164,8 +173,8 @@ async function prepare(pick: PickedFile, signal: AbortSignal): Promise<PreparedF
   if (!size) throw new AttachmentFailure(MSG_READ_FAILED);
   if (size > MAX_ATTACHMENT_BYTES) throw new AttachmentFailure(MSG_TOO_BIG);
 
-  const pageCount = mimeType === "application/pdf" ? await countPages(uri, size, signal) : 1;
-  return { uri, name, size, mimeType, pageCount, previewUri: mimeType === "application/pdf" ? null : uri };
+  const pages = mimeType === "application/pdf" ? await countPages(uri, size, signal) : { pageCount: 1, pagesFound: 0 };
+  return { uri, name, size, mimeType, ...pages, previewUri: mimeType === "application/pdf" ? null : uri };
 }
 
 /** The chunk's own ArrayBuffer (readBytes returns a fresh one — no copy then). */
@@ -211,6 +220,31 @@ export function uploadErrorText(err: unknown): string {
   return MSG_UPLOAD_FAILED;
 }
 
+/** «من الملفات» attach failed (web: the backend's Arabic message, else
+ *  «تعذّر إرفاق الملف»). Same guard as uploads: short Arabic, no paths / ids. */
+export function attachErrorText(err: unknown): string {
+  if (err instanceof SessionExpiredError) return MSG_SESSION_ENDED;
+  if (err instanceof ApiError) {
+    const msg = err.message ?? "";
+    if (msg && msg.length <= 200 && ARABIC.test(msg) && !LEAKY.test(msg)) return msg;
+  }
+  return MSG_ATTACH_FAILED;
+}
+
+/** The replaced upload's cancel may land a moment after its call returns
+ *  (web refreshes now and again 1.5 s later). */
+const REPLACED_REFRESH_AGAIN_MS = 1500;
+
+function refreshAfterReplace(conversationId: string): void {
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: workspaceKeys.byConversation(conversationId) });
+    // The library list only — never the once-per-session status query.
+    void queryClient.invalidateQueries({ queryKey: fileKeys.list() });
+  };
+  refresh();
+  setTimeout(refresh, REPLACED_REFRESH_AGAIN_MS);
+}
+
 export const attachmentUploads: UploadManager = createUploadManager({
   prepare,
   initAttachment,
@@ -235,6 +269,10 @@ export const attachmentUploads: UploadManager = createUploadManager({
   onCompleted: (conversationId) => {
     void queryClient.invalidateQueries({ queryKey: workspaceKeys.byConversation(conversationId) });
   },
+  attachFromFile,
+  attachErrorText,
+  deleteItem: deleteWorkspaceItem,
+  onReplaced: refreshAfterReplace,
 });
 
 // Nothing of one account may survive into the next (session-store signedOut).

@@ -12,8 +12,13 @@ import { ActionSheet, type SheetAction } from "@/components/ActionSheet";
 import { AppText } from "@/components/AppText";
 import { ActionChip } from "@/components/artifact/ActionChip";
 import { DEMO_DISABLED_HINT } from "@/components/artifact/action-bar";
+import { paneSplit, tabA11yLabel, type PaneTab } from "@/components/files/files-model";
+import { PaneFileList } from "@/components/files/PaneFileList";
+import { PaneFilesTab } from "@/components/files/PaneFilesTab";
 import { Icon } from "@/components/Icon";
 import { StackHeader } from "@/components/StackHeader";
+import { FILES_COPY } from "@/files/copy";
+import { useFilesStatus } from "@/files/use-files";
 import { showToast } from "@/stores/toast";
 import { useTheme } from "@/theme/ThemeProvider";
 
@@ -42,6 +47,15 @@ type Row =
  * refresh; «إضافة عنصر» (ملاحظة · مراجع) at the bottom — rendered disabled on
  * the demo conversation. The stream's `workspace_item_*` events refresh the
  * list through the shared query key (W4).
+ *
+ * «الملفات» on for this user (`useFilesStatus`, my_files.md §3.1): titled
+ * «المخرجات», with two tabs and their counts — «العناصر» (every other kind,
+ * grouped as before) and «الملفات» (the attachments as file cards, newest
+ * first; the «النصوص المثبّتة» card above them with `pinnedTexts`; the
+ * «الخيوط» switch when the conversation has maps — `PaneFilesTab`). The tab is
+ * kept while an item is open on top (coming back from a file keeps «الملفات»).
+ * «إضافة عنصر» stays on «العناصر»: the web's «إضافة ملف» options (رفع ملف ·
+ * ربط من مستندات القضية) have no app counterpart. Off: none of this renders.
  */
 export function WorkspaceScreen({ conversationId }: { conversationId: string }) {
   const { colours, radius } = useTheme();
@@ -50,6 +64,10 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
   const detail = useConversationDetail(conversationId);
   const isDemo = detail.data?.is_demo === true;
   const create = useCreateWorkspaceItem(conversationId);
+  // On for THIS user only; loading or a failed status call keeps the screen as it was.
+  const { enabled: filesOn, pinnedTexts: pinnedInFiles } = useFilesStatus();
+  const [tab, setTab] = useState<PaneTab>("items");
+  const onFilesTab = filesOn && tab === "files";
 
   const [showHidden, setShowHidden] = useState(false);
   const [collapsed, setCollapsed] = useState<ReadonlySet<WorkspaceItemKind>>(new Set());
@@ -57,8 +75,11 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
   const [refreshing, setRefreshing] = useState(false);
 
   const all = useMemo(() => list.data?.items ?? [], [list.data]);
-  const hidden = hiddenCount(all);
-  const shownItems = useMemo(() => visibleItems(all, showHidden || hidden === 0), [all, showHidden, hidden]);
+  const split = useMemo(() => paneSplit(all, pinnedInFiles), [all, pinnedInFiles]);
+  // «العناصر» = every kind but the files when «الملفات» is on.
+  const listed = filesOn ? split.otherItems : all;
+  const hidden = hiddenCount(listed);
+  const shownItems = useMemo(() => visibleItems(listed, showHidden || hidden === 0), [listed, showHidden, hidden]);
 
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
@@ -81,6 +102,7 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
   }, []);
 
   const openItem = useCallback((item: WorkspaceItem) => router.push(workspaceItemHref(item.item_id)), []);
+  const openItemId = useCallback((itemId: string) => router.push(workspaceItemHref(itemId)), []);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -154,8 +176,25 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
     }
   };
 
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colours.primary} colors={[colours.primary]} />
+  );
+
   let content;
-  if (list.isPending) {
+  if (onFilesTab && !(list.isError && all.length === 0)) {
+    content = (
+      <PaneFilesTab conversationId={conversationId}>
+        <PaneFileList
+          conversationId={conversationId}
+          items={list.data ? split.fileItems : undefined}
+          pinnedItems={split.pinnedItems}
+          isLoading={list.isPending}
+          onOpen={openItemId}
+          refreshControl={refreshControl}
+        />
+      </PaneFilesTab>
+    );
+  } else if (list.isPending) {
     content = (
       <View style={styles.centre}>
         <ActivityIndicator color={colours.primary} />
@@ -178,9 +217,7 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
         getItemType={(row) => row.type}
         renderItem={renderItem}
         contentContainerStyle={styles.listContent}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colours.primary} colors={[colours.primary]} />
-        }
+        refreshControl={refreshControl}
         ListEmptyComponent={
           <View style={styles.empty} testID="wi-empty">
             <Icon name="template" size={36} colour={colours.textSubtle} />
@@ -196,44 +233,56 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
 
   return (
     <View style={[styles.root, { backgroundColor: colours.canvas }]}>
-      <StackHeader title="مساحة العمل" onBack={leave} />
+      <StackHeader title={filesOn ? FILES_COPY.paneTitle : "مساحة العمل"} onBack={leave} />
+      {filesOn ? (
+        <PaneTabs
+          tab={tab}
+          onChange={setTab}
+          itemsCount={list.data ? split.otherItems.length : undefined}
+          filesCount={list.data ? split.fileItems.length : undefined}
+        />
+      ) : null}
       <View style={styles.flex}>{content}</View>
-      <View style={[styles.footer, { borderTopColor: colours.border, paddingBottom: insets.bottom + 8 }]}>
-        <Pressable
-          testID="wi-add"
-          accessibilityRole="button"
-          accessibilityLabel={ADD_ITEM_LABEL}
-          accessibilityHint={isDemo ? DEMO_DISABLED_HINT : undefined}
-          accessibilityState={{ disabled: isDemo || create.isPending, busy: create.isPending }}
-          disabled={create.isPending}
-          onPress={() => (isDemo ? showToast(DEMO_DISABLED_HINT) : setAddOpen(true))}
-          style={({ pressed }) => [
-            styles.addButton,
-            {
-              borderColor: colours.borderStrong,
-              backgroundColor: pressed ? colours.surface2 : colours.surface1,
-              borderRadius: radius.full,
-              opacity: isDemo ? 0.45 : 1,
-            },
-          ]}
-        >
-          {/* The label spans the button (flex: 1, centred) between two equal
-              slots, never shrink-wrapped: Android re-used a short measurement
-              at font scale 1.3 and wrapped «عنصر» onto a clipped second line
-              (QA F3, same cause as Button.tsx). Grows instead of clipping. */}
-          <View style={styles.addSlot}>
-            {create.isPending ? (
-              <ActivityIndicator size="small" color={colours.textMuted} />
-            ) : (
-              <Icon name="plus" size={16} colour={colours.textPrimary} />
-            )}
-          </View>
-          <AppText variant="sm" weight={500} align="center" style={styles.flex}>
-            {ADD_ITEM_LABEL}
-          </AppText>
-          <View style={styles.addSlot} />
-        </Pressable>
-      </View>
+      {onFilesTab ? (
+        <View style={{ height: insets.bottom }} />
+      ) : (
+        <View style={[styles.footer, { borderTopColor: colours.border, paddingBottom: insets.bottom + 8 }]}>
+          <Pressable
+            testID="wi-add"
+            accessibilityRole="button"
+            accessibilityLabel={ADD_ITEM_LABEL}
+            accessibilityHint={isDemo ? DEMO_DISABLED_HINT : undefined}
+            accessibilityState={{ disabled: isDemo || create.isPending, busy: create.isPending }}
+            disabled={create.isPending}
+            onPress={() => (isDemo ? showToast(DEMO_DISABLED_HINT) : setAddOpen(true))}
+            style={({ pressed }) => [
+              styles.addButton,
+              {
+                borderColor: colours.borderStrong,
+                backgroundColor: pressed ? colours.surface2 : colours.surface1,
+                borderRadius: radius.full,
+                opacity: isDemo ? 0.45 : 1,
+              },
+            ]}
+          >
+            {/* The label spans the button (flex: 1, centred) between two equal
+                slots, never shrink-wrapped: Android re-used a short measurement
+                at font scale 1.3 and wrapped «عنصر» onto a clipped second line
+                (QA F3, same cause as Button.tsx). Grows instead of clipping. */}
+            <View style={styles.addSlot}>
+              {create.isPending ? (
+                <ActivityIndicator size="small" color={colours.textMuted} />
+              ) : (
+                <Icon name="plus" size={16} colour={colours.textPrimary} />
+              )}
+            </View>
+            <AppText variant="sm" weight={500} align="center" style={styles.flex}>
+              {ADD_ITEM_LABEL}
+            </AppText>
+            <View style={styles.addSlot} />
+          </Pressable>
+        </View>
+      )}
       <ActionSheet
         visible={addOpen}
         onClose={() => setAddOpen(false)}
@@ -241,6 +290,59 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
         actions={addActions}
         testID="wi-add-sheet"
       />
+    </View>
+  );
+}
+
+/** «العناصر n» | «الملفات n» — web WorkspacePane `TabsList` (two equal
+ *  halves, the count muted beside the label; `undefined` while unknown). */
+function PaneTabs({
+  tab,
+  onChange,
+  itemsCount,
+  filesCount,
+}: {
+  tab: PaneTab;
+  onChange: (tab: PaneTab) => void;
+  itemsCount: number | undefined;
+  filesCount: number | undefined;
+}) {
+  const { colours, radius, shadows } = useTheme();
+  const tabs: { key: PaneTab; label: string; count: number | undefined }[] = [
+    { key: "items", label: FILES_COPY.paneItemsTab, count: itemsCount },
+    { key: "files", label: FILES_COPY.paneFilesTab, count: filesCount },
+  ];
+  return (
+    <View style={[styles.tabsBar, { borderBottomColor: colours.border }]}>
+      <View style={[styles.tabs, { backgroundColor: colours.surface2, borderRadius: radius.default }]} accessibilityRole="tablist">
+        {tabs.map((t) => {
+          const selected = tab === t.key;
+          return (
+            <Pressable
+              key={t.key}
+              testID={`wi-tab-${t.key}`}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel={tabA11yLabel(t.label, t.count)}
+              onPress={() => onChange(t.key)}
+              style={[
+                styles.tab,
+                { borderRadius: radius.md },
+                selected && { backgroundColor: colours.canvas, boxShadow: shadows.shadowSm },
+              ]}
+            >
+              <AppText variant="sm" weight={selected ? 600 : 500} tone={selected ? "primary" : "muted"}>
+                {t.label}
+              </AppText>
+              {t.count !== undefined ? (
+                <AppText variant="xs" tone="muted">
+                  {String(t.count)}
+                </AppText>
+              ) : null}
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
@@ -266,4 +368,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   addSlot: { width: 20, alignItems: "center", justifyContent: "center" },
+  tabsBar: { paddingHorizontal: 8, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  tabs: { flexDirection: "row", padding: 3, gap: 3 },
+  tab: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 36 },
 });

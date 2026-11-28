@@ -16,7 +16,32 @@ export const APPLE_MANAGE_URL = "https://apps.apple.com/account/subscriptions";
 export const GOOGLE_MANAGE_URL = "https://play.google.com/store/account/subscriptions?package=com.rayhanai.app";
 
 /** Plans that renew (web `RENEWING_PLAN_IDS`); Basic is a one-time 7-day term. */
-const RENEWING_PLAN_IDS: ReadonlySet<string> = new Set(["pro", "max"]);
+const RENEWING_PLAN_IDS: ReadonlySet<string> = new Set(["pro", "pro_plus", "max"]);
+
+/**
+ * The catalog's rank — the web's `pricingPlansAbove` orders `PRICING_PLANS` by
+ * LIST price (basic < pro < «الاحترافية بلس» < max), which is the server's
+ * `payment_service.PLAN_RANK`. A plan with no card here (a grant such as
+ * `marketing_*` or `dev`) has no rank.
+ */
+const PLAN_RANK: ReadonlyMap<string, number> = new Map([
+  ["basic", 1],
+  ["pro", 2],
+  ["pro_plus", 3],
+  ["max", 4],
+]);
+const TOP_RANK = 4;
+
+/**
+ * Is there a plan above `planId` to upgrade to — the web's
+ * `pricingPlansAbove(planId).length > 0`? Pro Plus → yes (Max). Max → no. An
+ * unranked grant → no: nothing can be proven a step up (`marketing_lawyer`
+ * would be offered Basic, a downgrade) — fail quiet, as the web does.
+ */
+export function hasPlanAbove(planId: string | null | undefined): boolean {
+  const rank = planId ? PLAN_RANK.get(planId) : undefined;
+  return rank !== undefined && rank < TOP_RANK;
+}
 
 export const FREE_PLAN_LABEL = "الباقة المجانية";
 export const BILLING_ISSUE_LINE = "تعذّر تجديد اشتراكك — حدّث طريقة الدفع من إعدادات المتجر";
@@ -81,7 +106,8 @@ export function subscriptionView(sub: SubscriptionState, nowMs: number = Date.no
     // A store Basic is a one-time purchase: the store's subscriptions screen has nothing to manage.
     manageUrl:
       planId === "basic" ? null : managed === "apple" ? APPLE_MANAGE_URL : managed === "google" ? GOOGLE_MANAGE_URL : null,
-    // Nothing above a running Max (web: no «ترقية الباقة» for max).
-    canUpgrade: managed === null && !(running && planId === "max"),
+    // A running plan: only with a plan above it (web `pricingPlansAbove` — none
+    // for Max or an unranked grant; Max for Pro Plus). No plan: the paywall.
+    canUpgrade: managed === null && (!running || hasPlanAbove(planId)),
   };
 }

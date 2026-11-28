@@ -4,6 +4,7 @@ import type { WorkspaceItem, WorkspaceItemReferencesResponse } from "@contracts"
 
 import { getWorkspaceItem, listReferences } from "@/api/workspace";
 import { workspaceKeys } from "@/chat/keys";
+import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 
 /** One workspace item (its `content_md` — on a preview-locked item only the
  *  visible part: read it through `wiPreviewVisibleContent`). `null` id = idle.
@@ -18,10 +19,18 @@ export function useWorkspaceItem(itemId: string | null) {
 
 /** The FREE citation list of an agent output (no source bodies) + the locked
  *  item's `hidden_count`. The reader route reads the same cache entry, so a
- *  card opens with no request. */
+ *  card opens with no request.
+ *
+ *  Paid-only sources (owner 2026-11-25): on a free / marketing_* plan the list
+ *  is empty and `paid_locked_count` counts what was withheld — read it with
+ *  `paidLockedCount(data)` / `showsPaidLockedReferences(data)`
+ *  (src/purchases/paid-features.ts) and render <PaidLockedReferences />. The
+ *  plan's paid flag keys the cache too (web use-workspace-item-references): an
+ *  upgrade refetches the full list instead of reusing the empty one. */
 export function useReferences(itemId: string | null, enabled = true) {
+  const paid = usePaidFeatures();
   return useQuery<WorkspaceItemReferencesResponse>({
-    queryKey: workspaceKeys.references(itemId ?? "", false),
+    queryKey: [...workspaceKeys.references(itemId ?? "", false), paid],
     queryFn: () => listReferences(itemId as string),
     enabled: enabled && itemId !== null,
   });

@@ -10,6 +10,7 @@ import {
   cardLabel,
   definiteArtifactName,
   groupItems,
+  hasPartialReadNote,
   hiddenCount,
   isUserHidden,
   lockedRefCount,
@@ -17,6 +18,8 @@ import {
   notePatch,
   ocrStatusText,
   originalFileMode,
+  partialReadLines,
+  partialReadMeta,
   previewAccess,
   toggleHiddenLabel,
   visibilityActionLabel,
@@ -266,5 +269,41 @@ describe("attachment view (web AttachmentRenderer)", () => {
     assert.equal(originalFileMode("image/png"), "image");
     assert.equal(originalFileMode("application/pdf"), "browser");
     assert.equal(originalFileMode(undefined), "browser");
+  });
+});
+
+describe("partial read note (web AttachmentRenderer PartialReadNote)", () => {
+  test("nothing to say on a fully read file", () => {
+    const meta = partialReadMeta({ ocr_status: "done", ocr_pages: 12 });
+    assert.equal(hasPartialReadNote(meta), false);
+    assert.deepEqual(partialReadLines(meta), []);
+  });
+
+  test("budget-cut read with a known total: count of total + the runs read (Latin digits, Arabic comma)", () => {
+    const meta = partialReadMeta({ ocr_partial: true, ocr_pages: 7, ocr_page_total: 40, ocr_page_ranges: [[1, 5], [9, 9], [12, 12]] });
+    assert.equal(hasPartialReadNote(meta), true);
+    assert.deepEqual(partialReadLines(meta), ["استُخرجت 7 صفحة من أصل 40 حسب رصيدك: 1–5، 9، 12"]);
+  });
+
+  test("budget-cut read with an unknown total", () => {
+    const meta = partialReadMeta({ ocr_partial: true, ocr_pages: 30, ocr_page_total: null });
+    assert.deepEqual(partialReadLines(meta), ["استُخرجت أول 30 صفحة حسب رصيدك، وقد تكون في الملف صفحات أخرى لم تُستخرج"]);
+  });
+
+  test("text-layer pages and lost pages each get their line, in the web's order", () => {
+    const meta = partialReadMeta({ ocr_text_layer_ranges: [[3, 4]], ocr_lost_ranges: [[8, 10]] });
+    assert.equal(hasPartialReadNote(meta), true);
+    const lines = partialReadLines(meta);
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith("الصفحات 3–4 من طبقة النص في الملف لا من OCR"));
+    assert.equal(lines[1], "تعذّر استخراج الصفحات 8–10");
+  });
+
+  test("malformed fields are dropped, never shown", () => {
+    const meta = partialReadMeta({ ocr_partial: "yes", ocr_pages: "7", ocr_lost_ranges: [[1], "x", [2, 3]] });
+    assert.equal(meta.ocr_partial, false);
+    assert.equal(meta.ocr_pages, undefined);
+    assert.deepEqual(meta.ocr_lost_ranges, [[2, 3]]);
+    assert.deepEqual(partialReadLines(meta), ["تعذّر استخراج الصفحات 2–3"]);
   });
 });

@@ -1,5 +1,5 @@
 import type { MarkedToken, Token } from "marked";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Text } from "react-native";
 
 import { fontFamilyFor } from "@/theme/fonts";
@@ -71,6 +71,12 @@ export function renderInline(tokens: Token[] | undefined, ctx: RenderCtx, keyPre
 function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string): ReactNode {
   const target = linkTarget(href);
   if (target.kind === "citation") return <CitationPill key={key} n={target.n} ctx={ctx} />;
+  // «من مستنداتك» (web MarkdownRenderer `data`): the host's chip — an inline
+  // view inside the paragraph's Text — or nothing when it has no row for the ref.
+  if (target.kind === "fileRef") {
+    if (!ctx.renderFileRef) return <Text key={key}>{renderInline(children, ctx, key)}</Text>;
+    return <Fragment key={key}>{ctx.renderFileRef(target.ref)}</Fragment>;
+  }
   // The web checkout never opens in the browser (P6, store rules): the paywall
   // when entry points are visible, else plain text like any dropped scheme (K3).
   const onPress =

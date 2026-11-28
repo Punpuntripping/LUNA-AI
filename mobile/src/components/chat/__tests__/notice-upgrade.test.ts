@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 
 import type { SSEDeepSearchGated, SSEPaidFeatureGated, SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
 
-import { noticeUpgrade } from "../notice-upgrade";
+import { noticeUpgrade, noticeUpgradeTestId } from "../notice-upgrade";
 
 function quota(over: Partial<SSEQuotaExceeded> = {}): SSEQuotaExceeded {
   return {
@@ -89,5 +89,11 @@ describe("noticeUpgrade", () => {
       label: "عرض الباقات",
       reason: "paid_feature",
     });
+  });
+
+  test("test ids are the web QuotaBanner's, one per refusal", () => {
+    assert.equal(noticeUpgradeTestId("quota"), "quota-upgrade-open");
+    assert.equal(noticeUpgradeTestId("parallel_limit"), "parallel-limit-upgrade");
+    assert.equal(noticeUpgradeTestId("paid_feature"), "paid-feature-open");
   });
 });
