@@ -446,7 +446,7 @@ def test_ordinary_refused_by_the_workspace_cap_is_expired(turn_env, pipeline, mo
     """Today's _dispatch refuses before starting (cap): its own reply streams, the card
     ends "expired" — never "ordinary"."""
     monkeypatch.setattr(orch, "_dispatch", REAL_DISPATCH)
-    monkeypatch.setattr(orch, "_count_artifact_kinds", lambda *_a: 15)
+    monkeypatch.setattr(orch, "_count_artifact_kinds", lambda *_a: orch._WORKSPACE_CAP)
     db = _ready("بحث عادي")
     events = _turn(db, "بحث عادي", plan_choice={"run_id": F.RUN, "option": "ordinary"})
 
@@ -615,7 +615,7 @@ def test_unlimited_points_never_insufficient(turn_env, pipeline):
     assert F.outcome(db) == "plan"
 
 
-@pytest.mark.parametrize("count, runs", [(12, True), (13, False), (15, False)])
+@pytest.mark.parametrize("count, runs", [(orch._WORKSPACE_CAP - 3, True), (orch._WORKSPACE_CAP - 2, False), (orch._WORKSPACE_CAP, False)])
 def test_the_plan_needs_room_for_every_report_and_the_merged_answer(turn_env, pipeline, monkeypatch, count, runs):
     monkeypatch.setattr(orch, "_count_artifact_kinds", lambda *_a: count)   # 2 reports + 1 merged
     db = _ready()
@@ -623,8 +623,8 @@ def test_the_plan_needs_room_for_every_report_and_the_merged_answer(turn_env, pi
     assert ("searches" in pipeline) is runs
     if not runs:
         tokens = [e["text"] for e in events if e["type"] == "token"]
-        assert tokens == [W.WORKSPACE_CAP_REPLY_AR if count >= 15 else
-                          W.WORKSPACE_FULL_REPLY_AR.format(new=3, count=count, cap=15)]
+        assert tokens == [W.WORKSPACE_CAP_REPLY_AR if count >= orch._WORKSPACE_CAP else
+                          W.WORKSPACE_FULL_REPLY_AR.format(new=3, count=count, cap=orch._WORKSPACE_CAP)]
         assert events[-1] == {"type": "done", "usage": orch._zero_usage("cap_rejected")}
         assert F.outcome(db) == "expired" and db.row("paused_runs", run_id=F.RUN) is None
 
@@ -635,7 +635,7 @@ def test_the_cap_reply_is_dispatchs_own_words():
     src = inspect.getsource(orch._dispatch)
     first, second = W.WORKSPACE_CAP_REPLY_AR.split(". ", 1)
     assert f'"{first}. "' in src and f'"{second}"' in src
-    assert orch._WORKSPACE_CAP == 15
+    assert orch._WORKSPACE_CAP == 45
 
 
 def test_publish_and_summary_run_inside_the_turns_codec_and_ledger_scope(turn_env, pipeline, monkeypatch):

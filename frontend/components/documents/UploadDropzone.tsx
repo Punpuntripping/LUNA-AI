@@ -23,7 +23,7 @@ const ACCEPTED_TYPES: Record<string, string[]> = {
 };
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
-const MAX_FILES = 5;
+const MAX_FILES = 15;
 
 interface UploadSession {
   id: string;
@@ -42,7 +42,7 @@ function getArabicError(code: string): string {
     case "file-invalid-type":
       return "نوع الملف غير مدعوم. الأنواع المقبولة: PDF، PNG، JPG";
     case "too-many-files":
-      return `الحد الأقصى ${MAX_FILES} ملفات في كل مرة`;
+      return `الحد الأقصى ${MAX_FILES} ملفًا في كل مرة`;
     default:
       return "حدث خطأ أثناء تحميل الملف";
   }
@@ -347,7 +347,7 @@ export function UploadDropzone({ caseId }: UploadDropzoneProps) {
               : "اسحب الملفات هنا أو انقر للتحميل"}
           </p>
           <p className="text-xs text-muted-foreground/70">
-            PDF، PNG، JPG — الحد الأقصى 50 ميجابايت — حتى {MAX_FILES} ملفات
+            PDF، PNG، JPG — الحد الأقصى 50 ميجابايت — حتى {MAX_FILES} ملفًا
           </p>
         </div>
       </div>

@@ -137,9 +137,9 @@ def test_one_request_drops_the_plan_for_todays_planner(flag, seams, monkeypatch)
 # --------------------------------------------------------------------------- workspace room at card time
 
 
-@pytest.mark.parametrize("count, card", [(0, True), (12, True), (13, False), (15, False)])
+@pytest.mark.parametrize("count, card", [(0, True), (orch._WORKSPACE_CAP - 3, True), (orch._WORKSPACE_CAP - 2, False), (orch._WORKSPACE_CAP, False)])
 def test_no_card_without_room_for_every_report_and_the_merged_answer(flag, seams, monkeypatch, count, card):
-    """Two searches → 2 reports + 1 merged answer: a card only when count + 3 ≤ 15 —
+    """Two searches → 2 reports + 1 merged answer: a card only when count + 3 ≤ the cap —
     the click-time pre-flight would refuse anything bigger."""
     seen: list[str] = []
 
@@ -158,7 +158,7 @@ def test_no_card_without_room_for_every_report_and_the_merged_answer(flag, seams
         assert db.tables["messages"] == []
 
 
-@pytest.mark.parametrize("count, planner_runs", [(12, 1), (13, 0), (15, 0)])
+@pytest.mark.parametrize("count, planner_runs", [(orch._WORKSPACE_CAP - 3, 1), (orch._WORKSPACE_CAP - 2, 0), (orch._WORKSPACE_CAP, 0)])
 def test_no_planner_call_without_room_for_the_smallest_plan(flag, seams, monkeypatch, count, planner_runs):
     """The smallest extended plan adds 3 items (2 reports + the merged answer): with no room
     for that, the planner is never called — its cost would buy a card never shown."""

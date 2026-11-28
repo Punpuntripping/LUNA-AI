@@ -103,7 +103,7 @@ interface ChatInputProps {
 const COMPOSER_SAFE_AREA = "pb-[calc(0.75rem+env(safe-area-inset-bottom))]";
 
 const MAX_CHARS = 10_000;
-const MAX_FILES = 5;
+const MAX_FILES = 15;
 // Chat attachments up to 250 MB (ocr_page_budget.md §10): OCR cuts out only
 // the pages it reads, so Mistral's 50 MB limit no longer applies to the file.
 // Matches upload_session_service.ATTACHMENT_MAX_FILE_SIZE and the `documents`
@@ -970,7 +970,7 @@ export function ChatInput({
       if (fresh.length === 0) return;
       const used = store.pendingFiles.length + store.pendingLibraryFilePicks.length;
       if (used + fresh.length > MAX_FILES) {
-        setValidationError(`الحد الأقصى ${MAX_FILES} ملفات`);
+        setValidationError(`الحد الأقصى ${MAX_FILES} ملفًا`);
         return;
       }
       setValidationError(null);
@@ -1136,7 +1136,7 @@ export function ChatInput({
       // Validate count + each file's type/size up front so the new-chat path
       // never creates a conversation for an invalid selection.
       if (pendingFiles.length + picked.length > MAX_FILES) {
-        setValidationError(`الحد الأقصى ${MAX_FILES} ملفات`);
+        setValidationError(`الحد الأقصى ${MAX_FILES} ملفًا`);
         return;
       }
       for (const file of picked) {

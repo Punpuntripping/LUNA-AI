@@ -195,7 +195,7 @@ def create_workspace_item(
     try:
         result = supabase.table("workspace_items").insert(payload).execute()
     except Exception as e:
-        # The 15-item cap trigger (migration 031) raises
+        # The per-conversation item cap trigger (migrations 031 / 236) raises
         # workspace_items_cap_exceeded — surface it as a client error, not a
         # 500. Match the name, NOT SQLSTATE 23514: every CHECK constraint on
         # the table raises 23514 too, and labelling those as the cap told a

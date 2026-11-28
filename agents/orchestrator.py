@@ -124,8 +124,10 @@ logger = logging.getLogger(__name__)
 _logfire = get_logfire()
 
 # Workspace item kinds counted toward the per-conversation cap.
+# ⚠ The DB trigger enforce_artifact_cap() holds its own copy of this number
+# (migration 236) — change both together, DB first when raising.
 _CAP_KINDS = ("agent_search", "agent_writing", "note")
-_WORKSPACE_CAP = 15
+_WORKSPACE_CAP = 45
 
 # Number of recent messages to load for MajorAgentInput (the planners'
 # conversation window). Bumped 3→5 so the planners see enough turns to follow
@@ -692,7 +694,7 @@ def _last_reply_was_handback(messages: list[ChatMessageSnapshot] | None) -> bool
 
 
 # Cap on how many prior agent_search items to surface to the planner. Bounded
-# by _WORKSPACE_CAP (15) but the planner only needs the most relevant recents —
+# by _WORKSPACE_CAP but the planner only needs the most relevant recents —
 # 10 leaves room for older sub-tasks without ballooning the decider prompt.
 _PRIOR_SEARCH_LIMIT = 10
 
@@ -4284,7 +4286,7 @@ async def _dispatch(
             yield {
                 "type": "token",
                 "text": (
-                    "وصلت إلى الحد الأقصى من المستندات في هذه المحادثة (15). "
+                    "وصلت إلى الحد الأقصى من المستندات في هذه المحادثة (45). "
                     "يرجى حذف مستند قبل إنشاء جديد."
                 ),
             }

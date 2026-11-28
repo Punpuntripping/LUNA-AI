@@ -2,7 +2,7 @@
 // backend's upload_session_service.py (ALLOWED_MIME_TYPES, MAX_FILE_SIZE,
 // MAGIC_BYTES). Pure: no React Native, so `npm test` covers it.
 
-export const MAX_ATTACHMENTS = 5;
+export const MAX_ATTACHMENTS = 15;
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 
 /** What the backend stores (finalize magic-byte checks exactly these three). */
@@ -10,7 +10,7 @@ export type UploadMime = "application/pdf" | "image/png" | "image/jpeg";
 export const UPLOAD_MIMES: readonly UploadMime[] = ["application/pdf", "image/png", "image/jpeg"];
 
 // Web texts, verbatim (ChatInput.tsx:839, 844, 848).
-export const MSG_TOO_MANY = `الحد الأقصى ${MAX_ATTACHMENTS} ملفات`;
+export const MSG_TOO_MANY = `الحد الأقصى ${MAX_ATTACHMENTS} ملفًا`;
 export const MSG_BAD_TYPE = "الملفات المقبولة: PDF، PNG، JPG فقط";
 export const MSG_TOO_BIG = "الحد الأقصى لحجم الملف 50 ميجابايت";
 // use-resumable-upload.ts:82 / :139 / :183.

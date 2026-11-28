@@ -17,7 +17,7 @@ from typing import Any, Literal
 # single specialist dispatch. Single source of truth — bump as needed.
 # Field constraint enforces the bound; an output_validator on the router
 # raising ModelRetry gives the LLM a guided retry when it overshoots.
-MAX_ATTACHED_ITEMS = 7
+MAX_ATTACHED_ITEMS = 20  # was 7; raised 2026-11-24 with the 15-file upload limit
 
 
 # ── Planner outputs (used as agent output_type) ───────────────────────────

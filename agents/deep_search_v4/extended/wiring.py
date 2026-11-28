@@ -108,7 +108,7 @@ INSUFFICIENT_ORDINARY_REPLY_AR = (
 )
 #: ``_dispatch``'s own cap refusal, word for word (the conversation is already full).
 WORKSPACE_CAP_REPLY_AR = (
-    "وصلت إلى الحد الأقصى من المستندات في هذه المحادثة (15). "
+    "وصلت إلى الحد الأقصى من المستندات في هذه المحادثة (45). "
     "يرجى حذف مستند قبل إنشاء جديد."
 )
 #: Room left, but less than the plan's reports + its merged answer.
