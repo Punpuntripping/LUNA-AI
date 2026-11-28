@@ -45,6 +45,13 @@ describe("citationPress", () => {
     assert.equal(citationPress(2, [], null), null);
   });
 
+  test("paid-only sources: the report itself (web: the pane opens on the item), quotes unchanged", () => {
+    assert.deepEqual(citationPress(2, [], "wi-1", true), { kind: "report", target: "wi-1" });
+    assert.equal(citationPress(2, [], null, true), null);
+    assert.deepEqual(citationPress(1, QUOTES, "wi-1", true), { kind: "quote", quote: QUOTES[0] });
+    assert.equal(citationPress(2, QUOTES, "wi-1", true), null);
+  });
+
   test("pressable with quotes or a target only", () => {
     assert.equal(citationsPressable(QUOTES, null), true);
     assert.equal(citationsPressable([], "wi-1"), true);
@@ -55,7 +62,7 @@ describe("citationPress", () => {
     assert.equal(citationPressableAt(1, QUOTES, null), true);
     assert.equal(citationPressableAt(2, QUOTES, "wi-1"), false);
     assert.equal(citationPressableAt(2, [], "wi-1"), true);
-    // Paid-only sources: the host passes no target — nothing opens.
+    // No search output behind the turn: nothing opens (the muted marker).
     assert.equal(citationPressableAt(2, [], null), false);
   });
 
@@ -78,6 +85,15 @@ describe("openArtifactIds (web MessageBubble openIds)", () => {
     assert.deepEqual(referencedIdsOf(["x"], ["y"]), ["x"]);
     assert.deepEqual(referencedIdsOf([], ["y"]), ["y"]);
     assert.deepEqual(referencedIdsOf(null, null), null);
+  });
+
+  test("referenced ids keep their identity — the «افتح …» memo (and its row) never churns on a re-render", () => {
+    const persisted = ["x"];
+    const live = ["y"];
+    assert.equal(referencedIdsOf(persisted, live), persisted);
+    assert.equal(referencedIdsOf(persisted, ["z"]), persisted);
+    assert.equal(referencedIdsOf(null, live), live);
+    assert.equal(referencedIdsOf([], live), live);
   });
 });
 

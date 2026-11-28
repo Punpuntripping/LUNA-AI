@@ -60,6 +60,11 @@ type Row =
   | { kind: "file-refs"; key: string }
   | { kind: "disclaimer"; key: string };
 
+/** `[n]` in a body whose sources are paid-only: the web's marker keeps its
+ *  full chip look (it has a click handler) and a click finds no reference card
+ *  to focus — nothing happens. Same here: the look, no reader. */
+const LOCKED_SOURCE_PRESS = (): void => undefined;
+
 /** Scroll position to come back to: the first visible row + how far into it. */
 export interface ScrollAnchor {
   index: number;
@@ -104,8 +109,8 @@ function isAgentKind(kind: WorkspaceItem["kind"]): kind is AgentOutputKind {
  * `/workspace/item/<id>` (the sheet hides and comes back, like the reader).
  *
  * Paid-only sources (free / marketing plan, web ReferencePanel): «المراجع»
- * becomes PaidLockedReferences and the body's `[n]` are inert — the web's
- * `[n]` would focus a reference card that is not there.
+ * becomes PaidLockedReferences and the body's `[n]` open nothing — the web's
+ * keep the chip look and focus a reference card that is not there.
  *
  * «من مستنداتك» (`agent_search` only, web AgentSearchViewer): the body's
  * `[F3·S7]` / `[F3]` tags render as FileRefChip, the cited parts are listed
@@ -418,7 +423,7 @@ interface RefsState {
   /** Paid-only sources: the server sends an empty list and this count (0 otherwise). */
   paidLockedCount: number;
   /** Sources are paid-only here (the list came back withheld; before it is in,
-   *  `/auth/me` says so): the body's `[n]` are inert. */
+   *  `/auth/me` says so): the body's `[n]` open no reader. */
   sourcesLocked: boolean;
   pending: boolean;
   error: boolean;
@@ -524,7 +529,11 @@ function renderRow(row: Row, ctx: RowCtx): ReactNode {
       // (SearchOutput's chips); without one they stay their text.
       return (
         <View style={styles.block}>
-          <Markdown content={row.text} variant="reader" onCitationPress={refs?.sourcesLocked ? undefined : onOpenSource} />
+          <Markdown
+            content={row.text}
+            variant="reader"
+            onCitationPress={refs?.sourcesLocked ? LOCKED_SOURCE_PRESS : onOpenSource}
+          />
           {row.fade ? <WiPreviewFade /> : null}
         </View>
       );

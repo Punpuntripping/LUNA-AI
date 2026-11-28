@@ -115,6 +115,18 @@ describe("modalCoordinator", () => {
     cancel();
   });
 
+  test("a subscriber runs inside acquire(), before it returns — a screen can freeze its list in the modal's own commit", () => {
+    const c = createModalCoordinator();
+    let frozen = false;
+    c.subscribe(() => {
+      if (c.openCount() > 0) frozen = true;
+    });
+    const release = c.acquire();
+    assert.equal(frozen, true, "no re-render, no timer in between");
+    release();
+    assert.equal(frozen, true, "release leaves the unfreeze to the screen's tail");
+  });
+
   test("subscribers see openCount changes on acquire and release", () => {
     const c = createModalCoordinator();
     const seen: number[] = [];

@@ -182,6 +182,7 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
       }
       setAttachError(null);
       let id = conversationId ?? null;
+      let picks = plan.picks;
       if (!id) {
         if (!onRequireConversation) {
           setAttachError(MSG_LIBRARY_NEEDS_CONVERSATION);
@@ -189,8 +190,15 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
         }
         id = await onRequireConversation();
         if (!id) return;
+        // Picks made while c/new was still creating all land on that one new
+        // conversation (web: deduped against its carry slot) — check them
+        // against the chips the earlier pick already put there.
+        const landed = planLibraryPicks(attachmentUploads.list(id), picks);
+        if (landed.kind === "error") setAttachError(landed.error);
+        if (landed.kind !== "attach") return;
+        picks = landed.picks;
       }
-      attachmentUploads.addFromLibrary(id, plan.picks);
+      attachmentUploads.addFromLibrary(id, picks);
     },
     [chips, conversationId, onRequireConversation],
   );

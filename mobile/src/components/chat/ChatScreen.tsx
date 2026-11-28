@@ -36,7 +36,7 @@ import {
 import { useConversationDetail, useCreateConversation, useDeleteConversation } from "@/chat/use-conversations";
 import { useMessages } from "@/chat/use-messages";
 import { useParallelGate } from "@/chat/use-parallel-cap";
-import { MODAL_SETTLE_MS, useAnyModalOpen } from "@/lib/modal-coordinator";
+import { MODAL_SETTLE_MS, modalCoordinator, useAnyModalOpen } from "@/lib/modal-coordinator";
 import { clearVisibleConversation, setVisibleConversation } from "@/push/handling";
 import { useArtifactInfo, useArtifactKinds } from "@/chat/use-workspace-lookup";
 import { AppText } from "@/components/AppText";
@@ -521,6 +521,21 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
       clearTimeout(fallback);
     };
   }, [modalOverChat, keyboardFrozen]);
+  // A row's own sheet («افتح المصادر», copy / long-press menus) registers in the
+  // commit that shows it, but `anyModalOpen` reaches the effect above only
+  // after this whole screen (and the list) re-rendered — by then Android had
+  // shown the dialog, the re-sync above scrolled the list to the top, the row
+  // left the render window and FlashList recycled its cell, sheet and all (QA
+  // 2026-11-28 F1). Freeze in the coordinator's notify instead: the same flush
+  // as the sheet's commit, like the ⋯ menu's own state. A keyboard that is up
+  // still goes the effect's way (dismissed first, then frozen).
+  useEffect(
+    () =>
+      modalCoordinator.subscribe(() => {
+        if (modalCoordinator.openCount() > 0 && !KeyboardController.isVisible()) keyboardFrozen.set(true);
+      }),
+    [keyboardFrozen],
+  );
 
   // ---- scrolling ----
   // QA N7: startRenderingFromBottom scrolls to the TOP of the last item, laid

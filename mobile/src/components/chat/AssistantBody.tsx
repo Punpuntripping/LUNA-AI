@@ -105,18 +105,21 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
 
   // K2 — `[n]` opens the agent_search artifact's reference n; a prior-report
   // reply's quotes win over it (web `renderCitation`). Inert while streaming.
-  // Paid-only sources (free / marketing plan): no reader — the tap does
-  // nothing (the web's `[n]` would focus a reference card that is not there).
-  const target = isQuestion || streaming || !paidSources ? null : citationTarget(message, artifactKinds);
+  // Paid-only sources (free / marketing plan): no reader — `[n]` keeps its
+  // look and opens the report, like the web (its pane opens on the item, whose
+  // «المراجع» is the locked box).
+  const target = isQuestion || streaming ? null : citationTarget(message, artifactKinds);
   const quotes = streaming ? NO_QUOTES : quoteRefs;
+  const sourcesLocked = !paidSources;
   const onCitationPress = useMemo(() => {
     if (!citationsPressable(quotes, target)) return undefined;
     return (n: number) => {
-      const press = citationPress(n, quotes, target);
+      const press = citationPress(n, quotes, target, sourcesLocked);
       if (press?.kind === "quote") setOpenQuote(press.quote);
       else if (press?.kind === "source") openCitation(press.target, n);
+      else if (press?.kind === "report") openArtifact(press.target);
     };
-  }, [quotes, target, openCitation]);
+  }, [quotes, target, sourcesLocked, openCitation, openArtifact]);
   // A prior-report reply: a number with no quote behind it is the plain, muted
   // marker, and the quote markers say «عرض المرجع رقم n» (web QuoteRefMarker).
   const isCitationPressable = useMemo(
@@ -197,7 +200,9 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
         )}
       </Pressable>
 
-      {openable.length > 0 ? <OpenArtifactButton ids={openable} info={artifactInfo} onOpen={openArtifact} /> : null}
+      {openable.length > 0 ? (
+        <OpenArtifactButton messageId={message.message_id} ids={openable} info={artifactInfo} onOpen={openArtifact} />
+      ) : null}
       {templates !== undefined ? <TemplatesUsedLine templates={templates} /> : null}
       {nextSteps.length > 0 ? <NextStepChips steps={nextSteps} onPaste={pasteIntoComposer} /> : null}
 
