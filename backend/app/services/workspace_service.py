@@ -20,6 +20,7 @@ are Arabic.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -28,7 +29,8 @@ from supabase import Client as SupabaseClient
 from backend.app.errors import LunaHTTPException, ErrorCode
 from backend.app.services import upload_session_service, wi_preview_service
 from backend.app.services.case_service import get_user_id
-from backend.app.services.demo_service import is_demo_conversation, is_demo_item
+from backend.app.services.conversation_service import demo_conversation_owner
+from backend.app.services.demo_service import is_demo_row_for
 from shared.attachments.overlay import correct_rows
 from shared.config import get_settings
 from shared.files import store as files_store
@@ -236,27 +238,30 @@ def list_workspace_items_by_conversation(
     to 100 (preserving the previous one-page behaviour for normal users) and is
     clamped to ``[1, 200]``; ``offset`` is clamped to ``>= 0``.
 
-    Exception: for the shared demo conversation (``demo_service``) the
-    ``user_id`` filter is dropped, so every account sees the tour's مخرجات.
-    Read-only by construction — this function has no write callers, and the
-    mutating endpoints all keep their own ``.eq("user_id", …)`` filters.
+    Exception: for a shared demo conversation (``demo_service``) the list is
+    the conversation OWNER's items, so every account sees the tour's مخرجات —
+    and the file overlay / text fixes below are read with the owner's id, the
+    way the owner sees them. If the owner cannot be resolved the caller's own
+    id stays (fail closed: a non-owner then sees nothing). Read-only by
+    construction — this function has no write callers, and the mutating
+    endpoints all keep their own ``.eq("user_id", …)`` filters.
     """
     user_id = get_user_id(supabase, auth_id)
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    owner_id = demo_conversation_owner(supabase, conversation_id, user_id) or user_id
 
     try:
-        query = (
+        result = (
             supabase.table("workspace_items")
             .select("*", count="exact")
             .eq("conversation_id", conversation_id)
             .is_("deleted_at", "null")
             .order("created_at", desc=True)
             .range(offset, offset + limit - 1)
+            .eq("user_id", owner_id)
+            .execute()
         )
-        if not is_demo_conversation(conversation_id):
-            query = query.eq("user_id", user_id)
-        result = query.execute()
     except Exception as e:
         logger.exception("Error listing workspace_items by conversation: %s", e)
         raise LunaHTTPException(
@@ -267,11 +272,12 @@ def list_workspace_items_by_conversation(
 
     # Files in their own table (my_files_phase2.md §C4): ``*`` carries file_id;
     # an attachment's text, summary and metadata come from user_files when the
-    # read switch is on. The demo conversation holds no attachment.
-    items = files_store.overlay_files(supabase, result.data or [], user_id=user_id)
+    # read switch is on. ``owner_id`` == the caller except in a demo conversation
+    # (the «البحث الشامل» demo holds an attachment: its file is the owner's).
+    items = files_store.overlay_files(supabase, result.data or [], user_id=owner_id)
     # The user's text fixes (attachment_agent.md §3.3) on the attachment text the
     # web / app pane shows; none / a failed read = as stored.
-    items = correct_rows(supabase, items, user_id=user_id)
+    items = correct_rows(supabase, items, user_id=owner_id)
     return items, result.count or 0
 
 
@@ -317,53 +323,27 @@ def list_workspace_items_by_case(
     return items, result.count or 0
 
 
-def get_workspace_item(
-    supabase: SupabaseClient,
-    auth_id: str,
-    item_id: str,
-    *,
-    text_corrections: bool = False,
-) -> dict:
-    """Get single workspace_item. Returns 404 if not found or not owned.
+def _not_found_item() -> LunaHTTPException:
+    return LunaHTTPException(
+        status_code=404,
+        code=ErrorCode.ARTIFACT_NOT_FOUND,
+        detail="العنصر غير موجود",
+    )
 
-    ``text_corrections`` — an attachment's text comes back with the user's text
-    fixes applied (attachment_agent.md §3.3). Only the GET route asks: the
-    ownership-gate callers below never show the text, so they skip the read.
 
-    Exception: the ONE shared demo item (``demo_service.DEMO_ITEM_ID``) is
-    readable by every account, so the ``user_id`` filter is dropped for that
-    hardcoded id. Nothing the caller supplies can widen this.
-
-    This function is also the ownership gate for several mutating callers, so
-    the allowance was audited against each of them — all still refuse a
-    non-owner:
-
-      * ``update_workspace_item``  → ``_assert_writable`` 403 (the demo item is
-        ``kind='agent_search'``, not user-editable) AND the UPDATE itself is
-        filtered by ``user_id``.
-      * ``update_visibility`` / ``update_feedback`` → the UPDATE is filtered by
-        ``user_id`` and matches no row → 404. (This is what keeps
-        ``workspace_items.feedback``, a single shared column, from taking one
-        user's 👍 on everybody's behalf.)
-      * ``finalize_attachment_upload`` → 409, the demo item is not an
-        attachment.
-      * ``api/workspace.py::get_workspace_file_url`` → 404, same reason.
-      * ``api/blog.py::share_artifact`` → ``agent_search`` IS a publishable
-        kind, so that one needed (and got) an explicit demo refusal at the
-        handler. See the note there.
-    """
-    user_id = get_user_id(supabase, auth_id)
-
+def _owned_item_row(supabase: SupabaseClient, user_id: str, item_id: str) -> Optional[dict]:
+    """The caller's live row ``item_id`` — the plain owner-scoped read (500 on a
+    failed read, ``None`` when it is not theirs / missing / deleted)."""
     try:
-        query = (
+        result = (
             supabase.table("workspace_items")
             .select("*")
             .eq("item_id", item_id)
             .is_("deleted_at", "null")
+            .eq("user_id", user_id)
+            .maybe_single()
+            .execute()
         )
-        if not is_demo_item(item_id):
-            query = query.eq("user_id", user_id)
-        result = query.maybe_single().execute()
     except Exception as e:
         logger.exception("Error fetching workspace_item: %s", e)
         raise LunaHTTPException(
@@ -371,19 +351,114 @@ def get_workspace_item(
             code=ErrorCode.INTERNAL_ERROR,
             detail="حدث خطأ أثناء جلب العنصر",
         )
-
     if result is None or result.data is None:
-        raise LunaHTTPException(
-            status_code=404,
-            code=ErrorCode.ARTIFACT_NOT_FOUND,
-            detail="العنصر غير موجود",
-        )
+        return None
+    return result.data
 
-    # Files in their own table (my_files_phase2.md §C4) — as in the lists. The
-    # demo item is not an attachment.
-    [item] = files_store.overlay_files(supabase, [result.data], user_id=user_id)
+
+def demo_item_row(
+    supabase: SupabaseClient, item_id: str, viewer_id: Optional[str]
+) -> Optional[dict]:
+    """The live row ``item_id`` when it belongs to a demo shared with
+    ``viewer_id`` (a ``users.user_id``), else ``None``.
+
+    The demo decision is ``demo_service.is_demo_row_for`` on the row AS STORED —
+    its own ``item_id`` / ``conversation_id`` — so nothing the caller sends can
+    make a row a demo row: the id only names which row to read. Never raises: an
+    invalid id or a failed read is "not a demo" (the caller's refusal stands).
+    """
+    try:
+        uuid.UUID(str(item_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    try:
+        result = (
+            supabase.table("workspace_items")
+            .select("*")
+            .eq("item_id", item_id)
+            .is_("deleted_at", "null")
+            .maybe_single()
+            .execute()
+        )
+    except Exception as e:  # noqa: BLE001 — "not a demo"
+        logger.warning("Demo workspace_item lookup failed: %s", e)
+        return None
+    row = getattr(result, "data", None) if result is not None else None
+    if not isinstance(row, dict) or not is_demo_row_for(row, viewer_id):
+        return None
+    return row
+
+
+def get_workspace_item(
+    supabase: SupabaseClient,
+    auth_id: str,
+    item_id: str,
+    *,
+    text_corrections: bool = False,
+) -> dict:
+    """Get single workspace_item — a READ. 404 if not found or not readable.
+
+    Readable = the caller owns it, OR it is a row of a shared demo
+    (``demo_service.is_demo_row`` on the stored row: the original demo item, or
+    any item of a demo conversation). The owner path is the plain owner-scoped
+    read, unchanged; only when it finds nothing is the demo row looked up. A
+    demo row is overlaid with its OWNER's id (file text, text fixes), so every
+    viewer sees what the owner sees. Nothing the caller supplies can widen this.
+
+    ``text_corrections`` — an attachment's text comes back with the user's text
+    fixes applied (attachment_agent.md §3.3). Only the GET route asks.
+
+    WRITE PATHS DO NOT USE THIS FUNCTION. The mutating services in this module
+    (``update_workspace_item``, ``update_visibility``, ``update_feedback``,
+    ``finalize_attachment_upload``) gate on ``_get_owned_workspace_item``, which
+    has no demo allowance — a non-owner is a 404 before anything runs — and
+    their UPDATEs keep their own ``.eq("user_id", …)``. ``delete_workspace_item``
+    and ``cancel_attachment_upload`` never called it (own user-filtered
+    statements). The callers that do use it, all audited:
+
+      * ``api/workspace.py`` — GET item, ``/references``, ``/file-refs``,
+        ``/file-refs/{ref}/section``, the source reveal and ``/file``: reads.
+        The reveal's free branch keys on ``is_demo_row`` of THIS row; the
+        original PDF of a demo attachment is open by owner decision.
+      * ``api/blog.py::get_share_draft`` — a read (a default question).
+      * ``api/blog.py::share_artifact`` — a WRITE (mints a public post), and
+        ``agent_search`` IS publishable, so it refuses a non-owner's demo row
+        explicitly at the handler. See the note there.
+    """
+    user_id = get_user_id(supabase, auth_id)
+
+    row = _owned_item_row(supabase, user_id, item_id)
+    owner_id = user_id
+    if row is None:
+        row = demo_item_row(supabase, item_id, user_id)
+        if row is None or not row.get("user_id"):
+            raise _not_found_item()
+        owner_id = str(row["user_id"])
+
+    # Files in their own table (my_files_phase2.md §C4) — as in the lists, with
+    # the row owner's id (== the caller's, except on a demo row).
+    [item] = files_store.overlay_files(supabase, [row], user_id=owner_id)
     if text_corrections:
-        [item] = correct_rows(supabase, [item], user_id=user_id)
+        [item] = correct_rows(supabase, [item], user_id=owner_id)
+    return item
+
+
+def _get_owned_workspace_item(
+    supabase: SupabaseClient,
+    auth_id: str,
+    item_id: str,
+) -> dict:
+    """The OWNERSHIP GATE of the write paths: the caller's own live row, or 404.
+
+    Exactly ``get_workspace_item`` without the demo allowance (and without the
+    text fixes — a gate never shows the text): a shared demo row is somebody
+    else's row here, like any other.
+    """
+    user_id = get_user_id(supabase, auth_id)
+    row = _owned_item_row(supabase, user_id, item_id)
+    if row is None:
+        raise _not_found_item()
+    [item] = files_store.overlay_files(supabase, [row], user_id=user_id)
     return item
 
 
@@ -411,7 +486,8 @@ def update_workspace_item(
     """
     user_id = get_user_id(supabase, auth_id)
 
-    existing = get_workspace_item(supabase, auth_id, item_id)
+    # The strict owner gate (no demo allowance) — see ``get_workspace_item``.
+    existing = _get_owned_workspace_item(supabase, auth_id, item_id)
     _assert_writable(existing)
     if content_md is not None and wi_preview_service.is_row_locked(existing, lock_policy):
         raise LunaHTTPException(
@@ -470,8 +546,8 @@ def update_visibility(
     because visibility is a user UX flag, not content mutation."""
     user_id = get_user_id(supabase, auth_id)
 
-    # Existence + ownership check (raises 404 if not owned).
-    get_workspace_item(supabase, auth_id, item_id)
+    # Existence + ownership check (raises 404 if not owned — a demo row too).
+    _get_owned_workspace_item(supabase, auth_id, item_id)
 
     update_data = {
         "is_visible": is_visible,
@@ -527,8 +603,10 @@ def update_feedback(
 
     user_id = get_user_id(supabase, auth_id)
 
-    # Existence + ownership check (raises 404 if not owned).
-    get_workspace_item(supabase, auth_id, item_id)
+    # Existence + ownership check (raises 404 if not owned — a demo row too).
+    # ``workspace_items.feedback`` is ONE shared column: a non-owner's 👍 on a
+    # demo item must never land on everybody's behalf.
+    _get_owned_workspace_item(supabase, auth_id, item_id)
 
     update_data = {
         "feedback": feedback,
@@ -880,7 +958,9 @@ def finalize_attachment_upload(
     items.
     """
     user_id = get_user_id(supabase, auth_id)
-    item = get_workspace_item(supabase, auth_id, item_id)
+    # The strict owner gate (no demo allowance): the «البحث الشامل» demo DOES
+    # hold an attachment, so the kind check below is no longer what refuses.
+    item = _get_owned_workspace_item(supabase, auth_id, item_id)
 
     if item.get("kind") != "attachment":
         raise LunaHTTPException(

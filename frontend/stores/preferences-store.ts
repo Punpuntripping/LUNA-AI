@@ -2,8 +2,15 @@ import { create } from "zustand";
 import type { DetailLevel, UserPreferencesData } from "@/types";
 import { preferencesApi, ApiClientError } from "@/lib/api";
 import { useEduStore } from "@/stores/edu-store";
+import type { DemoKey } from "@/lib/contracts/conversations";
+import {
+  hiddenDemoKeysFromPreferences,
+  hiddenDemoKeysPatch,
+  withHiddenDemoKey,
+} from "@/lib/demo-conversations";
 
 const DEFAULT_DETAIL_LEVEL: DetailLevel = "medium";
+const NO_HIDDEN_DEMOS: readonly DemoKey[] = [];
 const VALID_DETAIL_LEVELS: readonly DetailLevel[] = ["low", "medium", "high"] as const;
 
 // وضع السرية defaults to ON (privacy-by-default decision). Absent/undefined in
@@ -36,12 +43,15 @@ interface PreferencesState {
    */
   tourWorkspaceSeen: boolean;
   /**
-   * D8: the user pressed «إخفاء» on the shared demo conversation. Fail-OPEN
-   * (defaults to false = visible) — the opposite of the flag above on purpose:
-   * this one hides a row rather than opening a modal, and wrongly hiding a
-   * conversation off a failed hydrate is worse than showing furniture twice.
+   * D8: the demos the user pressed «إخفاء» on, by demo key — each of the two
+   * shared demos is hidden on its own (shamil_demo_tour.md; the old
+   * `demo_conversation_hidden` boolean reads as `"workspace"` — see
+   * `lib/demo-conversations.ts`). Fail-OPEN (defaults to empty = all visible)
+   * — the opposite of the flag above on purpose: this hides rows rather than
+   * opening a modal, and wrongly hiding a conversation off a failed hydrate is
+   * worse than showing furniture twice.
    */
-  demoConversationHidden: boolean;
+  hiddenDemoKeys: readonly DemoKey[];
   /**
    * «عندك رمز تفعيل؟» — the two-week activation-code popup has been resolved
    * for this account (redeemed OR dismissed; see `PromoCodePopup`).
@@ -84,8 +94,8 @@ interface PreferencesState {
   /** Mark «جولة المخرجات» as seen (finish OR skip); PATCH /preferences with no
    *  rollback — worst case the tour offers itself once more next login. */
   markTourWorkspaceSeen: () => Promise<void>;
-  /** «إخفاء» the shared demo conversation for THIS user only (D8). */
-  hideDemoConversation: () => Promise<void>;
+  /** «إخفاء» one shared demo conversation for THIS user only (D8). */
+  hideDemoConversation: (key: DemoKey) => Promise<void>;
   /** Resolve the «عندك رمز تفعيل؟» popup — written on EVERY exit path, so the
    *  campaign asks at most once per account. */
   markPromoCodePopupSeen: () => Promise<void>;
@@ -103,7 +113,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   detailLevel: DEFAULT_DETAIL_LEVEL,
   privacyMasking: DEFAULT_PRIVACY_MASKING,
   tourWorkspaceSeen: true,
-  demoConversationHidden: false,
+  hiddenDemoKeys: NO_HIDDEN_DEMOS,
   promoCodePopupSeen: true,
   professionReaskDone: true,
   introOfferBasicPromptAt: undefined,
@@ -118,7 +128,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       detailLevel: DEFAULT_DETAIL_LEVEL,
       privacyMasking: DEFAULT_PRIVACY_MASKING,
       tourWorkspaceSeen: true,
-      demoConversationHidden: false,
+      hiddenDemoKeys: NO_HIDDEN_DEMOS,
       promoCodePopupSeen: true,
       professionReaskDone: true,
       introOfferBasicPromptAt: undefined,
@@ -142,7 +152,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         detailLevel: coerceDetailLevel(prefs.detail_level),
         privacyMasking: coercePrivacyMasking(prefs.privacy_masking),
         tourWorkspaceSeen: prefs.tour_workspace_seen === true,
-        demoConversationHidden: prefs.demo_conversation_hidden === true,
+        hiddenDemoKeys: hiddenDemoKeysFromPreferences(prefs),
         promoCodePopupSeen: prefs.promo_code_popup_seen === true,
         professionReaskDone: prefs.profession_reask_done === true,
         introOfferBasicPromptAt:
@@ -164,8 +174,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         privacyMasking: DEFAULT_PRIVACY_MASKING,
         // Fail-closed: never open a tour off a failed hydrate.
         tourWorkspaceSeen: true,
-        // Fail-open: never hide the user's demo row off a failed hydrate.
-        demoConversationHidden: false,
+        // Fail-open: never hide the user's demo rows off a failed hydrate.
+        hiddenDemoKeys: NO_HIDDEN_DEMOS,
         // Fail-closed again: never open the promo popup off a failed hydrate.
         promoCodePopupSeen: true,
         // …and never re-ask the profession question off one either.
@@ -219,12 +229,17 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
     }
   },
 
-  hideDemoConversation: async () => {
-    if (get().demoConversationHidden) return;
+  hideDemoConversation: async (key: DemoKey) => {
+    const current = get().hiddenDemoKeys;
+    const next = withHiddenDemoKey(current, key);
+    if (next === current) return;
     // Optimistic — the row leaves the sidebar on the click, not on the 200.
-    set({ demoConversationHidden: true });
+    set({ hiddenDemoKeys: next });
     try {
-      await preferencesApi.update({ demo_conversation_hidden: true });
+      // The whole list (a FLAT key: the shallow merge replaces it), plus the
+      // legacy boolean when the original demo is in it — see
+      // `hiddenDemoKeysPatch`.
+      await preferencesApi.update(hiddenDemoKeysPatch(next));
     } catch {
       // Swallow, and deliberately do NOT roll back: «إخفاء» is a dismissal,
       // and a row springing back into the sidebar because a PATCH lost a race

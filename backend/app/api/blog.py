@@ -83,7 +83,7 @@ from backend.app.services import (
     workspace_service,
 )
 from backend.app.services.case_service import get_user_id
-from backend.app.services.demo_service import is_demo_item
+from backend.app.services.demo_service import is_demo_row
 from backend.app.services.reference_resolver import ResolvedRef, resolve_ref
 from backend.app.services.references_service import (
     build_reference_source_view,
@@ -492,11 +492,13 @@ async def share_artifact(
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
 
     # The demo allowance in ``get_workspace_item`` is READ-only, and this is the
-    # one write it did not refuse for free: the demo WI is ``kind='agent_search'``,
+    # one write that uses it as its gate: the demo WIs are ``kind='agent_search'``,
     # which ``assert_publishable`` accepts, so without this guard any account
-    # could mint a blog post out of the tour's fixture. Owner behaviour is
-    # unchanged — only non-owners are turned away.
-    if is_demo_item(item_id) and item.get("user_id") != user_id:
+    # could mint a blog post out of a tour's fixture. ``is_demo_row`` of the row
+    # just read (its own item_id / conversation_id) — every demo, not only the
+    # original item. Owner behaviour is unchanged — only non-owners are turned
+    # away. (No write has happened above this line.)
+    if is_demo_row(item) and str(item.get("user_id") or "") != str(user_id or ""):
         raise LunaHTTPException(
             status_code=403,
             code=ErrorCode.FORBIDDEN,

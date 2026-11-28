@@ -4,6 +4,7 @@ import { useCallback, useId, useMemo, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useConversationWorkspace } from "@/hooks/use-workspace";
+import type { TourAnchorId } from "@/components/tour/tour-content";
 import {
   ANGLE_KIND_LABELS,
   ANGLE_STRENGTH_LABELS,
@@ -99,7 +100,13 @@ function Scoreboard({ data }: { data: ExtendedSynthesis }) {
   if (board.rows.length === 0) return null;
   const present = EXTENDED_ANGLE_STATES.filter((k) => board.counts[k] > 0);
   return (
-    <Block title={EXTENDED_SYNTHESIS_AR.board} count={`${board.rows.length} أوجه`} className="border-b">
+    <Block
+      title={EXTENDED_SYNTHESIS_AR.board}
+      count={`${board.rows.length} أوجه`}
+      className="border-b"
+      // Tour anchor `shamil-board` («البحث الشامل» step 4). Inert attribute.
+      dataTour="shamil-board"
+    >
       <div
         role="img"
         aria-label={EXTENDED_SYNTHESIS_AR.boardAria}
@@ -411,16 +418,22 @@ function Block({
   title,
   count,
   className,
+  dataTour,
   children,
 }: {
   title: string;
   count?: ReactNode;
   className?: string;
+  dataTour?: TourAnchorId;
   children: ReactNode;
 }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} className={cn("grid min-w-0 gap-3 border-border py-5", className)}>
+    <section
+      aria-labelledby={id}
+      className={cn("grid min-w-0 gap-3 border-border py-5", className)}
+      data-tour={dataTour}
+    >
       <h2 id={id} className="flex items-center gap-2 text-lg font-bold text-foreground">
         {title}
         {count !== undefined && <span className="text-sm font-normal tabular-nums text-muted-foreground">{count}</span>}

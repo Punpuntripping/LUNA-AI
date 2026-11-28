@@ -563,6 +563,15 @@ class Settings(BaseSettings):
     EXTENDED_SEARCH_ENABLED: bool = False
     EXTENDED_SEARCH_USERS: Optional[str] = None
 
+    # ── «البحث الشامل» demo conversation — .claude/plans/shamil_demo_tour.md ─
+    # Who besides its owner (the test account) may read the shared «البحث الشامل»
+    # demo (backend/app/services/demo_service.py). Off: shared with nobody — the
+    # owner still has it, with its tour; everyone else sees what they saw before.
+    # *_USERS: comma-separated users.user_id; empty = everyone. Env var name ==
+    # field name (no validation_alias).
+    SHAMIL_DEMO_ENABLED: bool = False
+    SHAMIL_DEMO_USERS: Optional[str] = None
+
     # ── One deep-search planner on V4.1 — .claude/plans/one_planner.md ──────
     # On: the deep-search planner runs on V4.1 (slot ``deep_planner``) and is the
     # ONLY planner — it asks, plans one search, or plans «بحث شامل» (when the

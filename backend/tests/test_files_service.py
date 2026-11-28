@@ -890,7 +890,14 @@ def test_routes_404_when_the_feature_is_off(client_for):
             assert res.json()["detail"] == "هذه الميزة غير متاحة"
             # its own code, so the web can hide the feature instead of showing "not found"
             assert res.json()["error"]["code"] == "FEATURE_OFF"
-    assert sb.selects == [] and sb.updates == []
+    # No file data is read with the feature off. The one select allowed is the
+    # shared-demo probe of GET /files/{id} (files_service.get_demo_library_file,
+    # demo_service): ids only — never a file's text, summary or metadata.
+    assert set(sb.selects) <= {("workspace_items", fs._DEMO_PROBE_COLUMNS)}
+    assert not {"content_md", "summary", "metadata"} & {
+        c.strip() for _t, cols in sb.selects for c in cols.split(",")
+    }
+    assert sb.updates == []
 
 
 def test_status_route_is_always_200_and_reads_no_file(client_for):

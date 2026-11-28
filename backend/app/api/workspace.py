@@ -57,7 +57,7 @@ from backend.app.services import (
 )
 from backend.app.services.case_service import get_user_id
 from backend.app.services.paid_features import access_for_auth_id, require_paid_feature
-from backend.app.services.demo_service import is_demo_item
+from backend.app.services.demo_service import is_demo_row, is_open_demo_row
 from backend.app.services.reference_resolver import ResolvedRef, resolve_ref
 from backend.app.services.references_service import (
     build_reference_source_view,
@@ -322,6 +322,11 @@ async def list_workspace_item_references(
     locked items only): a preview-locked item lists only the sources its
     VISIBLE part cites, and ``hidden_count`` says how many more the hidden part
     cites («وN مصادر أخرى في الجزء المقفل»). The key is present only then.
+
+    SHARED DEMO (``demo_service``): a row of the «البحث الشامل» demo lists its
+    full references for every viewer, whatever their plan — decided by
+    ``is_open_demo_row`` on the row ``get_workspace_item`` read, never by
+    anything in the request. The original demo keeps the paid lock.
     """
     validate_uuid(item_id, "معرف العنصر")
     # Ownership check via the existing service. Raises 404 if the item is
@@ -333,8 +338,13 @@ async def list_workspace_item_references(
         supabase, item_id, used_only=bool(used) if used is not None else False,
     )
     # Paid-only sources (owner 2026-11-25): a free / marketing_* user sees how
-    # many sources back the item, never the sources themselves.
-    if references and not (await access_for_auth_id(supabase, current_user.auth_id)).allowed:
+    # many sources back the item, never the sources themselves. Not on a row of
+    # the «البحث الشامل» demo: everything is open there (owner, 2026-11-28).
+    if (
+        references
+        and not is_open_demo_row(item)
+        and not (await access_for_auth_id(supabase, current_user.auth_id)).allowed
+    ):
         return {"references": [], "paid_locked_count": len(references)}
     preview = await wi_preview_service.preview_for(supabase, item)
     if preview is None:
@@ -554,6 +564,14 @@ async def get_reference_source(
 
     Order is load-bearing:
 
+    0. **Paid feature.** ``require_paid_feature(..., "sources")`` — the first
+       gate, as it always was. Its ONE exemption is a row of the «البحث الشامل»
+       demo shared with the caller (``demo_service``): only when it refuses is
+       the row the path names read (``workspace_service.demo_item_row``) and
+       ``is_open_demo_row`` asked of the STORED row; anything else — not that
+       demo, the original demo (it keeps the paid gate), an invalid id, a failed
+       read — re-raises the very same refusal. So every non-demo request takes
+       exactly the path it took before, response for response.
     1. **Ownership.** ``get_workspace_item`` first, exactly like
        ``GET /workspace/{item_id}/references``. Skipping it would be an IDOR that
        hands out another lawyer's research — and would let an attacker mine the
@@ -568,14 +586,18 @@ async def get_reference_source(
     5. **Entitlement** via ``resolve_access(..., surface='reference')``.
        ``surface`` is analytics ONLY — it must never change the charge, or this
        endpoint becomes the bypass it was built to close (migration 104).
-       The one exemption above ``resolve_access`` is the shared demo item, and
-       it is keyed on a HARDCODED ``item_id`` (``demo_service.DEMO_ITEM_ID``),
-       never on caller-supplied input — no query param, no header, no body
-       flag. That is precisely why it is not the migration-104 bypass: the
-       caller cannot name the thing that goes free.
+       The one exemption above ``resolve_access`` is a shared demo row, and it
+       is ``is_demo_row`` of the row step 1 READ FROM THE DATABASE — its own
+       ``item_id`` against the hardcoded ``DEMO_ITEM_ID``, its own
+       ``conversation_id`` against the hardcoded ``DEMO_CONVERSATIONS`` —
+       never caller-supplied input: no query param, no header, no body flag.
+       That is precisely why it is not the migration-104 bypass: the caller
+       cannot make a row a demo row (every write into a conversation is
+       owner-only), so they cannot name a thing that goes free beyond the
+       demos' own fixed references.
        On refusal the already-built view is discarded unread.
-    6. **Shelf.** One ``record_use`` call, here (D16.2) — skipped for the demo
-       item, so a tutorial never writes into the user's «مكتبتي» or
+    6. **Shelf.** One ``record_use`` call, here (D16.2) — skipped for a demo
+       row, so a tutorial never writes into the user's «مكتبتي» or
        «استُخدم مؤخرًا».
 
     Returns 200 with ``source_view``, ``unlocked`` (what was unlocked — the نظام,
@@ -583,13 +605,24 @@ async def get_reference_source(
     ``Cache-Control: private, no-store`` on every path. Rate-limited to 20/min
     per verified caller, sharing ONE budget with ``/library/full/*`` (D13.2).
     """
-    await require_paid_feature(supabase, current_user.auth_id, "sources")
+    try:
+        await require_paid_feature(supabase, current_user.auth_id, "sources")
+    except LunaHTTPException:
+        # 0. The demo exemption from the paid gate (see the docstring). The
+        # decision is the STORED row's; any doubt keeps the original refusal.
+        viewer_id = await run_db(get_user_id, supabase, current_user.auth_id)
+        exempt = await run_db(workspace_service.demo_item_row, supabase, item_id, viewer_id)
+        if not is_open_demo_row(exempt):
+            raise
     validate_uuid(item_id, "معرف العنصر")
 
-    # 1. OWNERSHIP — before anything else. 404 (Arabic) for someone else's item.
+    # 1. OWNERSHIP — before anything else. 404 (Arabic) for someone else's item
+    # (a shared demo row is readable by everybody — get_workspace_item).
     item = await run_db(
         workspace_service.get_workspace_item, supabase, current_user.auth_id, item_id
     )
+    # The demo decision, from the row just read and nothing else.
+    demo = is_demo_row(item)
 
     # 2. The reference row, scoped to the WI we just proved ownership of.
     row = await fetch_reference_row(supabase, item_id, n)
@@ -654,17 +687,17 @@ async def get_reference_source(
     # 5. ENTITLEMENT. user_id is a users.user_id — NEVER an auth_id.
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
 
-    # The product tour reveals sources to teach what a reference IS. Charging
+    # The product tours reveal sources to teach what a reference IS. Charging
     # for that would bill a new user for the demo, and — worse — a locked meter
-    # would make the tour dead-end on step 6. Free, no ledger row, no balance
-    # movement.
+    # would make the tour dead-end. Free, no ledger row, no balance movement.
     #
-    # SECURITY: the guard is ``is_demo_item(item_id)`` and nothing looser.
-    # ``item_id`` is a path segment that must equal one hardcoded uuid; there is
-    # no "demo" flag, header or query param a caller could set, and ``surface``
-    # is untouched. Widening this to anything the client controls re-opens the
-    # metering bypass of migration 104.
-    if is_demo_item(item_id):
+    # SECURITY: the guard is ``is_demo_row(item)`` on the row read from the
+    # database in step 1, and nothing looser: the row's own item_id must equal
+    # the hardcoded DEMO_ITEM_ID, or its own conversation_id one of the
+    # hardcoded DEMO_CONVERSATIONS. There is no "demo" flag, header or query
+    # param a caller could set, and ``surface`` is untouched. Widening this to
+    # anything the client controls re-opens the metering bypass of migration 104.
+    if demo:
         decision = library_service.AccessDecision(
             may_unlock=True, charged=False, reason="open"
         )
@@ -690,11 +723,11 @@ async def get_reference_source(
         # serialized. The refusal sets its own private/no-store header.
         return library_refusal_response(decision)
 
-    # 6. Shelf the use — once, here, charged or not (D16.2). The demo is the
+    # 6. Shelf the use — once, here, charged or not (D16.2). A demo row is the
     # single exception: a tutorial must not push rows onto the user's library
     # shelf or pollute «استُخدم مؤخرًا» with sources they never chose to read.
     # Skipping the whole call (not just the charge) is the point.
-    if not is_demo_item(item_id):
+    if not demo:
         await _record_library_use(
             supabase, user_id, resolved.content_type, resolved.content_id
         )

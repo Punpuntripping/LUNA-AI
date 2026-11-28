@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useSidebarStore } from "@/stores/sidebar-store";
+import { useTourStore } from "@/stores/tour-store";
 import { useIsMobile } from "@/hooks/use-media-query";
 import { isExtendedSynthesis } from "@/lib/contracts/extended-synthesis";
 import {
@@ -14,7 +15,7 @@ import {
   useConversationWorkspace,
 } from "@/hooks/use-workspace";
 import { useConversationDetail } from "@/hooks/use-conversations";
-import { useFilesStatus, useLibraryFile } from "@/hooks/use-files";
+import { DemoFilesScope, useFilesStatus, useLibraryFile } from "@/hooks/use-files";
 import { isDemoConversation } from "@/hooks/use-demo-conversation";
 import { FileViewer } from "@/components/files/FileViewer";
 import { PaneFileList } from "@/components/files/PaneFileList";
@@ -77,8 +78,23 @@ interface WorkspacePaneProps {
  * Esc) wherever it is on. Pane-wide: moving between the list and an item keeps
  * it; closing the pane ends it. The «بحث شامل» merged answer opens on full page
  * by itself (owner 2026-11-27).
+ *
+ * Shared demo conversation (shamil_demo_tour.md): «الملفات», «الخيوط» and the
+ * pins are open to every viewer, whatever their plan or switches — the whole
+ * pane renders inside `DemoFilesScope`, so every `useFilesStatus()` under it
+ * (the angle-map queries included) reads as on.
  */
 export function WorkspacePane({ conversationId }: WorkspacePaneProps) {
+  // Same detail query the body reads (deduped) — `is_demo` rides it.
+  const { data: convData } = useConversationDetail(conversationId);
+  return (
+    <DemoFilesScope demo={isDemoConversation(convData?.conversation)}>
+      <WorkspacePaneBody conversationId={conversationId} />
+    </DemoFilesScope>
+  );
+}
+
+function WorkspacePaneBody({ conversationId }: WorkspacePaneProps) {
   const openItemId = useChatStore(
     (s) => s.workspaceByConversation[conversationId]?.openItemId ?? null,
   );
@@ -128,7 +144,8 @@ export function WorkspacePane({ conversationId }: WorkspacePaneProps) {
     }
   }, [openItemId, loadedItem, isMobile, conversationId, setWorkspaceExpanded]);
   // On for THIS user only (build flag + GET /files/status); loading or a
-  // failed status call keeps the pane exactly as it was.
+  // failed status call keeps the pane exactly as it was. A demo conversation:
+  // on for everyone (`DemoFilesScope`, provided by `WorkspacePane` above).
   const { enabled: filesOn, pinnedTexts: pinnedInFiles } = useFilesStatus();
   const { showUpcoming } = useFilesUi();
 
@@ -158,6 +175,15 @@ export function WorkspacePane({ conversationId }: WorkspacePaneProps) {
   );
   const tab: PaneTab = tabState.conversationId === conversationId ? tabState.tab : "items";
   const setTab = (next: PaneTab) => setTabState({ conversationId, tab: next });
+
+  // The «البحث الشامل» tour asks for «الملفات» → «الخيوط» (its step 2); the
+  // switch to «الخيوط» is PaneFilesTab's half of the same request.
+  const threadsRequest = useTourStore((s) =>
+    s.paneRequest?.conversationId === conversationId ? s.paneRequest.seq : null,
+  );
+  useEffect(() => {
+    if (threadsRequest !== null) setTabState({ conversationId, tab: "files" });
+  }, [threadsRequest, conversationId]);
 
   // Follow the item the app focuses (a chat chip opening or highlighting it):
   // an attachment → «الملفات», anything else → «العناصر». Applied when the

@@ -43,7 +43,13 @@ export function FileRefSectionDialog({
 
   return (
     <Dialog open={row != null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent dir="rtl" className="max-h-[85dvh] max-w-2xl overflow-y-auto sm:max-w-2xl">
+      <DialogContent
+        dir="rtl"
+        className="max-h-[85dvh] max-w-2xl overflow-y-auto sm:max-w-2xl"
+        // Tour beat `file-ref-dialog-open` («البحث الشامل» step 5 advances when
+        // this mounts open). Inert attribute.
+        data-tour="file-ref-dialog"
+      >
         {head && (
           <>
             <DialogHeader className="text-start">

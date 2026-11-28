@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { createContext, createElement, useCallback, useContext, type ReactNode } from "react";
 import { ApiClientError, filesApi } from "@/lib/api";
 import { MY_FILES_ENABLED } from "@/lib/features";
 import { useAuthStore } from "@/stores/auth-store";
@@ -23,6 +23,31 @@ export const fileKeys = {
 };
 
 /**
+ * Inside a shared demo conversation every part of «الملفات» is open to every
+ * viewer — «الملفات», «الخيوط», the pins — whatever their plan or switches
+ * (shamil_demo_tour.md, owner 2026-11-28: a fixed public decision with
+ * nothing to meter). The backend serves those reads for a demo row with the
+ * owner's ids; this is the client half — the gates simply read as ON.
+ *
+ * A context rather than a prop so it reaches every hook under the pane
+ * (`useAngleMapList` / `useAngleMaps` / `useAngleMap` gate their queries on
+ * `useFilesStatus()` themselves). `WorkspacePane` provides it.
+ */
+const DemoFilesContext = createContext(false);
+
+/** Everything under it reads «الملفات» as fully on (see `DemoFilesContext`). */
+export function DemoFilesScope({ demo, children }: { demo: boolean; children: ReactNode }) {
+  return createElement(DemoFilesContext.Provider, { value: demo }, children);
+}
+
+const FILES_STATUS_ALL_ON = {
+  enabled: true,
+  settled: true,
+  angleMaps: true,
+  pinnedTexts: true,
+} as const;
+
+/**
  * Is «الملفات» on for THIS user? The build flag (`MY_FILES_ENABLED`) only says
  * the UI was shipped; the backend may still limit the feature to some users
  * (`MY_FILES_USERS`). Every user-visible part of the feature keys off this.
@@ -43,6 +68,9 @@ export function useFilesStatus(): {
   angleMaps: boolean;
   pinnedTexts: boolean;
 } {
+  // Inside a demo conversation (`DemoFilesScope`): all on, build flag and
+  // status aside.
+  const demo = useContext(DemoFilesContext);
   const userId = useAuthStore((s) => s.user?.user_id ?? null);
   const query = useQuery({
     queryKey: fileKeys.status(userId),
@@ -55,6 +83,7 @@ export function useFilesStatus(): {
     refetchOnMount: false,
     retry: 1,
   });
+  if (demo) return FILES_STATUS_ALL_ON;
   if (!MY_FILES_ENABLED) {
     return { enabled: false, settled: true, angleMaps: false, pinnedTexts: false };
   }

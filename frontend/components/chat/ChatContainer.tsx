@@ -9,7 +9,7 @@ import { useSendMessage } from "@/hooks/use-chat";
 import { useChatStore } from "@/stores/chat-store";
 import { useSidebarStore } from "@/stores/sidebar-store";
 import { useConversationDetail } from "@/hooks/use-conversations";
-import { isDemoConversation } from "@/hooks/use-demo-conversation";
+import { demoKeyOf, isDemoConversation } from "@/hooks/use-demo-conversation";
 import { MessageList } from "@/components/chat/MessageList";
 import { ConversationNotFound } from "@/components/chat/ConversationNotFound";
 import { ChatInput } from "@/components/chat/ChatInput";
@@ -153,6 +153,7 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
               title={conversation.title_ar || "محادثة جديدة"}
               isStarred={conversation.is_starred}
               isDemo={isDemo}
+              demoKey={demoKeyOf(conversation)}
             />
           )}
         </div>

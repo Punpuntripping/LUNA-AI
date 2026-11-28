@@ -29,7 +29,7 @@ from typing import Any, Iterable, Mapping, Optional
 from supabase import Client as SupabaseClient
 
 from backend.app.errors import ErrorCode, LunaHTTPException
-from backend.app.services.demo_service import is_demo_conversation, is_demo_item
+from backend.app.services.demo_service import is_demo_row
 from shared.db.run import run_db
 from shared.workspace.preview_lock import (
     LockPolicy,
@@ -71,9 +71,9 @@ class WiPreview:
 
 
 def _is_demo(row: Mapping[str, Any]) -> bool:
-    return is_demo_item(str(row.get("item_id") or "")) or is_demo_conversation(
-        row.get("conversation_id")
-    )
+    # The one rule, in demo_service: the original demo item, or any row of a
+    # demo conversation (conversation id read off the row).
+    return is_demo_row(row)
 
 
 def _could_lock(row: Mapping[str, Any], lock_from) -> bool:

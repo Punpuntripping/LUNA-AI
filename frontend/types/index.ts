@@ -11,6 +11,7 @@ export type { User, AuthTokens, AuthResponse } from "@/lib/contracts";
 // re-exports its names in place. These are the ones this file uses itself.
 import type {
   ConversationSummary,
+  DemoKey,
   Reference,
   TemplateScope,
   WorkspaceCreator,
@@ -87,6 +88,7 @@ export type {
   ConversationDetail,
   ConversationListResponse,
   CreateConversationRequest,
+  DemoKey,
 } from "@/lib/contracts";
 
 // ==========================================
@@ -783,8 +785,18 @@ export interface UserPreferencesData {
    * D8 dismiss for the shared demo conversation: «إخفاء» hides the row from
    * THIS user's sidebar only. Never a soft-delete — the conversation is one
    * shared row, so a delete by one user would vanish it for everyone.
+   *
+   * Since there are two demos (shamil_demo_tour.md) this LEGACY boolean means
+   * the original demo (`demo_key: "workspace"`) only; it is still written when
+   * that demo is hidden. See `lib/demo-conversations.ts`.
    */
   demo_conversation_hidden?: boolean;
+  /**
+   * D8, per demo: the demo keys the user hid with «إخفاء». FLAT (a list value,
+   * replaced whole by the shallow merge). Read together with the legacy
+   * boolean above by `hiddenDemoKeysFromPreferences`.
+   */
+  hidden_demo_keys?: DemoKey[];
   /**
    * «عندك رمز تفعيل؟» — the two-week activation-code popup has been resolved
    * (redeemed OR dismissed). Absent/false → it opens once, ahead of «اتعرف على

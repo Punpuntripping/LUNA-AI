@@ -529,6 +529,10 @@ export const MessageBubble = memo(function MessageBubble({
           </span>
         </div>
         <div
+          // Tour anchor `shamil-plan-card` — the «بحث شامل — الخطة المقترحة»
+          // card's frame («البحث الشامل» step 3, and that tour's "the chat has
+          // painted" probe). Inert attribute; absent on every other row.
+          data-tour={planCard ? "shamil-plan-card" : undefined}
           className={cn(
             "text-foreground text-sm leading-[1.75]",
             // Justified paragraphs (flush at both edges, like a legal document)

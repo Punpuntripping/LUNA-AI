@@ -20,7 +20,7 @@ from supabase import Client as SupabaseClient
 from backend.app.errors import LunaHTTPException, ErrorCode
 from backend.app.services.audit_service import write_audit_log
 from backend.app.services.case_service import get_user_id
-from backend.app.services.demo_service import is_demo_conversation
+from backend.app.services.demo_service import demo_shared_with
 from backend.app.services import push_service
 from backend.app.services.masking_service import (
     build_turn_codec,
@@ -237,18 +237,19 @@ def verify_conversation_read_access(
     conversation_id: str,
     user_id: str,
 ) -> dict:
-    """READ-ONLY gate: ownership, OR the shared demo conversation.
+    """READ-ONLY gate: ownership, OR one of the shared demo conversations.
 
     ⚠ Never call this from a write path. ``verify_conversation_ownership`` is
     the gate for POST/PATCH/DELETE — sending a message, uploading an
     attachment, importing a blog into a conversation — and it is deliberately
-    left strict so a non-owner is still refused everywhere in the demo. This
-    variant exists only so ``list_messages`` can render the tour's transcript.
+    left strict so a non-owner is still refused everywhere in the demos. This
+    variant exists only so ``list_messages`` can render the tours' transcripts.
 
-    The relaxation is keyed on the hardcoded ``DEMO_CONVERSATION_ID`` alone;
-    the row must still exist and still be un-deleted.
+    The relaxation is keyed on the hardcoded ``demo_service.DEMO_CONVERSATIONS``
+    ids alone, each shared with this viewer (``demo_shared_with`` — the rollout
+    switch); the row must still exist and still be un-deleted.
     """
-    if not is_demo_conversation(conversation_id):
+    if not demo_shared_with(conversation_id, user_id):
         return verify_conversation_ownership(supabase, conversation_id, user_id)
 
     try:
@@ -281,7 +282,7 @@ def list_messages(
     """Paginated message list with ownership check. Newest first.
 
     Read path — so it goes through ``verify_conversation_read_access``, which
-    is ownership plus the one shared demo conversation. Sending a message still
+    is ownership plus the shared demo conversations. Sending a message still
     goes through the strict ``verify_conversation_ownership``.
     """
     user_id = get_user_id(supabase, auth_id)

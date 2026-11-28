@@ -1,6 +1,7 @@
 "use client";
 
 import { useConversationDetail } from "@/hooks/use-conversations";
+import { conversationDemoKey, type DemoKey } from "@/lib/contracts/conversations";
 import type { ConversationSummary } from "@/types";
 
 /**
@@ -18,14 +19,17 @@ export const DEMO_COMPOSER_HINT = "هذه محادثة تجريبية للاطّ
 export const DEMO_COMPOSER_CTA = "ابدأ محادثة جديدة";
 
 /**
- * Is this conversation row THE shared demo conversation?
+ * Is this conversation row one of the shared demo conversations?
  *
  * Pure predicate for callers that already hold the row (sidebar list, /chats
- * index, search results) — no query, no subscription.
+ * index, search results) — no query, no subscription. True for BOTH demos
+ * (shamil_demo_tour.md): everything read-only about the demo applies to each.
+ * Where the two differ (the tour script, «إخفاء»), read `demoKeyOf`.
  *
- * The hardcoded fixture id lives in `backend/app/services/demo_service.py` and
- * NOWHERE else. `is_demo` is derived there and rides the conversation payload,
- * so repointing the demo is a backend change with no frontend release.
+ * The hardcoded fixture ids live in `backend/app/services/demo_service.py` and
+ * NOWHERE else. `is_demo` / `demo_key` are derived there and ride the
+ * conversation payload, so repointing a demo is a backend change with no
+ * frontend release.
  */
 export function isDemoConversation(
   conversation: Pick<ConversationSummary, "is_demo"> | null | undefined,
@@ -51,4 +55,24 @@ export function useIsDemoConversation(
 ): boolean {
   const { data } = useConversationDetail(conversationId ?? undefined);
   return isDemoConversation(data?.conversation);
+}
+
+/**
+ * WHICH demo a row is — `"workspace"` (the original) or `"shamil"` — or null
+ * for an ordinary conversation. A demo row from a backend older than
+ * `demo_key` reads as `"workspace"` (see `conversationDemoKey`).
+ */
+export function demoKeyOf(
+  conversation: Pick<ConversationSummary, "is_demo" | "demo_key"> | null | undefined,
+): DemoKey | null {
+  return conversationDemoKey(conversation);
+}
+
+/**
+ * `demoKeyOf` for the conversation on screen. Null while the detail query is in
+ * flight — the same safe direction as `useIsDemoConversation`.
+ */
+export function useDemoKey(conversationId: string | null | undefined): DemoKey | null {
+  const { data } = useConversationDetail(conversationId ?? undefined);
+  return conversationDemoKey(data?.conversation);
 }

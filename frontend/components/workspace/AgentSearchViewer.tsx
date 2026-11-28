@@ -32,7 +32,11 @@ import {
   isWiPreviewLocked,
   wiPreviewVisibleContent,
 } from "@/lib/contracts/wi-preview";
-import { parseExtendedSynthesis } from "@/lib/contracts/extended-synthesis";
+import {
+  isExtendedSynthesis,
+  parseExtendedSynthesis,
+} from "@/lib/contracts/extended-synthesis";
+import { SHAMIL_FILE_CHIP_SECTION } from "@/components/tour/tour-content";
 import type { WorkspaceFeedback, WorkspaceItem } from "@/types";
 
 const NO_FILE_REFS: FileRefRow[] = [];
@@ -133,12 +137,24 @@ export function AgentSearchViewer({
     return fileRefs.filter((row) => shown.has(canonicalFileRef(row.ref_id) ?? row.ref_id));
   }, [fileRefs, previewLocked, visibleContent]);
   const [openFileRef, setOpenFileRef] = useState<string | null>(null);
+  // Tour anchor `shamil-file-chip` («البحث الشامل» step 5): every chip of the
+  // tour's section in a demo's merged answer carries it; the engine frames the
+  // first in document order. Nowhere else — an ordinary report never does.
+  const tagTourChips = isDemo && isExtendedSynthesis(item.metadata);
   const renderFileRef = useCallback(
     (ref: string) => {
       const row = fileRefByRef.get(ref);
-      return row ? <FileRefChip row={row} onOpen={setOpenFileRef} /> : null;
+      if (!row) return null;
+      const tourChip = tagTourChips && row.section_seq === SHAMIL_FILE_CHIP_SECTION;
+      return (
+        <FileRefChip
+          row={row}
+          onOpen={setOpenFileRef}
+          dataTour={tourChip ? "shamil-file-chip" : undefined}
+        />
+      );
     },
-    [fileRefByRef],
+    [fileRefByRef, tagTourChips],
   );
   const setFeedback = useSetWorkspaceItemFeedback();
   // null for every subtype but «بحث شامل» — those render exactly as before.

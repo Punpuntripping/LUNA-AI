@@ -16,6 +16,14 @@ the caller every route answers 404. Ownership is by ``users.user_id`` — anothe
 user's id answers the same 404 as a missing one. Rate limiting is the global
 middleware's, exactly as for the workspace routes (no route-level limiter).
 Responses are per-user documents: ``Cache-Control: private, no-store``.
+
+The shared demos (``demo_service``) — READ routes only: ``GET /files/{item_id}``
+for a demo conversation's attachment, ``GET /files/angle-maps?conversation_id=``
+a demo id and ``GET /files/angle-maps/{map_id}`` of a map made in one are served
+to every account, whatever its switches, built with the owner's id. They are
+tried only where the plain answer would be a 404 (feature off / not yours), so
+every other request is answered exactly as before. ``DELETE`` and ``match``
+never see a demo.
 """
 from __future__ import annotations
 
@@ -38,6 +46,7 @@ from backend.app.models.responses import (
 )
 from backend.app.services import angle_maps_service, files_service
 from backend.app.services.case_service import get_user_id
+from backend.app.services.demo_service import is_demo_conversation
 from shared.auth.jwt import AuthUser
 from shared.db.run import run_db
 
@@ -51,6 +60,14 @@ MSG_FEATURE_OFF = "هذه الميزة غير متاحة"
 MSG_FILE_NOT_FOUND = "الملف غير موجود"
 
 
+def _feature_off() -> LunaHTTPException:
+    return LunaHTTPException(
+        status_code=404,
+        code=ErrorCode.FEATURE_OFF,
+        detail=MSG_FEATURE_OFF,
+    )
+
+
 async def files_user(
     current_user: AuthUser = Depends(get_current_user),
     supabase: SupabaseClient = Depends(get_supabase),
@@ -62,12 +79,28 @@ async def files_user(
     """
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     if not files_service.my_files_enabled(user_id):
-        raise LunaHTTPException(
-            status_code=404,
-            code=ErrorCode.FEATURE_OFF,
-            detail=MSG_FEATURE_OFF,
-        )
+        raise _feature_off()
     return user_id
+
+
+async def any_user(
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+) -> str:
+    """The caller's ``users.user_id``, feature on or off — for the three READ
+    routes that also serve a shared demo (see the module docstring). Each one
+    re-applies ``files_user``'s switch itself, in the same order, for every
+    request that is not the demo's."""
+    return await run_db(get_user_id, supabase, current_user.auth_id)
+
+
+def _uuid_ok(value: str) -> bool:
+    """``validate_uuid`` without the raise — the demo probes skip a bad id."""
+    try:
+        validate_uuid(value)
+    except LunaHTTPException:
+        return False
+    return True
 
 
 def _not_found() -> LunaHTTPException:
@@ -123,12 +156,24 @@ def _angle_maps_on(user_id: str) -> None:
 async def list_angle_maps(
     response: Response,
     conversation_id: str | None = None,
-    user_id: str = Depends(files_user),
+    user_id: str = Depends(any_user),
     supabase: SupabaseClient = Depends(get_supabase),
 ):
     """«الأوجه» (.claude/plans/angle_map_ui.md): the caller's fresh angle maps,
     newest first — light rows; ``conversation_id`` keeps one conversation's (the
-    chat pane). Declared before ``/files/{item_id}`` so the literal path wins."""
+    chat pane). Declared before ``/files/{item_id}`` so the literal path wins.
+
+    ``conversation_id`` = a shared demo (one of the hardcoded ids): the demo
+    owner's maps of it, for every account, whatever its switches."""
+    if conversation_id and is_demo_conversation(conversation_id):
+        demo = await run_db(
+            angle_maps_service.list_demo_angle_maps, supabase, user_id, conversation_id
+        )
+        if demo is not None:
+            response.headers["Cache-Control"] = _NO_STORE
+            return AngleMapListResponse.model_validate({"maps": demo})
+    if not files_service.my_files_enabled(user_id):   # = files_user
+        raise _feature_off()
     _angle_maps_on(user_id)
     if conversation_id:
         validate_uuid(conversation_id, "معرف المحادثة")
@@ -141,12 +186,28 @@ async def list_angle_maps(
 async def get_angle_map(
     map_id: str,
     response: Response,
-    user_id: str = Depends(files_user),
+    user_id: str = Depends(any_user),
     supabase: SupabaseClient = Depends(get_supabase),
 ):
-    """One of the caller's angle maps in full. Not theirs, missing or no longer
-    fresh → 404."""
-    _angle_maps_on(user_id)
+    """One of the caller's angle maps in full — or a map made in a shared demo
+    conversation, for every account. Not readable, missing or no longer fresh →
+    404. A caller whose switches are off gets only a demo map (else FEATURE_OFF,
+    as before)."""
+    if not (
+        files_service.my_files_enabled(user_id)
+        and angle_maps_service.angle_maps_ui_enabled(user_id)
+    ):
+        demo = (
+            await run_db(angle_maps_service.get_angle_map, supabase, user_id, map_id, demo_only=True)
+            if _uuid_ok(map_id) else None
+        )
+        if demo is None:
+            if not files_service.my_files_enabled(user_id):   # = files_user
+                raise _feature_off()
+            _angle_maps_on(user_id)
+            raise _feature_off()   # not reached: one of the two switches is off here
+        response.headers["Cache-Control"] = _NO_STORE
+        return AngleMapOut.model_validate(demo)
     validate_uuid(map_id, "معرف الخريطة")
     data = await run_db(angle_maps_service.get_angle_map, supabase, user_id, map_id)
     if data is None:
@@ -190,15 +251,24 @@ async def match_file(
 async def get_file(
     item_id: str,
     response: Response,
-    user_id: str = Depends(files_user),
+    user_id: str = Depends(any_user),
     supabase: SupabaseClient = Depends(get_supabase),
 ):
     """One file as the viewer needs it — also a file the library does not list
-    (hidden, a folded copy): the conversation pane opens files here too."""
-    validate_uuid(item_id, "معرف الملف")
-    data = await run_db(files_service.get_library_file, supabase, user_id, item_id)
+    (hidden, a folded copy): the conversation pane opens files here too.
+
+    A shared demo conversation's attachment opens for every account, whatever
+    its switches (``files_service.get_demo_library_file``) — tried only where
+    the answer would otherwise be the 404."""
+    enabled = files_service.my_files_enabled(user_id)   # = files_user
+    data = None
+    if enabled:
+        validate_uuid(item_id, "معرف الملف")
+        data = await run_db(files_service.get_library_file, supabase, user_id, item_id)
+    if data is None and _uuid_ok(item_id):
+        data = await run_db(files_service.get_demo_library_file, supabase, user_id, item_id)
     if data is None:
-        raise _not_found()
+        raise _not_found() if enabled else _feature_off()
     response.headers["Cache-Control"] = _NO_STORE
     return LibraryFileDetail.model_validate(data)
 

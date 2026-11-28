@@ -4,6 +4,7 @@ import { MessageSquareOff, ChevronLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useConversations } from "@/hooks/use-conversations";
 import { isDemoConversation } from "@/hooks/use-demo-conversation";
+import { isHiddenDemo } from "@/lib/demo-conversations";
 import { usePreferencesStore } from "@/stores/preferences-store";
 import { ConversationItem } from "@/components/sidebar/ConversationItem";
 
@@ -23,10 +24,10 @@ function ConversationSkeleton() {
 export function ConversationList() {
   const router = useRouter();
   const { data, isLoading, isError } = useConversations(null);
-  // D8: «إخفاء» is a per-user preference, never a delete — the demo row is one
-  // shared conversation, so hiding it can only ever be a client-side filter.
-  // Defaults to false and only flips on a successful hydrate.
-  const demoHidden = usePreferencesStore((s) => s.demoConversationHidden);
+  // D8: «إخفاء» is a per-user preference, never a delete — each demo row is
+  // one shared conversation, so hiding it can only ever be a client-side
+  // filter, per demo key. Empty until a successful hydrate says otherwise.
+  const hiddenDemoKeys = usePreferencesStore((s) => s.hiddenDemoKeys);
 
   if (isLoading) {
     return (
@@ -49,11 +50,13 @@ export function ConversationList() {
   }
 
   const visible = (data?.conversations ?? []).filter(
-    (conv) => !(demoHidden && isDemoConversation(conv)),
+    (conv) => !isHiddenDemo(conv, hiddenDemoKeys),
   );
-  // Server already orders starred-first then most-recent. The demo pins ABOVE
+  // Server already orders starred-first then most-recent. The demos pin ABOVE
   // all of it (§4.1) — a stable partition, so the server's ordering survives
-  // inside each group and a starred conversation still leads the real list.
+  // inside each group: the demos in the order the backend sends them («البحث
+  // الشامل» first, then the original — shamil_demo_tour.md), and a starred
+  // conversation still leads the real list.
   const allConversations = [
     ...visible.filter(isDemoConversation),
     ...visible.filter((conv) => !isDemoConversation(conv)),
