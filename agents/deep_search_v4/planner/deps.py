@@ -94,16 +94,29 @@ class PlannerDeps:
     attached_items: list[WorkspaceItemSnapshot] = field(default_factory=list)
 
     # The latest ``convo_context`` compaction summary (workspace_items.content_md
-    # written by ``convo_compactor``). ``recent_messages`` is a fixed-size tail of
-    # the conversation and is NOT filtered by ``compacted_through_message_id`` —
-    # so after a compaction the turns behind the cutoff are invisible to the
-    # decider unless this stands in for them. Mirrors the router's
+    # written by ``convo_compactor``). ``recent_messages`` holds every
+    # message AFTER ``compacted_through_message_id`` (the router's window), so the
+    # turns behind the cutoff reach the planner only through this summary. Mirrors the router's
     # ``RouterDeps.compaction_summary_md`` / ``inject_compaction_summary``.
     #
     # وضع السرية: stored REAL in the DB; the ORCHESTRATOR encodes it with the
     # turn codec before it lands here (fresh dispatch inherits the already-encoded
     # value from ``load_router_context``). Renderers treat it as prompt-ready.
     compaction_summary_md: str | None = None
+
+    # The rendered ``<conversation_memory>`` block for this turn, or None. Comes
+    # from ``MajorAgentInput.conversation_memory_md`` on a fresh dispatch and
+    # from the orchestrator's own load on resume (the router does not run
+    # there). Already rendered, encoded and escaped: printed as it is, never
+    # passed through ``_esc``. Read by the decider, the old responder, the
+    # unified responder and ``_build_candidate_context_blocks``.
+    conversation_memory_md: str | None = None
+
+    # From the artifact_analyzer (plan artifact_analyzer.md §4.7). The handoff is
+    # what it established and what is missing. analyzer_checked means it already
+    # ran this turn or is off, so the planner must search rather than revert.
+    analyzer_handoff: dict | None = None
+    analyzer_checked: bool = False
 
     # Migration 052 / agent communication protocol: per-conversation
     # ``WI-{seq}`` alias → workspace_items.item_id lookup. Built once per
@@ -132,6 +145,21 @@ class PlannerDeps:
     # old phase 3, carried for the unified responder.
     welcome: Any | None = None
 
+    # True when the decider must review its understanding with the user before
+    # deciding. Set by ``handle_planner_turn`` on a fresh dispatch of a long
+    # message. False on resume, so the reply is never reviewed in turn.
+    review_required: bool = False
+
+    # The hand-back (plan: planner full history + hand-back, 2026-11-16). Set by
+    # ``_run_deep_search`` after this is built. ``handback_allowed``: the router
+    # dispatched this turn, so a too-general request may go back to it for
+    # exploring — False on resume, editorial pins, the simple_search fall-back,
+    # the analyzer's search, and after a hand-back. ``after_handback``: the
+    # reply the user is answering was that exploration, so the decider is told
+    # to search now.
+    handback_allowed: bool = False
+    after_handback: bool = False
+
     # --- SSE event sink ----------------------------------------------------
     emit_sse: Callable[[dict], None] | None = None
     _events: list[dict] = field(default_factory=list)
@@ -150,6 +178,24 @@ class PlannerDeps:
     # surviving copy. Carries the FULL article bodies (the cap applies only to
     # what the planner reads). Rebuilt empty every turn.
     _flushed_articles: list[dict] = field(default_factory=list)
+
+    # --- Completion Search (.claude/plans/completion_search.md §4.4) --------
+    # ``completion_search``: this user's decider has ``complete_search`` /
+    # ``keep_results`` instead of ``fetch_article`` (COMPLETION_SEARCH_ENABLED).
+    # ``_turn_pins``: the texts pinned this turn, keyed by their identity — full
+    # text, read by the ``statute_articles`` block. ``_pending_pins``: medium-
+    # confidence results the decider may accept with ``keep_results``.
+    completion_search: bool = False
+    _turn_pins: dict = field(default_factory=dict)
+    _pending_pins: dict = field(default_factory=dict)
+
+    # --- The one planner (.claude/plans/one_planner.md, ONE_PLANNER_ENABLED) ---
+    # ``one_planner``: the decider runs on V4.1 (slot ``deep_planner``) and is the
+    # only planner. ``extended_offer``: what it is told about «بحث شامل» this turn
+    # (``extended.offer.ExtendedOffer``; ``None`` = nothing — off for this user, or
+    # a run that must stay one search, e.g. the plan card's «بحث عادي»).
+    one_planner: bool = False
+    extended_offer: Any | None = None
 
     # --- read-back slots (populated by run_retrieval from FullLoopDeps) ----
     _per_executor_stats: dict[str, dict] = field(default_factory=dict)
@@ -190,6 +236,9 @@ def build_planner_deps(
     prior_searches: list[PriorSearchSummary] | None = None,
     attached_items: list[WorkspaceItemSnapshot] | None = None,
     compaction_summary_md: str | None = None,
+    conversation_memory_md: str | None = None,
+    analyzer_handoff: dict | None = None,
+    analyzer_checked: bool = False,
     wi_alias_map: dict[int, str] | None = None,
     welcome_instruction: str | None = None,
     router_context: Any | None = None,
@@ -208,7 +257,12 @@ def build_planner_deps(
     turn. They default to empty so legacy callers (tests, scripts) construct
     without changes.
     """
+    from agents.utils.citation_pin_flags import completion_search_enabled
+    from agents.utils.one_planner_flags import one_planner_enabled
+
     return PlannerDeps(
+        completion_search=completion_search_enabled(user_id),
+        one_planner=one_planner_enabled(user_id),
         supabase=supabase,
         embedding_fn=embedding_fn,
         http_client=http_client,
@@ -227,6 +281,9 @@ def build_planner_deps(
         prior_searches=list(prior_searches) if prior_searches else [],
         attached_items=list(attached_items) if attached_items else [],
         compaction_summary_md=compaction_summary_md or None,
+        conversation_memory_md=conversation_memory_md or None,
+        analyzer_handoff=analyzer_handoff,
+        analyzer_checked=analyzer_checked,
         wi_alias_map=dict(wi_alias_map) if wi_alias_map else {},
         welcome_instruction=welcome_instruction or None,
         router_context=router_context,

@@ -20,8 +20,8 @@ import {
   PRICING_PLANS,
   SEATS_LIMITED_NOTE,
   cheapestPricingPlan,
+  deliberateUpgradePlans,
   findPricingPlan,
-  pricingPlansAbove,
   resolvePlanPricing,
 } from "@/lib/pricing";
 import type { PricingPlan } from "@/lib/pricing";
@@ -29,12 +29,37 @@ import { formatReset } from "@/lib/quota-reset";
 import { track } from "@/lib/analytics/client";
 import { useEarlyAdopterStore } from "@/stores/early-adopter-store";
 import { useIntroOfferStore } from "@/stores/intro-offer-store";
+import { useFreeTrialStore } from "@/stores/free-trial-store";
+import { useClaimFreeTrial } from "@/hooks/use-claim-free-trial";
 import { IntroOfferSummary } from "@/components/promo/IntroOfferSummary";
+import { FreeTrialCard } from "@/components/promo/FreeTrialCard";
+import {
+  FREE_TRIAL_COPY,
+  FREE_TRIAL_PLAN_ID,
+  freeTrialLength,
+  freeTrialOcrPages,
+} from "@/components/promo/free-trial-content";
 import {
   INTRO_OFFER_COPY,
   INTRO_OFFER_PLAN_ID,
 } from "@/components/promo/intro-offer-content";
-import type { SSEQuotaExceeded } from "@/types";
+import { ApiClientError } from "@/lib/api";
+import type { SSEDeepSearchGated, SSEQuotaExceeded } from "@/types";
+
+/**
+ * The deep-search plan gate's variant (migration 197) — the ONE place its web
+ * copy lives; the body line is the server's `message_ar`.
+ * Copy owner-approved 2026-10-30. Latin digits only.
+ */
+const DEEP_SEARCH_GATE_COPY = {
+  title: {
+    free_limit: "استخدمت البحث العميق المتاح في باقتك",
+    low_points: "رصيدك لا يكفي لبحث عميق جديد",
+  },
+  /** Before «{resetText} — أو رقِّ باقتك الآن.» on the count refusal (the points
+   *  refusal keeps the dialog's «تعود نقاطك»). */
+  countBack: "يتجدّد بحثك العميق",
+} as const;
 
 interface QuotaUpgradeDialogProps {
   open: boolean;
@@ -50,10 +75,35 @@ interface QuotaUpgradeDialogProps {
    */
   info?: SSEQuotaExceeded;
   /**
-   * The user's plan, for the block-less surfaces. Only read when `info` is
-   * absent; the ladder is then derived from the catalog by price.
+   * The deep-search plan gate's refusal, when THAT opened the dialog (never
+   * together with `info`). A real server block like `info` — ladder, countdown
+   * and plan come from it — just not a spent window, so it is its own prop
+   * rather than a synthetic `SSEQuotaExceeded`.
+   */
+  deepSearchGate?: SSEDeepSearchGated;
+  /**
+   * The user's plan, for the block-less surfaces. Only read when neither
+   * `info` nor `deepSearchGate` is set; the ladder is then derived from the
+   * catalog by price (`"free"` → the whole catalog — the WiPreviewWall surface).
    */
   currentPlanId?: string | null;
+  /**
+   * The free week was granted from this dialog. The offer appears only where a
+   * caller passes this: the chat's limit dialog and the composer's PDF offer.
+   */
+  onFreeTrialClaimed?: () => void;
+  /**
+   * The composer opened this because the attached PDFs run past the free plan.
+   * Nothing has been refused, so there is no `info` or `deepSearchGate`.
+   */
+  documentPages?: number;
+  /**
+   * A paid-only feature opened this (owner 2026-11-25: the writer, sources,
+   * PDF / Word). Nothing was spent — the feature is simply not on the user's
+   * plan — so the dialog shows every paid plan with the feature's own copy,
+   * and never the free week (a trial does not carry these features).
+   */
+  paidFeature?: { title: string; message: string };
 }
 
 /**
@@ -85,7 +135,11 @@ export function QuotaUpgradeDialog({
   open,
   onOpenChange,
   info,
+  deepSearchGate: gate,
   currentPlanId,
+  onFreeTrialClaimed,
+  documentPages,
+  paidFeature,
 }: QuotaUpgradeDialogProps) {
   const [now, setNow] = useState<number>(() => Date.now());
 
@@ -119,14 +173,33 @@ export function QuotaUpgradeDialog({
     if (open) void useIntroOfferStore.getState().refresh();
   }, [open]);
 
-  const ladder = info?.upgrade_options;
+  // A server block opened this dialog: a spent window, or the deep-search gate.
+  const blocked = Boolean(info || gate);
+  const ladder = info?.upgrade_options ?? gate?.upgrade_options;
+
+  // الأسبوع المجاني (migration 205). Fail-closed like the offers above: until
+  // the server says eligible, this dialog shows the ordinary plans.
+  const pdfOffer = documentPages !== undefined;
+  const trialSurface = blocked || pdfOffer;
+  const trialEligible = useFreeTrialStore((s) => s.eligible);
+  const trialDays = useFreeTrialStore((s) => s.days);
+  useEffect(() => {
+    if (open && trialSurface) void useFreeTrialStore.getState().refresh();
+  }, [open, trialSurface]);
+  const claim = useClaimFreeTrial();
+  const { reset: resetClaim } = claim;
+  useEffect(() => {
+    if (!open) resetClaim();
+  }, [open, resetClaim]);
 
   const plans = useMemo<PricingPlan[]>(() => {
     // No block → Settings. Derived by LIST price (the plan rank), since there
     // is no blocking window to ask the server about. Promo prices are batch
     // data that can change with no deploy, so they never rank the ladder — see
-    // `pricingPlansAbove`.
-    if (!info) return pricingPlansAbove(currentPlanId);
+    // `pricingPlansAbove`. `"free"` (the WiPreviewWall path) → the whole
+    // catalog — see `deliberateUpgradePlans`.
+    if (paidFeature) return deliberateUpgradePlans("free");
+    if (!blocked) return deliberateUpgradePlans(currentPlanId);
     // Deploy skew: a backend from before the ladder shipped sends no field at
     // all. Fall back to the whole catalog — i.e. exactly the pre-ladder free
     // paywall — rather than to an empty dialog. An EMPTY array is different:
@@ -140,7 +213,7 @@ export function QuotaUpgradeDialog({
       if (plan) resolved.push(plan);
     }
     return resolved;
-  }, [info, ladder, currentPlanId]);
+  }, [blocked, ladder, currentPlanId, paidFeature]);
 
   // A zero limit is not an exhausted window — it is a feature the free plan
   // never included (OCR is `ocr_pages_monthly = 0` on `free`). Saying «انتهى
@@ -148,25 +221,45 @@ export function QuotaUpgradeDialog({
   // reset instant to count down to either.
   const notIncluded = info ? info.limit <= 0 : false;
 
-  const resetText =
-    info && !notIncluded && info.resets_at
-      ? formatReset(info.resets_at, now)
-      : "";
+  const resetsAt = info && !notIncluded ? info.resets_at : gate?.resets_at;
+  const resetText = resetsAt ? formatReset(resetsAt, now) : "";
 
   // EFFECTIVE plan on the block path (an expired `pro` reports `"free"`).
-  const planId = info ? info.plan_id : currentPlanId;
+  const planId = info ? info.plan_id : gate ? gate.plan_id : currentPlanId;
   const onPaidPlan = Boolean(planId) && planId !== "free";
   const planNameAr = planId ? findPricingPlan(planId)?.nameAr : undefined;
 
-  const title = notIncluded
-    ? "هذه الميزة غير متاحة في الباقة المجانية"
-    : !info
-      ? "ترقية الباقة"
-      : onPaidPlan
-        ? planNameAr
-          ? `انتهت نقاط باقتك — ${planNameAr}`
-          : "انتهت نقاط باقتك"
-        : "انتهى حدّ الاستخدام المجاني";
+  // Offered only where Basic itself would clear this block: the week has about
+  // Basic's limits, so a block Basic cannot lift is one the week cannot lift.
+  // And never for a document longer than the week covers: that spends the user's
+  // only week on a file that would still be refused. `used` on an OCR block is
+  // the projected total, this send included.
+  const freeTrialPlan = findPricingPlan(FREE_TRIAL_PLAN_ID);
+  const ocrPagesNeeded = documentPages ?? (info?.meter === "ocr" ? info.used : 0);
+  const showFreeTrial =
+    trialSurface &&
+    !onPaidPlan &&
+    trialEligible &&
+    onFreeTrialClaimed !== undefined &&
+    freeTrialPlan !== undefined &&
+    (!ladder || ladder.includes(FREE_TRIAL_PLAN_ID)) &&
+    ocrPagesNeeded <= freeTrialOcrPages(trialDays);
+
+  const title = paidFeature
+    ? paidFeature.title
+    : showFreeTrial
+    ? freeTrialLength(trialDays).title
+    : gate
+      ? DEEP_SEARCH_GATE_COPY.title[gate.reason]
+      : notIncluded
+        ? "هذه الميزة غير متاحة في الباقة المجانية"
+        : !info
+          ? "ترقية الباقة"
+          : onPaidPlan
+            ? planNameAr
+              ? `انتهت نقاط باقتك — ${planNameAr}`
+              : "انتهت نقاط باقتك"
+            : "انتهى حدّ الاستخدام المجاني";
 
   // The one true thing worth saying out loud, and the reason this dialog beats
   // waiting: an upgrade takes effect at once.
@@ -178,11 +271,17 @@ export function QuotaUpgradeDialog({
   // different, far larger window. Both branches promise «فوراً»; only the paid
   // one promises a reset. DEPENDS ON migration 131 — do not ship this copy
   // ahead of it.
-  const unblockLine = notIncluded
+  const unblockLine = paidFeature
     ? "الاشتراك يفعّل هذه الميزة فوراً."
-    : onPaidPlan
-      ? "الترقية تصفّر استهلاكك الحالي وتعيدك للعمل فوراً."
-      : "الاشتراك يرفع حدودك ويعيدك للعمل فوراً.";
+    : showFreeTrial
+    ? pdfOffer
+      ? FREE_TRIAL_COPY.unblockPdf
+      : FREE_TRIAL_COPY.unblock
+    : notIncluded
+      ? "الاشتراك يفعّل هذه الميزة فوراً."
+      : onPaidPlan
+        ? "الترقية تصفّر استهلاكك الحالي وتعيدك للعمل فوراً."
+        : "الاشتراك يرفع حدودك ويعيدك للعمل فوراً.";
 
   // The intro offer replaces the Pro card's price block — only when the server
   // says eligible AND the ladder actually holds Pro. Ranking and the card list
@@ -190,11 +289,62 @@ export function QuotaUpgradeDialog({
   const offerOnCard =
     introOffer !== null && plans.some((plan) => plan.id === INTRO_OFFER_PLAN_ID);
 
+  // While the week is on offer the dialog shows only the offers: the week alone,
+  // or the week and the profession's Pro price. The rest are behind the
+  // «عرض جميع تفاصيل الباقات» link until the week has been used.
+  const shownPlans = showFreeTrial
+    ? plans.filter((plan) => offerOnCard && plan.id === INTRO_OFFER_PLAN_ID)
+    : plans;
+
+  const trialOffers = shownPlans.length + 1;
+  const trialGroup = introOffer?.profession_group ?? null;
+  const trialTrigger = pdfOffer ? "pdf" : "limit";
+
+  // One `free_trial_shown` per opening.
+  const trialTrackedRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      trialTrackedRef.current = false;
+      return;
+    }
+    if (!showFreeTrial || trialTrackedRef.current) return;
+    trialTrackedRef.current = true;
+    track("free_trial_shown", {
+      offers: trialOffers,
+      group: trialGroup,
+      trigger: trialTrigger,
+      days: trialDays,
+    });
+  }, [open, showFreeTrial, trialOffers, trialGroup, trialTrigger, trialDays]);
+
+  const handleClaimFreeTrial = () => {
+    claim.mutate(undefined, {
+      onSuccess: () => {
+        track("free_trial_claimed", {
+          offers: trialOffers,
+          group: trialGroup,
+          trigger: trialTrigger,
+          days: trialDays,
+        });
+        onFreeTrialClaimed?.();
+        useFreeTrialStore.getState().markClaimed();
+      },
+      // The offer on screen was out of date: show what the server would honour.
+      onError: () => void useFreeTrialStore.getState().refresh(),
+    });
+  };
+
+  const claimError = claim.error
+    ? claim.error instanceof ApiClientError && claim.error.status === 409
+      ? claim.error.message
+      : FREE_TRIAL_COPY.failed
+    : null;
+
   // One `intro_offer_shown` per opening of the BLOCK path (the quota wall); the
   // Settings path shows the same card but is not the wall being measured.
   const offerTrackedRef = useRef(false);
   useEffect(() => {
-    if (!open || !offerOnCard || !info) {
+    if (!open || !offerOnCard || !blocked) {
       if (!open) offerTrackedRef.current = false;
       return;
     }
@@ -204,14 +354,15 @@ export function QuotaUpgradeDialog({
       trigger: "quota",
       group: introOffer.profession_group,
     });
-  }, [open, offerOnCard, info, introOffer]);
+  }, [open, offerOnCard, blocked, introOffer]);
 
   // The «ابتداءً من …» summary earns its place only when the full ladder is on
   // offer; one or two cards are read directly, and quoting the catalog's
   // cheapest plan next to a card set that excludes it would be a lie. Hidden
   // under the intro offer too, which would otherwise sit below a «ابتداءً من»
   // figure higher than the price on its own card.
-  const showFromPrice = plans.length === PRICING_PLANS.length && !offerOnCard;
+  const showFromPrice =
+    plans.length === PRICING_PLANS.length && !offerOnCard && !showFreeTrial;
   // Cheapest by the DISPLAYED price — the server's promo where one applies,
   // whatever batch is open right now — and quoted at the same price its own
   // card shows: the list figure would undersell the offer by naming a number
@@ -221,26 +372,38 @@ export function QuotaUpgradeDialog({
 
   // Cards priced against the campaign — resolved once, so the badge and the
   // prices can never disagree about whether an offer is running.
-  const cards = plans.map((plan) => ({
+  const cards = shownPlans.map((plan) => ({
     plan,
     pricing: resolvePlanPricing(plan, campaign),
   }));
-  const campaignVisible = cards.some((card) => card.pricing.isPromo);
+  // Not beside the week: the Pro card carries its own seats note and terms link,
+  // and on a phone every line above the offers pushes «احصل على العرض» off screen.
+  const campaignVisible =
+    !showFreeTrial && cards.some((card) => card.pricing.isPromo);
 
   // One card in a 4xl modal under a 3-column grid looks broken. Both the shell
-  // and the grid follow the count.
+  // and the grid follow the count. Four (the whole catalog since pro_plus — a
+  // free user's wall) go 2×2 below xl and four across from it, the same steps
+  // as /pricing: under a 3-column grid the fourth card (max) sat alone.
+  const cardCount = cards.length + (showFreeTrial ? 1 : 0);
   const widthClass =
-    plans.length >= 3
-      ? "max-w-4xl"
-      : plans.length === 2
-        ? "max-w-2xl"
-        : "max-w-md";
+    cardCount >= 4
+      ? "max-w-6xl"
+      : cardCount === 3
+        ? "max-w-4xl"
+        : cardCount === 2
+          ? "max-w-2xl"
+          : "max-w-md";
+  // Owner 2026-11-21: four cards always side by side — one swipeable row
+  // below lg, four across from lg (never 2×2).
   const gridClass =
-    plans.length >= 3
-      ? "md:grid-cols-3"
-      : plans.length === 2
-        ? "md:grid-cols-2"
-        : "md:grid-cols-1";
+    cardCount >= 4
+      ? "flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-4 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto"
+      : cardCount === 3
+        ? "md:grid-cols-3"
+        : cardCount === 2
+          ? "md:grid-cols-2"
+          : "md:grid-cols-1";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -256,17 +419,26 @@ export function QuotaUpgradeDialog({
         <DialogHeader className="text-right sm:text-right">
           <DialogTitle className="text-xl">{title}</DialogTitle>
           <DialogDescription className="text-right leading-relaxed">
-            {info
-              ? info.message_ar
-              : "اختر باقة أعلى للحصول على نقاط استخدام أكثر."}
+            {paidFeature
+              ? paidFeature.message
+              : documentPages !== undefined
+              ? FREE_TRIAL_COPY.pdfLead(documentPages)
+              : info
+                ? info.message_ar
+                : gate
+                  ? gate.message_ar
+                  : "اختر باقة أعلى للحصول على نقاط استخدام أكثر."}
           </DialogDescription>
         </DialogHeader>
 
         {/* Both ways out, waiting first: the user is not cornered, and saying
             so is what makes the upgrade line credible. */}
-        {resetText && (
+        {resetText && !showFreeTrial && (
           <p className="text-sm leading-relaxed text-foreground">
-            تعود نقاطك {resetText} — أو رقِّ باقتك الآن.
+            {gate?.reason === "free_limit"
+              ? DEEP_SEARCH_GATE_COPY.countBack
+              : "تعود نقاطك"}{" "}
+            {resetText} — أو رقِّ باقتك الآن.
           </p>
         )}
 
@@ -309,9 +481,27 @@ export function QuotaUpgradeDialog({
           </p>
         )}
 
+        {claimError && (
+          <p
+            role="alert"
+            className="text-sm text-destructive"
+            data-testid="free-trial-error"
+          >
+            {claimError}
+          </p>
+        )}
+
         {/* Plan cards — same structure as app/pricing/page.tsx, tightened one
             step (p-5, text-base heading) to fit three across inside a modal. */}
-        <div className={`mt-2 grid gap-4 ${gridClass}`}>
+        <div className={`mt-2 ${cardCount >= 4 ? "" : "grid "}gap-4 ${gridClass}`}>
+          {showFreeTrial && freeTrialPlan && (
+            <FreeTrialCard
+              plan={freeTrialPlan}
+              days={trialDays}
+              pending={claim.isPending}
+              onClaim={handleClaimFreeTrial}
+            />
+          )}
           {cards.map(({ plan, pricing }) => {
             const offer =
               offerOnCard && plan.id === INTRO_OFFER_PLAN_ID ? introOffer : null;
@@ -398,10 +588,13 @@ export function QuotaUpgradeDialog({
         </div>
 
         <div className="mt-2 flex flex-col items-center gap-3 text-center">
-          <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-            <span>{PAYMENT_TRUST_NOTE}</span>
-          </p>
+          {/* No card on screen takes a payment when the week is the only offer. */}
+          {cards.length > 0 && (
+            <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+              <span>{PAYMENT_TRUST_NOTE}</span>
+            </p>
+          )}
           {/* An exit that isn't "buy" and isn't "dismiss" — /pricing carries the
               full terms this modal deliberately keeps short. */}
           <Link

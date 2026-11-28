@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
+import type { SSEDeepSearchGated, SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
 
 import { noticeUpgrade } from "../notice-upgrade";
 
@@ -55,5 +55,25 @@ describe("noticeUpgrade", () => {
 
   test("a duplicate send sells nothing", () => {
     assert.equal(noticeUpgrade({ kind: "duplicate", detail: "أُرسلت" }), null);
+  });
+
+  test("the deep-search plan gate offers a plan only when one clears it (web QuotaBanner)", () => {
+    const gate = (over: Partial<SSEDeepSearchGated> = {}): SSEDeepSearchGated => ({
+      reason: "free_limit",
+      plan_id: "free",
+      upgrade_options: ["pro"],
+      resets_at: null,
+      message_ar: "استنفدت البحث العميق",
+      ...over,
+    } as SSEDeepSearchGated);
+    assert.deepEqual(noticeUpgrade({ kind: "deep_search_gated", info: gate() }), {
+      label: "عرض الباقات",
+      reason: "quota",
+    });
+    assert.deepEqual(noticeUpgrade({ kind: "deep_search_gated", info: gate({ plan_id: "pro", upgrade_options: ["max"] }) }), {
+      label: "ترقية الباقة",
+      reason: "quota",
+    });
+    assert.equal(noticeUpgrade({ kind: "deep_search_gated", info: gate({ upgrade_options: [] }) }), null);
   });
 });

@@ -25,6 +25,12 @@ interface ArtifactPreviewProps {
    */
   headerActions?: ReactNode;
   /**
+   * Content rendered BEFORE the markdown body, inside the same scroll
+   * viewport. Used by AgentSearchViewer for the «بحث شامل» merged answer's
+   * header + scoreboard (ExtendedSynthesisSections). Omitted → nothing.
+   */
+  header?: ReactNode;
+  /**
    * Additional content rendered after the markdown body, inside the same
    * scroll viewport. Used by AgentSearchViewer to append the ReferencePanel.
    */
@@ -48,6 +54,13 @@ interface ArtifactPreviewProps {
    * convo_context, references) omit it and the markers stay as plain text.
    */
   onCitationClick?: (n: number) => void;
+  /**
+   * When provided, the report's file-ref tags (``[F1·S7]`` / ``[F1]``) render
+   * as whatever this returns (``null`` hides one). AgentSearchViewer wires it
+   * to ``FileRefChip``. Omitted → the tags stay as plain text. Keep it
+   * identity-stable (a ``MarkdownRenderer`` memo dependency).
+   */
+  renderFileRef?: (ref: string) => ReactNode;
   /** Test hook. */
   "data-testid"?: string;
 }
@@ -71,12 +84,14 @@ export function ArtifactPreview({
   content,
   copyContent,
   headerActions,
+  header,
   footer,
   hideToolbar = false,
   className,
   copyLabel = "نسخ",
   plainCopy = true,
   onCitationClick,
+  renderFileRef,
   "data-testid": testId,
 }: ArtifactPreviewProps) {
   // Single-button path only (``plainCopy={false}``) — CopyMenu owns its own
@@ -161,10 +176,12 @@ export function ArtifactPreview({
           className={cn("p-6 max-md:pb-20", hideToolbar ? "pt-6" : "pt-12")}
           dir="rtl"
         >
+          {header}
           {hasContent ? (
             <MarkdownRenderer
               content={content}
               onCitationClick={onCitationClick}
+              renderFileRef={renderFileRef}
             />
           ) : (
             <p className="text-sm text-muted-foreground">لا يوجد محتوى للعرض.</p>

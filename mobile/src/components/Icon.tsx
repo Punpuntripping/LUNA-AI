@@ -42,6 +42,8 @@ const ICONS = {
   chevronDown: { ios: "chevron.down", android: "keyboard_arrow_down" },
   arrowDown: { ios: "arrow.down", android: "arrow_downward" },
   question: { ios: "questionmark.circle", android: "help" },
+  // «بحث شامل» plan card header (web PlanCard: lucide ListChecks).
+  planList: { ios: "checklist", android: "checklist" },
   info: { ios: "info.circle", android: "info" },
   error: { ios: "exclamationmark.circle", android: "error" },
   sparkles: { ios: "sparkles", android: "auto_awesome" },
@@ -55,6 +57,8 @@ const ICONS = {
   chat: { ios: "bubble.left", android: "chat_bubble" },
   trash: { ios: "trash", android: "delete" },
   hide: { ios: "eye.slash", android: "visibility_off" },
+  // WI preview wall (web gate panels: lucide Lock).
+  lock: { ios: "lock", android: "lock" },
   // Push opt-in (web PushReadyChip / الإشعارات: lucide BellRing).
   bellRing: { ios: "bell.badge", android: "notifications_active" },
   // «رسائل ريحان» beside the settings gear (web AnnouncementsBell: lucide Bell).

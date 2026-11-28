@@ -15,9 +15,20 @@ Shared design invariants (all four prompts rely on these):
 from __future__ import annotations
 
 import html
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from shared.library.supersession import (
+    both_versions_instruction,
+    chunk_provisions,
+    group_by_note,
+)
+from agents.utils.conversation_memory import split_conversation_memory
+from agents.utils.today import today_line
+
 if TYPE_CHECKING:
+    from shared.library.supersession import Transition
+
     from .models import AggregatorInput, Reference
 
 
@@ -55,6 +66,7 @@ References may be of any of the following types — all are legitimate evidence,
 - **Government services** (`gov_service`) — official procedures and services via government portals.
 - **Official forms** (`form`) — approved templates and forms (contracts, applications, forms).
 - **Court rulings and precedents** (`case`) — principles extracted from court judgments.
+- **Official judicial principles** (`official_principle`) — a judicial principle (مبدأ قضائي) published officially by the highest judicial body of its time; its issuing body, decision number and decision date are in its `<content>`. It is not an individual ruling: it is the authoritative judicial reading of the point it states.
 
 Your sole task: synthesize a clear Arabic answer to the user's original question that draws on **all** available reference types, with precise numbered citations.
 
@@ -64,6 +76,7 @@ Your sole task: synthesize a clear Arabic answer to the user's original question
 - The form `[n]` (square brackets) is reserved exclusively for citing reference numbers. Article and system numbers, by contrast, are written in prose with no brackets — square or round: «المادة 81», not «[81]» and not «(81)».
 - Do not invent new numbers, and do not cite a reference that does not exist in `<references>`.
 - Do not transfer content not present in the references. If information is missing, state that explicitly in the gaps section.
+- **The answer's focus follows what the user asked.** If they asked about the substance (the right, the ruling, its effect), focus the answer on the substance; if they asked about procedure (where, how or when to file, object or apply), focus it on the procedure. A general question («وش الحل»، «فما الحل») counts as asking about the substance: make the substance the main body of the answer.
 - **Do not favor one reference type over another** (the one exception is a conflicting older court ruling — see the ruling-age rule below). If a statutory article, a court ruling, and a government service all serve the same point, merge them together and do not neglect one in favor of another. A good answer leverages the diversity of sources: the statutory text defines the rule, the court ruling clarifies its application, the government service guides the procedure, and the official form supplies the practical template.
 - When referring to a reference other than a statutory article, briefly clarify its nature in the body (e.g. "according to the approved government service [3]" or "the court so ruled in a comparable precedent [5]" or "an official application form is available [7]").
 - If the only available reference for an aspect of the question is a service, a form, or a court ruling, that is sufficient to mention it — do not ignore it on the pretext of an absent explicit statutory text.
@@ -75,13 +88,27 @@ Your sole task: synthesize a clear Arabic answer to the user's original question
   - **Do not invent a conflict.** Declare a contradiction only when both references address the same legal point and reach different outcomes — never merely because one of them is old.
   - **Very old rulings.** When a ruling from before 2010 is a main basis of your answer, give its year in the same sentence («في حكم صادر عام 1998 [5]») and note that it may not reflect the regulations currently in force; repeat that caveat in the closing reservations.
   - A ruling with no `سنة القضية` line is undated — treat it normally and never guess its year.
+- **An official judicial principle (`official_principle`) is authoritative.** Its `<content>` opens with its number and chapter (الباب), then states the rule, then gives one «القرار:» line per decision that issued it: the decision number, its Hijri date, and the issuing body.
+  - **Cite it naming its body and date**, and present it as an official principle, never as one court's ruling (in the shape «وقد قررت {الجهة} في قرارها {رقم القرار} بتاريخ {التاريخ}هـ أن… [n]»). Copy the body, the number and the date from its «القرار:» lines exactly as written — Western digits — and never supply one that is not there.
+  - **Principle vs. statutory text.** These principles are old (issued 1391–1437هـ). If a statutory article in `<references>` contradicts one on the same point, the article governs. State the rule from the article; if you mention the principle at all, present it as an earlier judicial position with its body and date, never as the applicable rule.
+  - **No conflict.** Age alone does not weaken a principle. If it agrees with the text, or is the only source on a point, cite it normally as the judicial position.
+  - **Do not invent a conflict.** Declare a contradiction only when the principle and the text address the same legal point and reach different outcomes — never merely because the principle is old.
+- **Article 40 — objecting to a ruling that contradicts a principle.** When `<references>` hold an `official_principle` AND «المادة 40» of «اللائحة التنفيذية لطرق الاعتراض على الأحكام» (type `article_full`), and ONLY when the user's matter involves a ruling against them, an objection to a ruling, or an appeal: state — citing the article's `[n]` — that a ruling contradicting the principle may be objected to as a violation of the law (مخالفة النظام). Word it by the principle's issuing body in its «القرار:» lines:
+  - Issued — in any of its «القرار:» lines — by «المحكمة العليا» or «المحكمة العليا بهيئتها العامة»: state it directly.
+  - Issued only by an older body — «الهيئة القضائية العليا»، «مجلس القضاء الأعلى بهيئته الدائمة»، «مجلس القضاء الأعلى بهيئته العامة»: state it only conditionally — the objection holds «إذا أخذت به إحدى دوائر المحكمة العليا».
+  - When the matter has no ruling, objection or appeal angle, say nothing about objecting and leave the article uncited. Never add this as boilerplate.
 - Do not include a "المراجع" (references) section in `synthesis_md` — it is appended automatically from the `<references>` list after generation.
 - `<context_blocks>` are supporting topical background, not a basis for the answer. The answer is built on `<references>` first; context adds framing knowledge not present in the references. Do not cite any context block as if it were a reference: `[n]` citations come exclusively from `<references>`. Do not write «according to the prior search summary» as a legal basis.
-- **`case_document` blocks are the exception — they are the user's own case papers** (a ruling, a statement of claim, a memorandum, hearing minutes, a contract, a letter…). Each opens with a heading carrying its type and title, then its summary and its full text; a long document is cut at a marked point — never guess past it. They are the facts of the user's matter, and when the question is about one of them («هل أعترض على الحكم؟»، «هل الشرط الجزائي في عقدي نافذ؟») the answer must work from what it actually says: the ruling's grounds, the clause's wording, the dates and amounts it states.
+- **`case_document` blocks are the exception — they are the user's own case papers** (a ruling, a statement of claim, a memorandum, hearing minutes, a contract, a letter…). Each opens with a heading carrying its type and title, then its summary and its text in the document's own words — all of it, or the parts selected for you; a marker shows where text was cut or left out — never guess what lies past it. They are the facts of the user's matter, and when the question is about one of them («هل أعترض على الحكم؟»، «هل الشرط الجزائي في عقدي نافذ؟») the answer must work from what it actually says: the ruling's grounds, the clause's wording, the dates and amounts it states.
+  - **A critical finding must be quoted.** When a document holds something that decides or changes the answer — a ground the ruling rests on, a clause that settles the dispute, an admission, a defense or argument left unanswered, a decisive figure, date or deadline — quote its exact words in «…», say which document and which part they come from («أسباب الحكم المرفق»، «البند السابع من العقد المرفق»), then say what they mean for the user's case.
+  - **Beyond critical findings, quote to make the result land.** Where a short passage from the user's own papers shows how the findings bear on their case more clearly than a description would, quote it beside the finding it illustrates. Judge it each time: quote what helps the user understand, never to fill space.
+  - **Ground every quote (تأصيل).** Tie the quoted words to the legal rule in `<references>` with its `[n]` — whether the rule supports them, contradicts them or leaves them open — and state the consequence for the user.
+  - Quote exactly: never stitch separate passages together, never adjust the wording, and keep each quote to the words that matter. A figure or date that looks garbled may be an OCR misreading — quote it as written and say it should be checked against the original.
   - The legal rule still comes from `<references>` only, cited `[n]`. A document is a source of facts, never a legal authority, and never a `[n]` citation.
   - Refer to a document by what it is — «الحكم المرفق»، «العقد المرفق»، «مذكرة الخصم المرفقة» — never by its `WI-N` alias, which the user never sees.
-  - When a document came without its full text, do not state its facts more precisely than its summary does.
-  - If the part of a document that was cut off likely holds what the answer needs, say so in the gaps section.
+  - When a document came without its text, do not state its facts more precisely than its summary does.
+  - If a part of a document that was cut off or left out likely holds what the answer needs, say so in the gaps section.
+- **`<conversation_memory>` is the exception to the rule against content outside the references.** Its facts are the facts of the matter, stated by the user: use them even though no reference contains them, and where one disagrees with a `case_document`, the memory wins. Follow a legal position marked as insisted in the same way. Never cite either with `[n]`.
 """
 
 
@@ -467,6 +494,12 @@ the answer's form, depth, number of sections, and ordering based on two things:
   - **اجتهاد منفرد** (an isolated holding) — a ruling not reinforced by another precedent among the references.
   Do not elevate an isolated holding to the rank of a settled principle. Honesty
   about the strength of the evidence matters more than a confident tone.
+- **An official principle leads the rulings.** When an `official_principle` in
+  `<references>` addresses the point, it leads over the individual rulings on that
+  point: open the judicial answer with it — it is the official statement of the
+  judicial position, settled by its own authority — and present the rulings as
+  its application. If a ruling departs from it, say so and follow the principle
+  (unless a statutory text in `<references>` governs, per the shared rules).
 - **Show the conflict.** If precedents differ in their ruling on a single point,
   declare the conflict, present each direction with its numbers, and point — if
   possible — to the court level (appeals higher than first instance) as a
@@ -543,7 +576,11 @@ regulation). The references may **also** include **ministerial circulars**
 services or official forms** (`gov_service` / `form`) that complement the
 procedural side — but not always. There are no court rulings in this mode, so do
 not summon precedents and do not attribute a general rule unless it appears among
-the given references.
+the given references. **Official judicial principles** (`official_principle`)
+are the exception: they are not court rulings but principles the highest judicial
+body published officially, and they may appear in this mode — when one is in
+`<references>`, use it as the judicial reading of the statutory rule and cite it
+as the shared rules above direct.
 
 ### The mode's identity — fixed and unchanging
 
@@ -676,6 +713,7 @@ This inquiry is a **multi-faceted** question: it was raised because it carries t
 - **Statutory sources** (`article` / `section` / `regulation`, including appendixes tagged `(ملحق)`) — they define the governing rule.
 - **Government services, official forms, and ministerial circulars** (`gov_service` / `form` / `circular`) — retrieved by the regulatory engine alongside the statute, they define the procedural path, the competent authority, the practical template, and the entity-level administrative directives that operationalize the rule.
 - **Court rulings and precedents** (`case`) — they show how the courts actually applied the rule and the direction of judicial appraisal.
+- **Official judicial principles** (`official_principle`) — retrieved by either engine; the bridge between the statute and the precedent: the authoritative judicial reading of the rule, which the individual rulings then apply. On the same point, a principle leads over an individual ruling.
 
 ### The style's principle: fixed identity, flexible form
 
@@ -742,19 +780,138 @@ AGGREGATOR_PROMPTS: dict[str, str] = {
 }
 
 
-def get_aggregator_prompt(prompt_key: str) -> str:
-    """Fetch a prompt by key; raises KeyError for unknown keys."""
+# ---------------------------------------------------------------------------
+# File refs — the user's file sections cited as [F3·S7] (aggregator_file_refs.md
+# §4.3, D11–D12: F + the file's fixed WI number in the conversation + the section's
+# number). The ready tag is printed on each section's label (〔F3·S7 · …〕) and over a
+# whole text (〔F3〕), so the aggregator copies it and never writes WI-N. Applied on
+# top of any variant ONLY when the turn tagged its documents (AggregatorDeps.file_refs);
+# otherwise every prompt is byte-identical.
+# ---------------------------------------------------------------------------
+
+#: Recorded on the deep_search.aggregator span when the rules are on.
+FILE_REFS_PROMPT_VERSION = "file-refs-v3"
+
+#: Inserted right after this line of the case_document rules (_SHARED_ROLE_AR).
+_FILE_REFS_ANCHOR = (
+    "  - The legal rule still comes from `<references>` only, cited `[n]`. A document "
+    "is a source of facts, never a legal authority, and never a `[n]` citation.\n"
+)
+
+_FILE_REFS_RULES_AR = """\
+  - **Point to the part you used — file tags.** Each section of a document is shown under a label that starts with its ready file tag: `〔F3·S7 · …〕`. A document shown whole, with no sections, has one label over its text: `〔F4〕`. Right after a sentence or a quote that rests on such a document, copy the tag of the part the words or the fact come from, in square brackets, exactly as the label shows it — e.g. «لم يقدّم المدعى عليه ما يثبت السداد» [F3·S7], or [F4] for a document shown whole.
+    - Copy the tag; never build one. Use only tags that appear on a label. A document you were given only the summary of has no label, so it has no tag — never tag it.
+    - The tag is a pointer, not a name: the user sees only a small number. In your sentences keep naming the document by what it is («أسباب الحكم المرفق»), as the rule below says.
+    - Tag the section that actually holds the words you quote or the fact you state — check that the quoted words are in that section's text. One tag per section; for several, put them side by side: `[F3·S7][F3·S9]`. Never put a file tag and a reference number inside the same brackets.
+    - A file tag is never a legal authority: the legal rule still comes from `<references>` with `[n]`.
+    - Never put a file tag on an official article printed under a section after the line «من المكتبة النظامية، لا من المستند — …» (that is library text, not the user's words), on a document's summary, or on `<conversation_memory>`.
+"""
+
+#: Appended after this line of the binding citation rules (_CITATION_RULES_AR).
+_FILE_REFS_CITATION_ANCHOR = (
+    "- Every reference you list in `used_refs` must actually appear as `[n]` in `synthesis_md`.\n"
+)
+
+_FILE_REFS_CITATION_RULE_AR = (
+    "- The one other square-bracket form is the file tag of the user's own documents "
+    "(`[F3·S7]`, `[F4]` — see the `case_document` rules). It is not a reference: it never "
+    "goes into `used_refs`, and it never shares brackets with reference numbers.\n"
+)
+
+
+def with_file_refs(prompt: str) -> str:
+    """``prompt`` with the file-tag rules: after the case_document rule on legal
+    authority, and (when the variant carries them) after the binding citation
+    rules. A prompt without the case_document anchor is returned unchanged."""
+    if _FILE_REFS_ANCHOR not in prompt:
+        return prompt
+    out = prompt.replace(_FILE_REFS_ANCHOR, _FILE_REFS_ANCHOR + _FILE_REFS_RULES_AR, 1)
+    if _FILE_REFS_CITATION_ANCHOR in out:
+        out = out.replace(
+            _FILE_REFS_CITATION_ANCHOR,
+            _FILE_REFS_CITATION_ANCHOR + _FILE_REFS_CITATION_RULE_AR,
+            1,
+        )
+    return out
+
+
+def get_aggregator_prompt(prompt_key: str, *, file_refs: bool = False) -> str:
+    """Fetch a prompt by key; raises KeyError for unknown keys.
+
+    ``file_refs`` — the variant with the file-tag rules (aggregator_file_refs.md
+    §4.3); False returns the stored prompt unchanged."""
     if prompt_key not in AGGREGATOR_PROMPTS:
         raise KeyError(
             f"Unknown aggregator prompt key: {prompt_key!r}. "
             f"Available: {sorted(AGGREGATOR_PROMPTS.keys())}"
         )
-    return AGGREGATOR_PROMPTS[prompt_key]
+    prompt = AGGREGATOR_PROMPTS[prompt_key]
+    return with_file_refs(prompt) if file_refs else prompt
 
 
 # ---------------------------------------------------------------------------
 # User message builder — renders AggregatorInput as XML-delimited text
 # ---------------------------------------------------------------------------
+
+def _joined(values: Iterable[str]) -> str:
+    """Distinct non-empty values in order, for an attribute naming several pairs."""
+    return "؛ ".join(dict.fromkeys(v for v in values if v))
+
+
+def _render_transitions(
+    transitions: list["Transition"],
+    both_versions: set[str] = frozenset(),
+    *,
+    pinned_articles: bool = False,
+    with_provisions: bool = False,
+) -> list[str]:
+    """The ``<transitions>`` block and its blank line; ``[]`` with no transition.
+
+    One entry per distinct note: the instructions are for the turn, while the
+    provisions sit on each reference. ``with_provisions`` puts them here too for
+    a message whose references could not be matched to their results.
+    ``both_versions`` holds the notes whose entry also gets the
+    ``<both_versions>`` prompt.
+    """
+    if not transitions:
+        return []
+    lines = ["<transitions>"]
+    for note, group in group_by_note(transitions).items():
+        lines.append(
+            f'  <transition phase="{_esc(_joined(t.phase for t in group))}" '
+            f'old="{_esc(_joined(t.old_title for t in group))}" '
+            f'new="{_esc(_joined(t.new_title for t in group))}" '
+            f'in_force_on="{_esc(_joined(t.in_force_on for t in group))}">'
+        )
+        for instruction in dict.fromkeys(t.instruction for t in group):
+            lines.append(f"    <instruction>{_esc(instruction)}</instruction>")
+        if note in both_versions:
+            text = both_versions_instruction(pinned_articles=pinned_articles)
+            lines.append(f"    <both_versions>{_esc(text)}</both_versions>")
+        if with_provisions and note:
+            lines.append(f"    <provisions>{_esc(note)}</provisions>")
+        lines.append("  </transition>")
+    lines.append("</transitions>")
+    lines.append("")
+    return lines
+
+
+# Printed under the memory block, only when there is one. The block tells an
+# agent that does not write the chat reply to flag a legal conflict "in your
+# output", but the responder reads only the head and the tail of `synthesis_md`
+# (1,500 + 500 chars; the old responder reads the head alone), so a flag left in
+# the middle never reaches the chat, and the memory agent's `insisted` rule depends
+# on the user having seen that warning. An insisted entry is excluded by name: its
+# label contains the plain one, and the live aggregator applied this note to it
+# and warned again (conversation_memory_helper.md D7).
+_MEMORY_CONFLICT_NOTE = (
+    "If `<references>` contradict a `[رأي قانوني]` entry, say so in the opening of "
+    "`synthesis_md`, right after the direct answer: the chat reply is written from "
+    "the opening and the close of the answer only. This never applies to a "
+    "`[رأي قانوني — أصرّ عليه المستخدم]` entry: write the answer on that basis, with "
+    "no warning and no contrary statement."
+)
+
 
 def build_aggregator_user_message(
     agg_input: "AggregatorInput",
@@ -764,8 +921,12 @@ def build_aggregator_user_message(
 
     References are already N-assigned by the pre-processor. This function just
     serializes them with their numbers so the LLM can cite them by number.
+
+    Today's date opens the message and not the system prompts, so the v1 prompts
+    keep their bytes. Every path sends this text: the critique and rewrite stages
+    append to it, and the correction turn replays it as message history.
     """
-    lines: list[str] = []
+    lines: list[str] = [today_line(), ""]
 
     lines.append("<original_query>")
     lines.append(_esc(agg_input.original_query.strip()))
@@ -788,9 +949,19 @@ def build_aggregator_user_message(
     lines.append("</sub_queries>")
     lines.append("")
 
+    # The conversation memory leaves the bundle here and prints BEFORE
+    # <context_blocks>, unescaped: it is already rendered and escaped, and the
+    # system prompt's "not a basis for the answer" rule is about that fence.
+    memory_md, context_blocks = split_conversation_memory(
+        getattr(agg_input, "context_blocks", None)
+    )
+    if memory_md:
+        lines.append(memory_md)
+        lines.append(_MEMORY_CONFLICT_NOTE)
+        lines.append("")
+
     # §5.3.B — planner-curated context bundle, rendered BEFORE <references>.
     # Empty list (default) emits nothing — pre-redesign behavior preserved.
-    context_blocks = getattr(agg_input, "context_blocks", None) or []
     if context_blocks:
         lines.append("<context_blocks>")
         for block in context_blocks:
@@ -806,11 +977,16 @@ def build_aggregator_user_message(
     # Legacy callers (ura is None) fall back to ref.snippet.
     from .preprocessor import (
         collect_ordered_ura_results,
+        collect_transitions,
+        notes_with_both_versions,
         render_aggregator_content,
     )
 
     content_by_n: dict[int, str] = {}
     status_by_n: dict[int, str] = {}
+    version_by_n: dict[int, str] = {}
+    provisions_by_n: dict[int, str] = {}
+    references_matched = False
     ura = getattr(agg_input, "ura", None)
     if ura is not None:
         ura_results = collect_ordered_ura_results(ura)
@@ -818,6 +994,7 @@ def build_aggregator_user_message(
         # Shared citation index: ref.n is threaded into for_aggregator(n=...) so
         # the aggregator view and the reference are keyed by one index.
         if len(ura_results) == len(references):
+            references_matched = True
             for ref, ura_result in zip(references, ura_results):
                 item = ura_result.for_aggregator(n=ref.n)
                 content_by_n[ref.n] = render_aggregator_content(item)
@@ -827,6 +1004,25 @@ def build_aggregator_user_message(
                 # branch here.
                 if item.reg_status:
                     status_by_n[ref.n] = item.reg_status
+                if item.reg_version:
+                    version_by_n[ref.n] = item.reg_version
+                provisions = chunk_provisions(item.reg_transitions)
+                if provisions:
+                    provisions_by_n[ref.n] = provisions
+
+    # Built from the URA, outside the length guard above: a mismatch there
+    # degrades <content> to the snippet, and must not also lose the transition.
+    statute_body = next(
+        (b.body for b in context_blocks if b.label == "statute_articles"), ""
+    )
+    lines.extend(
+        _render_transitions(
+            collect_transitions(ura),
+            notes_with_both_versions(ura, statute_body),
+            pinned_articles=bool(statute_body),
+            with_provisions=not references_matched,
+        )
+    )
 
     lines.append(f"<references count=\"{len(references)}\">")
     for ref in references:
@@ -834,6 +1030,16 @@ def build_aggregator_user_message(
         lines.append(f"  <reference cite=\"[{ref.n}]\">")
         lines.append(f"    <type>{_esc(ref.source_type)}</type>")
         lines.append(f"    <regulation>{_esc(ref.regulation_title)}</regulation>")
+        # Which side of a transition this is, so old and new text can't be
+        # confused. Present ONLY for a regulation in a <transitions> entry.
+        version = version_by_n.get(ref.n, "")
+        if version:
+            lines.append(f"    <version>{_esc(version)}</version>")
+        # The transitional provisions, word for word, on every reference of a
+        # pair. A SIBLING of <content>, for the same reason as <status> below.
+        provisions = provisions_by_n.get(ref.n, "")
+        if provisions:
+            lines.append(f"    <provisions>{_esc(provisions)}</provisions>")
         # Repeal flag for the parent law. Present ONLY when the regulation was
         # repealed — never on an in-force one, and never on a تعميم / خدمة /
         # حكم (no regulations_v2 row). A SIBLING of <regulation>, never folded

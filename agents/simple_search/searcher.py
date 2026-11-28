@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
@@ -61,10 +61,15 @@ from pydantic_ai.usage import UsageLimits
 # §7.2 / D13 — the article + regulation-title legs reuse fetch_article's PURE
 # layer wholesale. Its deps Protocol has exactly one member (``.supabase``), so
 # the resolver drops in unchanged, calibrated constants included.
-from agents.tool_repository.fetch_article import (
-    article_number_keys,
-    resolve_regulation_id,
+from agents.tool_repository.fetch_article import article_number_keys
+# A law in a supersession pair: one title can mean two versions. Both resolvers
+# go through here so a title reads the same as it does in ``fetch_article``.
+from agents.tool_repository.regulation_versions import (
+    open_article,
+    resolve as resolve_versions,
+    version_question,
 )
+from shared.library.supersession import riyadh_today
 # 16,505 of 30,531 case summaries end in the pipeline's resolver-telemetry
 # appendix and 252 in a Python traceback. The card's title is derived from the
 # STRIPPED summary, so deriving ours from the raw one would title a card with a
@@ -180,8 +185,22 @@ class SearcherDeps:
     #: only here.
     recent_messages: list = field(default_factory=list)
 
+    #: The ``<conversation_memory>`` block. Already rendered, encoded and
+    #: escaped, so the instructions print it as it is. ``None`` without a memory.
+    conversation_memory_md: str | None = None
+
     #: Optional SSE sink, async (matches the runner's C1 signature).
     emit_sse: Callable[[dict], Any] | None = None
+
+    def tracking_input_full(self) -> dict[str, Any]:
+        """The verbose span payload: what the reflective dump shows, minus the memory.
+
+        Without this method ``tracking._full_snapshot`` dumps every field. Our
+        own events carry counts only. Memory text reaches Logfire on LLM spans
+        only, as every prompt does.
+        """
+        hidden = {"supabase", "emit_sse", "conversation_memory_md"}
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in hidden}
 
     def register_candidate(self, obj: ResolvedObject, preview: str = "") -> str:
         """Register a resolved object and return its handle (``C1``, ``C2``, …)."""
@@ -792,13 +811,18 @@ def create_searcher_agent(
             agent="simple_search.search_fee.resolve_regulation",
             agent_family="simple_search", count=1,
         )
-        resolved = await asyncio.to_thread(
-            resolve_regulation_id, ctx.deps.supabase, regulation_title
+        today = riyadh_today()
+        versioned = await asyncio.to_thread(
+            resolve_versions, ctx.deps.supabase, regulation_title, today
         )
+        resolved = versioned.resolved
         if resolved.ambiguous:
             return resolved.ambiguous
         if not resolved.reg_id:
             return "لم يُعثر على نظام بهذا الاسم"
+        question = version_question(versioned, today)
+        if question:
+            return question
         obj = ResolvedObject(
             level="regulation_doc",
             regulation_id=resolved.reg_id,
@@ -806,7 +830,7 @@ def create_searcher_agent(
         )
         handle = ctx.deps.register_candidate(obj)
         note = "" if resolved.exact else " (تطابق تقريبي — تحقّق أنه النظام المقصود)"
-        return f"{handle} — {resolved.display}{note}"
+        return f"{handle} — {versioned.label}{note}"
 
     @agent.tool
     async def resolve_article(  # noqa: RUF029 — the supabase client is sync
@@ -843,17 +867,29 @@ def create_searcher_agent(
             agent_family="simple_search", count=1,
         )
         num = (article_number or "").strip()
-        resolved = await asyncio.to_thread(
-            resolve_regulation_id, ctx.deps.supabase, regulation_title
+        today = riyadh_today()
+        versioned = await asyncio.to_thread(
+            resolve_versions, ctx.deps.supabase, regulation_title, today
         )
+        resolved = versioned.resolved
         if resolved.ambiguous:
             return resolved.ambiguous
         if not resolved.reg_id:
             return f"لم يُعثر على المادة {num}: النظام «{regulation_title.strip()}» غير موجود"
 
-        identity = await asyncio.to_thread(
-            fetch_article_identity, ctx.deps.supabase, resolved.reg_id, num
-        )
+        if versioned.versions:
+            opened = await asyncio.to_thread(
+                open_article, ctx.deps.supabase, versioned, num, today
+            )
+            if opened.question:
+                return opened.question
+            resolved, identity = opened.resolved, opened.identity
+            label, note = opened.label, opened.note
+        else:
+            identity = await asyncio.to_thread(
+                fetch_article_identity, ctx.deps.supabase, resolved.reg_id, num
+            )
+            label, note = resolved.display, ""
         obj = ResolvedObject(
             level="article",
             regulation_id=resolved.reg_id,
@@ -867,10 +903,10 @@ def create_searcher_agent(
         handle = ctx.deps.register_candidate(obj)
         if not identity.get("id"):
             return (
-                f"{handle} — المادة {num} من {resolved.display} "
+                f"{handle} — المادة {num} من {label} "
                 "(غير موجودة في جدول المواد؛ سيُحاول استخراجها من المقطع الذي يضمّها)"
             )
-        return f"{handle} — المادة {num} من {resolved.display}"
+        return f"{handle} — المادة {num} من {label}{note}"
 
     @agent.tool
     async def ask_user(  # noqa: RUF029
@@ -988,7 +1024,7 @@ def create_searcher_agent(
                         "لا تجمع service_queries مع نظام أو مادة أو حكم أو تعميم في "
                         "الدور نفسه: سؤال يجمع الإجراء الحكومي مع ما يقرره النظام "
                         "سؤال بحث، لا بحث مباشر. اضبط aborted=true مع abort_reason "
-                        "قصير بالعربية ليُحال الدور إلى البحث المعمّق."
+                        "قصير بالعربية ليُحال الدور إلى البحث العميق."
                     )
                 raise ModelRetry(
                     "اختر طريقًا واحدًا: إن كان السؤال عن الخدمة المعروضة أمام "

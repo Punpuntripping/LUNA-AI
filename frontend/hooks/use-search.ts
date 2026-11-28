@@ -67,15 +67,16 @@ export interface HubSearchResponse {
 /**
  * Why a search produced nothing, when it was not simply an empty result set.
  *
- *   rate_limited → 429: the per-user reach meter (navigation hardening 2.2) is
- *                  full for this window. A real, explainable answer — search
- *                  results charge the item budget exactly like browse results
- *                  (§5.4, no exemption), so this is reachable by normal use and
- *                  must never render as «something broke».
+ *   daily_limit  → 429: today's search cap is spent. Waiting a moment will not
+ *                  help, so it gets its own words.
+ *   rate_limited → 429: a rate limit refused this search. A real, explainable
+ *                  answer that must never render as «something broke». Searches
+ *                  no longer spend the hourly reach meter, so this is the
+ *                  per-minute limit.
  *   failed       → dead session, transport fault, 5xx, unparsable body. All
  *                  indistinguishable to a reader, and all mean «try again».
  */
-export type SearchErrorKind = "rate_limited" | "failed";
+export type SearchErrorKind = "daily_limit" | "rate_limited" | "failed";
 
 export class SearchRequestError extends Error {
   readonly kind: SearchErrorKind;
@@ -112,23 +113,25 @@ export const searchKeys = {
 };
 
 /**
- * Is this non-OK response the project's standard rate-limit refusal?
+ * Why did this non-OK response refuse the search?
  *
- * Status first, because that is the one signal every layer preserves: the
- * backend's 429 is JSON, but an edge-injected one (Cloudflare) is HTML and
- * would never parse. The `RATE_LIMITED` code is a second chance only. Same
- * check `HubCtaWall` makes — deliberately duplicated rather than shared,
- * because it is four lines and the alternative is a client component importing
- * from another client component for a helper.
+ * The body comes first because the daily cap and the per-minute limit share the
+ * 429 status. Status still decides everything else, because it is the one signal
+ * every layer preserves: the backend's 429 is JSON, but an edge-injected one
+ * (Cloudflare) is HTML and would never parse. Same check `HubCtaWall` makes for a
+ * rate limit, deliberately duplicated rather than shared, because the alternative
+ * is a client component importing from another client component for a helper.
  */
-async function isRateLimited(res: Response): Promise<boolean> {
-  if (res.status === 429) return true;
+async function refusalKind(res: Response): Promise<SearchErrorKind> {
+  let code: string | undefined;
   try {
     const body = (await res.json()) as { error?: { code?: string } };
-    return body?.error?.code === "RATE_LIMITED";
+    code = body?.error?.code;
   } catch {
-    return false;
+    code = undefined;
   }
+  if (code === "DAILY_LIMIT_REACHED") return "daily_limit";
+  return res.status === 429 || code === "RATE_LIMITED" ? "rate_limited" : "failed";
 }
 
 /**
@@ -139,11 +142,15 @@ async function isRateLimited(res: Response): Promise<boolean> {
  * global «redirect to /login» while a reader is on a PUBLIC library page. It
  * surfaces here as `failed`, the box keeps working, and the page they were
  * reading stays on screen.
+ *
+ * `signal` drops the response of a query the reader has typed past. It does not
+ * refund anything: a request that already reached the backend is still charged.
  */
 async function fetchHubSearch(
   section: SearchSurface,
   query: string,
-  filters?: SearchFilters,
+  filters: SearchFilters | undefined,
+  signal: AbortSignal,
 ): Promise<HubSearchResponse> {
   const token = getAccessToken();
   if (!token) throw new SearchRequestError("failed");
@@ -155,16 +162,16 @@ async function fetchHubSearch(
   try {
     res = await fetch(
       `${API_BASE}/api/v1/public/library/${section}?${params.toString()}`,
-      { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" },
+      { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal },
     );
-  } catch {
+  } catch (error) {
+    // An abort is the reader typing, never a failed search.
+    if (signal.aborted) throw error;
     throw new SearchRequestError("failed");
   }
 
   if (!res.ok) {
-    throw new SearchRequestError(
-      (await isRateLimited(res)) ? "rate_limited" : "failed",
-    );
+    throw new SearchRequestError(await refusalKind(res));
   }
 
   const payload = (await res.json()) as HubSearchResponse;
@@ -192,9 +199,9 @@ export interface UseHubSearchParams {
  * ONE PAGE, not an infinite list, and that is a decision rather than a
  * shortcut: BM25 pins an exact title match at rank 1 by construction (§4.3) and
  * ranks the rest, so page 2 of a navigation search is almost always the wrong
- * answer to a better query. It also keeps the item budget honest — every
- * yielded row is charged (§5.4). When the set spills over,
- * `SEARCH_COPY.moreResults` asks for another word instead of paging.
+ * answer to a better query. It is also what keeps a search free: page 1 spends
+ * no reach budget (`_hub_is_metered`), deeper pages do. When the set spills
+ * over, `SEARCH_COPY.moreResults` asks for another word instead of paging.
  *
  * `keepPreviousData` holds the previous result set on screen while the next
  * keystroke's query is in flight, so the grid does not collapse to a skeleton
@@ -210,7 +217,7 @@ export function useHubSearch({
   const trimmed = query.trim();
   return useQuery({
     queryKey: searchKeys.hub(section, trimmed, filters),
-    queryFn: () => fetchHubSearch(section, trimmed, filters),
+    queryFn: ({ signal }) => fetchHubSearch(section, trimmed, filters, signal),
     enabled: enabled && trimmed.length >= SEARCH_MIN_LENGTH,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
@@ -348,9 +355,7 @@ async function fetchLibrarySearch(
   }
 
   if (!res.ok) {
-    throw new SearchRequestError(
-      (await isRateLimited(res)) ? "rate_limited" : "failed",
-    );
+    throw new SearchRequestError(await refusalKind(res));
   }
 
   const payload = (await res.json()) as Record<string, unknown>;

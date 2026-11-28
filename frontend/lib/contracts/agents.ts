@@ -31,7 +31,10 @@ export type WorkspaceItemKind =
   | 'agent_search'
   | 'agent_writing'
   | 'convo_context'
-  | 'references';
+  | 'references'
+  // «النصوص المثبّتة»: one read-only card per conversation holding the official
+  // texts an agent or an attachment brought in (.claude/plans/completion_search.md §4.5).
+  | 'pinned_texts';
 
 export type WorkspaceCreator = 'user' | 'agent';
 
@@ -47,6 +50,8 @@ export type WorkspaceItemSubtype =
   | 'memory_file'
   | 'legal_opinion'
   | 'legal_synthesis'
+  // «بحث شامل»: the merged answer of an extended search (./extended-synthesis).
+  | 'extended_synthesis'
   | (string & {});
 
 export interface WorkspaceItem {
@@ -77,6 +82,39 @@ export interface WorkspaceItem {
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+  /**
+   * WI preview lock (.claude/plans/wi_preview_lock.md) — ADDED, optional. Sent
+   * ONLY on a locked item (a free user's agent report / draft created after
+   * launch); absent everywhere else, and always while the server flag is off.
+   * When present, `content_md` is the visible part followed by
+   * `WI_PREVIEW_LEGACY_SUFFIX` — read the body through
+   * `wiPreviewVisibleContent()` (./wi-preview), never raw.
+   */
+  preview?: WorkspaceItemPreview | null;
+  /**
+   * «الملفات» (.claude/plans/my_files.md §11) — ADDED, optional. The first
+   * lines of an attachment's stored summary as plain text (≤ 280 chars, cut on
+   * a word with «…»), for the pane's file card. Attachments only; null /
+   * absent for every other kind and on a backend older than the field.
+   */
+  summary_preview?: string | null;
+  /**
+   * Attachments only, and only ever `true` (the key is absent otherwise):
+   * «ننصح بإعادة إرفاق هذا الملف» — the stored extraction is known to be shorter
+   * than the file. The UI advises and gives no reason.
+   */
+  reattach_advised?: boolean | null;
+}
+
+/** `WorkspaceItem.preview` — mirror of backend `WorkspaceItemPreview`. */
+export interface WorkspaceItemPreview {
+  locked: boolean;
+  /** Characters of the visible part (without the legacy line). */
+  shown_chars: number;
+  /** Characters of the whole stored body. */
+  total_chars: number;
+  /** Used citations that only the hidden part cites. */
+  hidden_ref_count: number;
 }
 
 export interface WorkspaceItemListResponse {

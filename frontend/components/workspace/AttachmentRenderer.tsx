@@ -4,10 +4,11 @@ import { useState } from "react";
 import { Loader2, FileWarning, Download, FileText, ScanText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ArtifactPreview } from "./ArtifactPreview";
+import { ReattachAdvice } from "@/components/files/ReattachAdvice";
 import { useWorkspaceItemFileUrl } from "@/hooks/use-workspace";
 import type { WorkspaceItem } from "@/types";
 
-interface AttachmentMetadata {
+export interface AttachmentMetadata {
   filename?: string;
   mime_type?: string;
   file_size_bytes?: number;
@@ -18,6 +19,19 @@ interface AttachmentMetadata {
    * ``skipped_*`` = extraction did not produce text.
    */
   ocr_status?: string;
+  /**
+   * OCR page budget (plan ocr_page_budget.md): set when only some pages were
+   * read. ``ocr_page_ranges`` are the inclusive 1-based runs read;
+   * ``ocr_page_total`` is the document's length (null when unknown).
+   */
+  ocr_partial?: boolean;
+  ocr_pages?: number;
+  ocr_page_total?: number | null;
+  ocr_page_ranges?: [number, number][];
+  /** Pages read from the PDF's own text layer because Mistral failed (free). */
+  ocr_text_layer_ranges?: [number, number][];
+  /** Planned pages neither Mistral nor the text layer could read. */
+  ocr_lost_ranges?: [number, number][];
   /**
    * Retention-sweep marker (backend/app/services/attachment_cleanup.py): the
    * original file has been removed from storage. The item and its extracted
@@ -57,6 +71,9 @@ export function AttachmentRenderer({ item }: AttachmentRendererProps) {
 
   if (ocrText && (purged || !showOriginal)) {
     return (
+      <div className="flex h-full min-h-0 flex-1 flex-col">
+      {item.reattach_advised && <ReattachAdvice variant="banner" />}
+      {hasPartialReadNote(meta) && <PartialReadNote meta={meta} />}
       <ArtifactPreview
         content={ocrText}
         copyLabel="نسخ النص المستخرج"
@@ -78,6 +95,7 @@ export function AttachmentRenderer({ item }: AttachmentRendererProps) {
           )
         }
       />
+      </div>
     );
   }
 
@@ -100,6 +118,7 @@ export function AttachmentRenderer({ item }: AttachmentRendererProps) {
 
   return (
     <div className="flex h-full flex-1 flex-col">
+      {item.reattach_advised && <ReattachAdvice variant="banner" />}
       {ocrText ? (
         // Original-file mode entered from the OCR view — offer the way back.
         <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5">
@@ -116,7 +135,53 @@ export function AttachmentRenderer({ item }: AttachmentRendererProps) {
       ) : (
         <OcrStatusNote status={meta.ocr_status} />
       )}
-      <OriginalFileView item={item} />
+      <OriginalFileView
+        itemId={item.item_id}
+        mimeType={meta.mime_type}
+        filename={meta.filename ?? item.title}
+      />
+    </div>
+  );
+}
+
+/** Whether ``PartialReadNote`` has anything to say for this item. */
+export function hasPartialReadNote(meta: AttachmentMetadata): boolean {
+  return Boolean(meta.ocr_partial || meta.ocr_text_layer_ranges || meta.ocr_lost_ranges);
+}
+
+/**
+ * The lasting record of a partial read (plan ocr_page_budget.md D8): which
+ * pages the reading allowance covered. The extracted text itself carries the
+ * same notice and a marker at every skipped run, for the agents.
+ *
+ * Exported for the «الملفات» ``FileViewer`` in the pane (same banner, same
+ * place: above the text).
+ */
+export function PartialReadNote({ meta }: { meta: AttachmentMetadata }) {
+  const fmt = (runs?: [number, number][]) =>
+    (runs ?? []).map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join("، ");
+  const read = meta.ocr_pages ?? 0;
+  const lines: string[] = [];
+  if (meta.ocr_partial) {
+    lines.push(
+      meta.ocr_page_total
+        ? `استُخرجت ${read} صفحة من أصل ${meta.ocr_page_total} حسب رصيدك: ${fmt(meta.ocr_page_ranges)}`
+        : `استُخرجت أول ${read} صفحة حسب رصيدك، وقد تكون في الملف صفحات أخرى لم تُستخرج`,
+    );
+  }
+  if (meta.ocr_text_layer_ranges?.length) {
+    lines.push(
+      `الصفحات ${fmt(meta.ocr_text_layer_ranges)} من طبقة النص في الملف لا من OCR، ولم تُحسب من رصيدك؛ قد تكون الأرقام والتواريخ والجداول فيها غير مرتّبة`,
+    );
+  }
+  if (meta.ocr_lost_ranges?.length) {
+    lines.push(`تعذّر استخراج الصفحات ${fmt(meta.ocr_lost_ranges)}`);
+  }
+  return (
+    <div className="border-b bg-warning px-3 py-1.5 text-xs text-warning-fg tabular-nums">
+      {lines.map((l, i) => (
+        <p key={i}>{l}</p>
+      ))}
     </div>
   );
 }
@@ -147,12 +212,23 @@ function OcrStatusNote({ status }: { status?: string }) {
  * - ``image/*``        → ``<img>``
  * - ``application/pdf`` → ``<iframe>``
  * - anything else       → download fallback
+ *
+ * Exported for the «الملفات» ``FileViewer`` («الملف الأصلي»), which has the
+ * item id, MIME type and file name from ``GET /files/{id}`` but no
+ * ``WorkspaceItem`` — hence the plain props.
  */
-function OriginalFileView({ item }: { item: WorkspaceItem }) {
-  const { data, isLoading, error } = useWorkspaceItemFileUrl(item.item_id);
-  const meta = (item.metadata as AttachmentMetadata) || {};
-  const mimeType = meta.mime_type ?? "application/octet-stream";
-  const filename = meta.filename ?? item.title;
+export function OriginalFileView({
+  itemId,
+  mimeType: mimeTypeProp,
+  filename: filenameProp,
+}: {
+  itemId: string;
+  mimeType?: string | null;
+  filename?: string | null;
+}) {
+  const { data, isLoading, error } = useWorkspaceItemFileUrl(itemId);
+  const mimeType = mimeTypeProp ?? "application/octet-stream";
+  const filename = filenameProp ?? "";
 
   if (isLoading) {
     return (

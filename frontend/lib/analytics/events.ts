@@ -117,7 +117,13 @@ export type AnalyticsEventName =
    *  not from here. */
   | "intro_offer_shown"
   /** «اشترك الآن» on the offer. Props: `trigger`, `group`. */
-  | "intro_offer_cta";
+  | "intro_offer_cta"
+  // ---- free week — migration 205 -------------------------------------------
+  /** The limit dialog offered the week. Props: `offers` (1 | 2), `group`.
+   *  Claims are read from `free_trial_claims`, not from here. */
+  | "free_trial_shown"
+  /** The server granted the week. Props: `offers`, `group`. */
+  | "free_trial_claimed";
 
 /**
  * The real conversion surfaces, so the funnel can tell them apart (§3). The
@@ -126,7 +132,9 @@ export type AnalyticsEventName =
  * `gate_banner` = the retired library GateBanner (kept so historical rows stay
  * readable; nothing emits it any more) · `hub_wall` = HubCtaWall ·
  * `blog_cta` = BlogConversionCta · `search_modal` = SearchCtaModal ·
- * `judgment_summary` = JudgmentSummary.
+ * `judgment_summary` = JudgmentSummary · `wi_preview` = WiPreviewWall (a free
+ * user's preview-locked workspace item — wi_preview_lock.md §8; an UPGRADE
+ * surface, so its CTA is `upgrade`, never `register`).
  */
 export type GateKind =
   | "anon_popup"
@@ -135,7 +143,8 @@ export type GateKind =
   | "hub_wall"
   | "blog_cta"
   | "search_modal"
-  | "judgment_summary";
+  | "judgment_summary"
+  | "wi_preview";
 
 /**
  * The field the whole chat-depth question turns on (§3b): it is what separates

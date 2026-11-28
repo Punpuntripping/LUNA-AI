@@ -42,7 +42,7 @@ export async function PricingSection() {
 
   return (
     <section id="pricing" className="scroll-mt-20 bg-muted/30 py-16 sm:py-20">
-      <div className="mx-auto max-w-5xl px-4">
+      <div className="mx-auto max-w-6xl px-4">
         {/* Section header */}
         <div className="mx-auto max-w-2xl text-center">
           <span className="text-sm font-semibold text-primary">الباقات والأسعار</span>
@@ -66,13 +66,13 @@ export async function PricingSection() {
           </p>
         </div>
 
-        {/* Plan cards */}
-        <div className="mt-10 grid gap-6 md:grid-cols-3">
+        {/* Plan cards — same row as /pricing: swipeable below lg, four across from lg. */}
+        <div className="mt-6 -mx-4 px-4 lg:mx-0 lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-4 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
           {cards.map(({ plan, pricing }) => (
             <div
               key={plan.id}
               className={cn(
-                "relative flex flex-col rounded-2xl border bg-card p-6 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-md",
+                "relative flex flex-col rounded-2xl border bg-card p-6 lg:p-5 xl:p-6 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-md",
                 plan.highlighted
                   ? "border-primary shadow-md ring-1 ring-primary/20"
                   : "border-border",

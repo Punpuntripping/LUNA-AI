@@ -59,21 +59,29 @@ from agents.deep_search_v4.reg_compliance_search.models import (
 )
 from agents.deep_search_v4.shared import DEFAULT_SEARCH_CONCURRENCY
 from agents.deep_search_v4.shared.case_documents import (
+    FileRefDoc,
     build_case_document_blocks,
+    build_case_document_blocks_segmented,
     forwardable_documents,
     parse_wi_aliases,
 )
+from agents.utils.aggregator_file_ref_flags import file_refs_enabled
+from agents.utils.attachment_delivery import delivery_enabled
 from agents.deep_search_v4.shared.context import ContextBlock
 from agents.deep_search_v4.shared.models import RerankerQueryResult
 from agents.deep_search_v4.ura.case_adapter import case_to_rqr
 from agents.deep_search_v4.ura.enrich import enrich_ura
 from agents.deep_search_v4.ura.merger import build_ura_from_phases
+from agents.deep_search_v4.ura.pinned import pin_article_40
 from agents.deep_search_v4.ura.reg_adapter import reg_compliance_to_rqr
 from agents.deep_search_v4.ura.schema import UnifiedRetrievalArtifact
 from agents.deep_search_v4.planner import PlannerDeps, RetrievalConfig
 from agents.deep_search_v4.sector_picker import run_sector_picker
 from agents.utils.agent_models import usage_by_model
+from agents.utils.conversation_memory import CONVERSATION_MEMORY_LABEL
+from agents.utils.prior_coverage import PRIOR_COVERAGE_LABEL, render_prior_coverage
 from agents.utils.tracking import track_stage
+from shared.config import get_settings
 from shared.observability import get_logfire
 
 logger = logging.getLogger(__name__)
@@ -119,9 +127,10 @@ class FullLoopDeps:
     planner_model: str | None = None
     # Planner-driven runtime knobs. ``run_retrieval`` populates these from the
     # mode-derived ``RetrievalConfig``.
-    # Per-executor result budget ("reg" / "cases"). When set, the executor loop
+    # Per-executor result budget ("reg" / "cases"). When set, the case loop
     # derives reranker_max_keep dynamically from it; when None the fixed
-    # ``*_max_keep`` caps apply. See MODE_PROFILES.md §1.
+    # ``*_max_keep`` caps apply. reg_compliance ignores it and keeps a flat
+    # ``reg_max_keep`` by query count. See MODE_PROFILES.md §1.
     result_budget: dict[str, int] | None = None
     sectors_override: list[str] | None = None
     # Sector AND-filter as an in-flight future, resolved by the sector_picker
@@ -150,7 +159,8 @@ class FullLoopDeps:
     # Per-run flat keep cap for each domain's reranker. One cap over all kept
     # results; within the cap, high-relevance results are ordered ahead of
     # medium, ties broken by score (descending), before truncation.
-    reg_max_keep: int = 8
+    # Lowered by query count: ``reg_compliance_search.loop.keep_for_query_count``.
+    reg_max_keep: int = 10
     # Cases: 7 total per sub-query (high + medium together, NOT per tier).
     # Clamped by ``case_search.loop.MAX_KEEP_PER_SUBQUERY`` — see that constant.
     case_max_keep: int = 7
@@ -175,6 +185,11 @@ class FullLoopDeps:
     # leaves every expander / aggregator message byte-identical. NEVER reaches
     # the sector_picker or a reranker.
     case_document_blocks: dict[str, list[ContextBlock]] = field(default_factory=dict)
+    # The aggregator's file refs (aggregator_file_refs.md §4.1 / §4.2): the
+    # documents its case_document list numbered (WI number → item, the sections
+    # it was shown). Empty (the default, the flag off, «بحث موسّع», or no document
+    # shown with text) leaves the aggregator's input, prompt and output as before.
+    case_document_file_refs: list[FileRefDoc] = field(default_factory=list)
     _events: list[dict] = field(default_factory=list)
     # Telemetry stash — the planner's RetrievalConfig / decision, when run via
     # run_retrieval. Typed Any to keep this module decoupled from the schema.
@@ -237,6 +252,27 @@ _PHASE_TEXT_AR = {
     "reg_compliance": "اكتمل البحث في الأنظمة والتعاميم والخدمات",
     "case": "اكتمل البحث في الأحكام القضائية",
 }
+
+# Appended to the reg phase line only while official principles are retrieved
+# (OFFICIAL_PRINCIPLES_ENABLED) — a status line must not claim a search that
+# did not run.
+_PRINCIPLES_PHASE_SUFFIX_AR = "والمبادئ القضائية"
+
+
+def _principles_enabled() -> bool:
+    """``OFFICIAL_PRINCIPLES_ENABLED`` — False on any settings failure."""
+    try:
+        return bool(getattr(get_settings(), "OFFICIAL_PRINCIPLES_ENABLED", False))
+    except Exception:  # pragma: no cover - config must never break a search
+        return False
+
+
+def _reg_phase_text() -> str:
+    """The reg phase's completion line, naming principles when they are searched."""
+    text = _PHASE_TEXT_AR["reg_compliance"]
+    if _principles_enabled():
+        return f"{text} {_PRINCIPLES_PHASE_SUFFIX_AR}"
+    return text
 
 
 def _count_sources(rqrs: list[RerankerQueryResult]) -> int:
@@ -432,10 +468,6 @@ async def _run_reg_compliance_phase(
         )
         reg_deps._log_id = log_id
 
-        reg_budget: int | None = None
-        if deps.result_budget:
-            reg_budget = deps.result_budget.get("reg_compliance")
-
         state = RegComplianceLoopState(
             focus_instruction=query,
             user_context="",
@@ -445,7 +477,6 @@ async def _run_reg_compliance_phase(
             concurrency=deps.concurrency,
             skip_aggregator=True,
             reranker_max_keep=deps.reg_max_keep,
-            result_budget=reg_budget,
             sectors_override=(
                 list(deps.sectors_override) if deps.sectors_override else None
             ),
@@ -598,14 +629,14 @@ async def _run_reg_compliance_phase(
             # Graph crashed before producing anything; surface an empty phase so
             # the orchestrator can still assemble the URA from the other two.
             _emit_progress(
-                deps, "searching", _PHASE_TEXT_AR["reg_compliance"],
+                deps, "searching", _reg_phase_text(),
                 phase="reg_compliance", sources=0, queries=0,
             )
             return ([], log_id, sectors)
 
         reg_rqrs = reg_compliance_to_rqr(reranker_results)
         _emit_progress(
-            deps, "searching", _PHASE_TEXT_AR["reg_compliance"],
+            deps, "searching", _reg_phase_text(),
             phase="reg_compliance",
             sources=_count_sources(reg_rqrs),
             queries=len(reg_rqrs),
@@ -883,6 +914,12 @@ async def run_full_loop(
         # chunk content, cross-refs, landing urls, entity names) for the surviving
         # deduped results, and drops empty-content reg results. Best-effort.
         await enrich_ura(ura, deps.supabase)
+        # Official principles (plan D6): when a 18329 principle survived, pin
+        # المادة 40 من اللائحة التنفيذية لطرق الاعتراض على الأحكام at the END of
+        # the medium tier so the aggregator can cite it. After enrich — the
+        # principles' entity_ref is only certain once hydrated. Fail-soft.
+        if _principles_enabled():
+            await pin_article_40(deps.supabase, ura)
         deps._ura = ura
         logger.info(
             "run_full_loop[%s]: URA built -- high=%d medium=%d (reg=%s cases=%s)",
@@ -910,12 +947,19 @@ async def run_full_loop(
         )
         if agg_blocks:
             agg_input.context_blocks = agg_blocks
+        # File refs (aggregator_file_refs.md §4.2 / §4.4): the numbered documents
+        # go along so the runner can resolve the tags the aggregator writes; the
+        # deps switch picks the prompt with the file-tag rules. Nothing numbered →
+        # both stay off and the turn is byte-identical to before.
+        if deps.case_document_file_refs:
+            agg_input.file_ref_docs = list(deps.case_document_file_refs)
         deps._aggregator_input = agg_input
         agg_deps = build_aggregator_deps(
             detail_level=deps.detail_level,
             supabase=deps.supabase,
             logger=deps.aggregator_logger,
         )
+        agg_deps.file_refs = bool(agg_input.file_ref_docs)
         # Live progress: executors are done + the URA is merged — the aggregator
         # (one long LLM call) starts now. Counts stay OUT of this event: the
         # per-phase `searching` events already carry the source tallies the bar
@@ -944,6 +988,13 @@ async def run_full_loop(
                 confidence=agg_output.confidence,
                 model_used=getattr(agg_output, "model_used", None),
             )
+            if agg_deps.file_refs:
+                from agents.deep_search_v4.aggregator.prompts import FILE_REFS_PROMPT_VERSION
+
+                _agg_span.set(**{
+                    "file_refs.prompt_version": FILE_REFS_PROMPT_VERSION,
+                    "file_refs.count": len(getattr(agg_output, "file_refs", None) or []),
+                })
         deps._events.extend(agg_deps._events)
 
         logger.info(
@@ -1038,8 +1089,9 @@ def _build_candidate_context_blocks(
     would produce an empty body (e.g. ``deps.case_brief is None``,
     ``decision.planner_brief`` blank, ``deps.prior_searches`` empty).
 
-    Four labels are emitted: ``case_brief``, ``statute_articles``,
-    ``planner_brief``, ``prior_search_lessons``. Attachments are not built here:
+    Five labels are emitted: ``conversation_memory``, ``case_brief``,
+    ``statute_articles``, ``planner_brief``, ``prior_search_lessons``.
+    Attachments are not built here:
     uploaded case papers travel as ``case_document`` blocks, built per recipient
     by ``run_retrieval`` (:func:`_build_case_document_lists`) and spliced in at
     each call site by :func:`_with_case_documents` — deliberately outside this
@@ -1051,6 +1103,17 @@ def _build_candidate_context_blocks(
     planner in Wave 2), never downstream.
     """
     candidates: dict[str, ContextBlock] = {}
+
+    # conversation_memory — persistence="conversation". The rendered block, as
+    # it came: already encoded and escaped. ``getattr`` because the block is an
+    # addition and test doubles for these deps predate it.
+    memory_md = getattr(deps, "conversation_memory_md", None)
+    if memory_md:
+        candidates[CONVERSATION_MEMORY_LABEL] = ContextBlock(
+            label=CONVERSATION_MEMORY_LABEL,
+            body=memory_md,
+            persistence="conversation",
+        )
 
     # case_brief — persistence="case" (lives with the case across turns).
     if deps.case_brief:
@@ -1099,6 +1162,20 @@ def _build_candidate_context_blocks(
             body=build_statute_package_md(fetched),
             persistence="turn",
         )
+    # Completion Search (completion_search.md §4.4): the same block, built from the
+    # texts pinned this turn — including the ones pinned around an `ask_user` pause,
+    # which the old accumulator lost. An article keeps the `## نص المادة …` heading
+    # the executors' prompts name; a ruling, a circular, a principle or a service
+    # comes under its own title.
+    turn_pins = list((getattr(deps, "_turn_pins", None) or {}).values())
+    if turn_pins:
+        from agents.tool_repository.completion_search_tool import render_pins_block
+
+        body = render_pins_block(turn_pins)
+        if body:
+            candidates["statute_articles"] = ContextBlock(
+                label="statute_articles", body=body, persistence="turn",
+            )
 
     # prior_search_lessons — persistence="conversation".
     # Rendered per §4.2: list of {title, describe_query, confidence, summary}.
@@ -1119,6 +1196,15 @@ def _build_candidate_context_blocks(
             label="prior_search_lessons",
             body="\n\n".join(rendered),
             persistence="conversation",
+        )
+
+    # prior_coverage — what the artifact_analyzer established and what is missing.
+    handoff = getattr(deps, "analyzer_handoff", None)
+    if handoff:
+        candidates[PRIOR_COVERAGE_LABEL] = ContextBlock(
+            label=PRIOR_COVERAGE_LABEL,
+            body=render_prior_coverage(handoff),
+            persistence="turn",
         )
 
     # NOTE: attachments are NOT candidates here. Uploaded case papers reach the
@@ -1148,11 +1234,21 @@ def _build_candidate_context_blocks(
 # longer asks the planner to retype article bodies into ``planner_brief``, this
 # block is now the ONLY path those bodies have downstream. Dropping it would not
 # degrade the context, it would empty it.
+# ``conversation_memory`` leads and is forced: the planner has no label for it and
+# no say in it. Its place in this order matters less than it looks, because each
+# renderer pulls it out of the list and prints it ahead of ``<context_blocks>``,
+# which is also why a ``case_document`` spliced to the front of a bundle with no
+# ``case_brief`` (see ``_with_case_documents``) changes nothing.
 _CANONICAL_LABEL_ORDER = (
-    "case_brief", "statute_articles", "planner_brief", "prior_search_lessons",
+    CONVERSATION_MEMORY_LABEL,
+    "case_brief", "statute_articles", PRIOR_COVERAGE_LABEL, "planner_brief",
+    "prior_search_lessons",
 )
 _FORCE_FORWARD_LABELS = frozenset(
-    {"case_brief", "statute_articles", "planner_brief"}
+    {
+        CONVERSATION_MEMORY_LABEL, "case_brief", "statute_articles", "planner_brief",
+        PRIOR_COVERAGE_LABEL,
+    }
 )
 
 
@@ -1184,11 +1280,64 @@ def _select_forwarded_blocks(
     ]
 
 
+def _whole_file_caps(deps: Any) -> tuple[int, int] | None:
+    """«بحث شامل» only: ``(per_doc_cap, total_cap)`` when the caller asked for
+    whole-file delivery, else ``None``.
+
+    Set by ``agents/deep_search_v4/extended/runner.py`` on the ``PlannerDeps`` of
+    each parallel search (a plain instance attribute — no field on the dataclass).
+    Every other caller leaves it unset, so the ordinary path is untouched.
+    """
+    caps = getattr(deps, "_case_doc_caps", None)
+    if (
+        not isinstance(caps, (tuple, list))
+        or len(caps) != 2
+        or not all(isinstance(c, int) and c > 0 for c in caps)
+    ):
+        return None
+    return int(caps[0]), int(caps[1])
+
+
+def _whole_file_documents(items: Any) -> list[Any]:
+    """Every attachment with a ``wi_seq``, once each, in order — no ``doc_type`` filter.
+
+    Whole-file delivery (extended search): the runner put exactly the documents it
+    wants every search to read on ``attached_items``.
+    """
+    docs: list[Any] = []
+    seen: set[str] = set()
+    for item in items or []:
+        if getattr(item, "kind", None) != "attachment" or getattr(item, "wi_seq", None) is None:
+            continue
+        item_id = str(getattr(item, "item_id", "") or "")
+        if item_id in seen:
+            continue
+        seen.add(item_id)
+        docs.append(item)
+    return docs
+
+
+def _file_refs_on(deps: Any) -> bool:
+    """The aggregator may cite the user's file sections this turn
+    (aggregator_file_refs.md §4.9): the flag is on for the user, and this is the
+    ordinary deep search — «بحث موسّع» (whole-file delivery) is out of v1 (D4)."""
+    return _whole_file_caps(deps) is None and file_refs_enabled(getattr(deps, "user_id", None))
+
+
 def _build_case_document_lists(
     decision: Any,
     deps: PlannerDeps,
+    sections_by_id: dict[str, Any] | None = None,
+    *,
+    file_ref_docs: list[FileRefDoc] | None = None,
 ) -> tuple[dict[str, list[ContextBlock]], dict[str, Any]]:
     """Build this turn's per-recipient ``case_document`` lists (§3.2).
+
+    ``file_ref_docs`` (aggregator_file_refs.md §4.2): when a list is passed, the
+    AGGREGATOR's list puts the ready file tag on its documents (``〔F3·S7 · …〕`` on
+    each section, ``〔F3〕`` over a whole text; F + the heading's WI number) and those
+    documents are appended to it.
+    The expanders' lists never are. Ignored under whole-file delivery («بحث موسّع», v1).
 
     Returns ``(lists, telemetry)``. ``lists`` is keyed by recipient:
 
@@ -1203,8 +1352,16 @@ def _build_case_document_lists(
     ``deps.attached_items`` as-is — those are the planner's already-encoded
     copies (وضع السرية), so nothing here encodes or decodes. No forwardable
     document → ``({}, {})``.
+
+    Whole-file delivery («بحث شامل», ``deps._case_doc_caps`` set): every attached
+    document travels (no ``doc_type`` filter), through the plain builder at those
+    caps; segmented section selection is not used.
     """
-    docs = forwardable_documents(getattr(deps, "attached_items", None) or [])
+    caps = _whole_file_caps(deps)
+    if caps is not None:
+        docs = _whole_file_documents(getattr(deps, "attached_items", None) or [])
+    else:
+        docs = forwardable_documents(getattr(deps, "attached_items", None) or [])
     if not docs:
         return {}, {}
     case_ids = parse_wi_aliases(getattr(decision, "case_full_text_wis", None) or [], docs)
@@ -1217,13 +1374,37 @@ def _build_case_document_lists(
     over_total: list[str] = []
     for recipient, ids in (("case", case_ids), ("reg", reg_ids), ("aggregator", agg_ids)):
         stats: dict[str, Any] = {}
-        lists[recipient] = build_case_document_blocks(docs, ids, stats=stats)
+        numbering = (
+            file_ref_docs if recipient == "aggregator" and caps is None else None
+        )
+        if caps is not None:
+            lists[recipient] = build_case_document_blocks(
+                docs, ids, per_doc_cap=caps[0], total_cap=caps[1], stats=stats
+            )
+        elif sections_by_id is None:
+            lists[recipient] = build_case_document_blocks(
+                docs, ids, stats=stats, file_ref_docs=numbering
+            )
+        else:
+            # Segmented delivery (attachment_segmentation.md §4.6): core
+            # sections, 100k / 300k caps, full text within the caps as fallback.
+            lists[recipient] = build_case_document_blocks_segmented(
+                docs, ids, sections_by_id, stats=stats, file_ref_docs=numbering
+            )
+            telemetry[f"case_docs.segmented.{recipient}"] = stats["segmented"]
+            telemetry[f"case_docs.fallback.{recipient}"] = stats["fallback"]
+            telemetry[f"case_docs.trim_factor.{recipient}"] = stats["trim_factor"]
         telemetry[f"case_docs.full_text.{recipient}"] = stats["full_text"]
         telemetry[f"case_docs.full_text_chars.{recipient}"] = stats["full_text_chars"]
         truncated += [a for a in stats["truncated"] if a not in truncated]
         over_total += [f"{recipient}:{a}" for a in stats["over_total"]]
     telemetry["case_docs.truncated"] = truncated
     telemetry["case_docs.over_total"] = over_total
+    if caps is not None:
+        telemetry["case_docs.whole_file_caps"] = list(caps)
+    if file_ref_docs is not None and caps is None:
+        telemetry["case_docs.file_refs.docs"] = len(file_ref_docs)
+        telemetry["case_docs.file_refs.sections"] = sum(len(d.sections) for d in file_ref_docs)
     return lists, telemetry
 
 
@@ -1257,8 +1438,9 @@ async def run_retrieval(
     # ``planner_brief`` body, selected inside each executor's RerankerNode and
     # rendered as a <planner_brief> tag at the head of the reranker user message
     # (head placement keeps the prefix cacheable across the N concurrent calls
-    # in a turn). ``case_brief`` and ``prior_search_lessons`` still never reach a
-    # reranker. Do not "restore" the zero-blocks rule.
+    # in a turn). ``case_brief``, ``prior_search_lessons`` and
+    # ``conversation_memory`` never reach a reranker. Do not "restore" the
+    # zero-blocks rule.
     decision = deps._decision
     selected_blocks: list[ContextBlock] = _select_forwarded_blocks(
         decision, deps, include_planner_brief=True
@@ -1274,16 +1456,62 @@ async def run_retrieval(
     # once here and spliced in at the reg / case / aggregator call sites; NOT
     # part of ``selected_blocks``, so the sector_picker below never sees them.
     # A failure costs the documents, never the turn.
+    # Segmented delivery (attachment_segmentation.md §4.6.4): the segmenter is
+    # critical for both expanders and the aggregator, never for the planner —
+    # this one wait (up to its 5-minute ceiling) covers all three, which start
+    # after it. Off → ``None`` → the old first-12k builder, byte-identical.
+    # «بحث شامل» (``deps._case_doc_caps``): every document reaches the search
+    # whole, with its code-written section markers — no section selection, no wait.
+    case_document_sections: dict[str, Any] | None = None
+    case_document_sections_telemetry: dict[str, Any] = {}
+    if _whole_file_caps(deps) is None and delivery_enabled(getattr(deps, "user_id", None)):
+        try:
+            from agents.helpers import WAIT_STATUS_TEXT
+            from agents.utils.attachment_sections import wait_and_load_sections
+
+            # Every forwarded document: a long one is segmented alone, and the
+            # small files of one message are segmented together when they pass
+            # 5k between them (owner rule 2026-11-12). The helper's applies_to
+            # answers "not applicable" at once for the rest.
+            long_ids = [
+                str(d.item_id)
+                for d in forwardable_documents(getattr(deps, "attached_items", None) or [])
+                if str(getattr(d, "content_md", "") or "").strip()
+            ]
+            (
+                case_document_sections,
+                case_document_sections_telemetry,
+            ) = await wait_and_load_sections(
+                long_ids,
+                consumer="aggregator",
+                supabase=deps.supabase,
+                user_id=deps.user_id,
+                on_wait=lambda: _emit_progress(deps, "planning", WAIT_STATUS_TEXT),
+                encode=True,
+            )
+        except Exception:  # noqa: BLE001 - no sections = full text within the caps
+            logger.warning(
+                "run_retrieval: segment wait/load failed — full-text fallback",
+                exc_info=True,
+            )
+            case_document_sections = {}
+
+    # The aggregator's file refs (aggregator_file_refs.md §4.2): numbered only
+    # when the flag is on for the user, and never under «بحث موسّع».
+    file_ref_docs: list[FileRefDoc] | None = [] if _file_refs_on(deps) else None
     try:
         case_document_blocks, case_docs_telemetry = _build_case_document_lists(
-            decision, deps
+            decision, deps, case_document_sections, file_ref_docs=file_ref_docs
         )
+        if case_docs_telemetry and case_document_sections_telemetry:
+            case_docs_telemetry.update(case_document_sections_telemetry)
     except Exception:  # noqa: BLE001 - forwarding is additive; retrieval must run
         logger.warning(
             "run_retrieval: case_document blocks failed — forwarding none",
             exc_info=True,
         )
         case_document_blocks, case_docs_telemetry = {}, {}
+        file_ref_docs = None
     if case_docs_telemetry:
         logger.info(
             "run_retrieval: case_documents count=%d full_text case=%s reg=%s "
@@ -1335,6 +1563,7 @@ async def run_retrieval(
         enable_planner=False,
         context_blocks=selected_blocks,
         case_document_blocks=case_document_blocks,
+        case_document_file_refs=list(file_ref_docs or []),
         conversation_id=getattr(deps, "conversation_id", "") or "",
         # Live progress sink — the SAME callback the planner's logger fires
         # (PlannerDeps.emit_sse). None outside a real dispatch → guarded no-op.

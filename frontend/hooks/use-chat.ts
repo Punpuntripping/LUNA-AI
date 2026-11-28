@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { messagesApi } from "@/lib/api";
 import { useChatStore } from "@/stores/chat-store";
+import { useSidebarStore } from "@/stores/sidebar-store";
 import { useEduStore } from "@/stores/edu-store";
 import { useInstallNudgeStore } from "@/stores/install-nudge-store";
 import { messageKeys } from "@/hooks/use-messages";
@@ -9,7 +10,9 @@ import { conversationKeys } from "@/hooks/use-conversations";
 import { workspaceKeys } from "@/hooks/use-workspace";
 import { isMobileViewport } from "@/hooks/use-media-query";
 import { parseNextSteps } from "@/lib/next-steps";
+import { CHAT_SHARE_FOR_OUTPUTS, opensWithNarrowChat } from "@/lib/workspace-split";
 import { parseTemplatesUsed } from "@/lib/templates-used";
+import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
 // Chat-depth analytics (product_analytics §3b). Every call below is
 // fire-and-forget and individually guarded inside the tracker — a tracking
 // failure must never touch the stream (T9).
@@ -37,8 +40,11 @@ import type {
   SSEDuplicate,
   SSEQuotaExceeded,
   SSEParallelLimit,
+  SSEDeepSearchGated,
+  SSEPaidFeatureGated,
   SSEAgentProgress,
   SSEStatus,
+  SSEOcrProgress,
   SSEAgentRunStarted,
   SSEAgentRunFinished,
   SSEAgentQuestion,
@@ -59,6 +65,12 @@ interface SendMessageParams {
   conversationId: string;
   content: string;
   caseId?: string | null;
+  /**
+   * «بحث شامل» plan-card button: `content` is then the button's label. The
+   * send carries no composer attachments and, if refused, puts nothing back
+   * in the composer (the card's buttons come back instead).
+   */
+  planChoice?: PlanChoicePayload | null;
 }
 
 interface RegenerateParams {
@@ -80,6 +92,32 @@ interface RetryParams {
   caseId?: string | null;
 }
 
+interface ResendLastParams {
+  conversationId: string;
+  caseId?: string | null;
+}
+
+/** Resolves once this conversation has no live stream (or after `timeoutMs`). */
+function waitForStreamEnd(
+  conversationId: string,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const streaming = () =>
+    useChatStore.getState().streams[conversationId]?.isStreaming ?? false;
+  if (!streaming()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const unsubscribe = useChatStore.subscribe(() => {
+      if (!streaming()) finish();
+    });
+  });
+}
+
 interface UseSendMessageReturn {
   sendMessage: (params: SendMessageParams) => Promise<void>;
   /** Stop THIS conversation's stream (other conversations keep streaming). */
@@ -90,6 +128,8 @@ interface UseSendMessageReturn {
   editAndResend: (params: EditAndResendParams) => Promise<void>;
   /** Re-sends a failed message using its original content */
   retryMessage: (params: RetryParams) => Promise<void>;
+  /** Re-sends the conversation's latest user message as a new turn */
+  resendLastUserMessage: (params: ResendLastParams) => Promise<void>;
 }
 
 /**
@@ -108,7 +148,7 @@ export function useSendMessage(): UseSendMessageReturn {
 
   const runSend = useCallback(
     async (
-      { conversationId, content }: SendMessageParams,
+      { conversationId, content, planChoice }: SendMessageParams,
       sendId: number,
       initialRunToken: number | null,
     ) => {
@@ -137,8 +177,13 @@ export function useSendMessage(): UseSendMessageReturn {
       // any upload is in flight). Failed / cancelled files contribute
       // no attachment_ids — we silently drop them so the message still
       // sends with whatever made it through.
-      const { pendingFiles, pendingBlogs, pendingLibraryItems } =
-        useChatStore.getState();
+      //
+      // A plan-card button answers the card — it never carries (or releases)
+      // the chips the user may have staged in the composer meanwhile.
+      const composer = useChatStore.getState();
+      const pendingFiles = planChoice ? [] : composer.pendingFiles;
+      const pendingBlogs = planChoice ? [] : composer.pendingBlogs;
+      const pendingLibraryItems = planChoice ? [] : composer.pendingLibraryItems;
       const attachmentIds: string[] = pendingFiles
         .filter((pf) => pf.uploadStatus === "completed" && pf.itemId)
         .map((pf) => pf.itemId as string);
@@ -174,7 +219,7 @@ export function useSendMessage(): UseSendMessageReturn {
           : pf.mimeType.startsWith("image/")
             ? "image"
             : "file") as "pdf" | "image" | "file",
-        filename: pf.name,
+        filename: pf.displayName ?? pf.name,
         file_size: pf.size,
         kind: "attachment" as const,
       }));
@@ -239,6 +284,17 @@ export function useSendMessage(): UseSendMessageReturn {
       const messageContent = content || (optimisticAttachments.length > 0 ? "مرفق" : "");
       if (!messageContent) return;
 
+      // A plan-card answer looks like the row the backend saves for it
+      // ({kind: "agent_answer", run_id, plan_choice}) — the bubble shows
+      // «(جواب)» and a failed send can be retried with the same choice.
+      const optimisticMetadata: Message["metadata"] = planChoice
+        ? {
+            kind: "agent_answer",
+            run_id: planChoice.run_id,
+            plan_choice: planChoice.option,
+          }
+        : undefined;
+
       // 1. Create optimistic user message
       const optimisticId = `optimistic-${Date.now()}`;
       const optimisticMessage: Message = {
@@ -251,6 +307,7 @@ export function useSendMessage(): UseSendMessageReturn {
         // Window C: user messages never carry artifact_ids; explicit so the
         // shape stays consistent with backend MessageResponse.
         artifact_ids: undefined,
+        ...(optimisticMetadata ? { metadata: optimisticMetadata } : {}),
         isOptimistic: true,
       };
 
@@ -286,6 +343,11 @@ export function useSendMessage(): UseSendMessageReturn {
       let analyticsRunToken = initialRunToken;
 
       let assistantMessageId: string | null = null;
+      // «بحث شامل»: its reports land one by one, each the moment its search
+      // ends. The first one opens; later ones only join the list, so the pane
+      // never jumps away from the report being read. The merged answer
+      // (subtype extended_synthesis) always opens, on full page.
+      let extendedReportOpened = false;
       // Layer 2: flips true once the backend confirms the run is committed
       // (message_start arrives → user row saved, placeholder created, slot
       // reserved). After that, a dropped stream must NOT re-POST — the run
@@ -304,6 +366,7 @@ export function useSendMessage(): UseSendMessageReturn {
 
       const sendOptions = {
         attachment_ids: attachmentIds.length ? attachmentIds : undefined,
+        plan_choice: planChoice ?? undefined,
       };
 
       // Retry loop: attempt SSE connection up to (1 + maxReconnectAttempts) times.
@@ -524,6 +587,7 @@ export function useSendMessage(): UseSendMessageReturn {
                 payload.user_message_id,
                 messageContent,
                 optimisticAttachments,
+                optimisticMetadata,
               );
               // Start streaming the assistant message into THIS
               // conversation's slot — other conversations never see it.
@@ -576,7 +640,9 @@ export function useSendMessage(): UseSendMessageReturn {
               // public funnel's `quota_blocked`, not a chat-depth event.
               noteRunAborted(analyticsRunToken);
               removeOptimisticMessage(qc, conversationId, optimisticId);
-              if (content) {
+              // A plan-card click was never typed: its buttons come back
+              // (the card is the latest row again) — nothing to put back.
+              if (content && !planChoice) {
                 useChatStore
                   .getState()
                   .injectComposerText(content, conversationId);
@@ -601,7 +667,7 @@ export function useSendMessage(): UseSendMessageReturn {
               const payload = data as SSEParallelLimit;
               noteRunAborted(analyticsRunToken);
               removeOptimisticMessage(qc, conversationId, optimisticId);
-              if (content) {
+              if (content && !planChoice) {
                 useChatStore
                   .getState()
                   .injectComposerText(content, conversationId);
@@ -609,6 +675,32 @@ export function useSendMessage(): UseSendMessageReturn {
               useChatStore.getState().finishStreaming(conversationId);
               useChatStore.getState().setNotice(conversationId, {
                 kind: "parallel_limit",
+                info: payload,
+              });
+              break;
+            }
+            case "deep_search_gated": {
+              // The plan gate refused to START a deep search (migration 197).
+              // NOT a refused send: the turn is saved and the Arabic refusal
+              // streams in as ordinary tokens, then `done` — so the optimistic
+              // message, the stream and the composer are all left alone. Only
+              // the upgrade offer rides here (QuotaBanner renders it).
+              // `message_start` already ran `startStreaming`, which clears
+              // notices, so this one survives until the next send.
+              const payload = data as SSEDeepSearchGated;
+              useChatStore.getState().setNotice(conversationId, {
+                kind: "deep_search_gated",
+                info: payload,
+              });
+              break;
+            }
+            case "paid_feature_gated": {
+              // A paid-only feature was refused (owner 2026-11-25). Like
+              // `deep_search_gated` the turn is saved and the reply streams in
+              // as tokens; this only carries the upgrade offer to QuotaBanner.
+              const payload = data as SSEPaidFeatureGated;
+              useChatStore.getState().setNotice(conversationId, {
+                kind: "paid_feature_gated",
                 info: payload,
               });
               break;
@@ -643,6 +735,21 @@ export function useSendMessage(): UseSendMessageReturn {
                   .getState()
                   .sealDeepSearchSummary(conversationId, assistantMessageId);
               }
+              break;
+            }
+            case "ocr_progress": {
+              // The OCR step before the answer (ocr_page_budget.md): while it
+              // runs the typing indicator says «ريحان يستخرج المستندات». The
+              // notices are persisted on the reply (metadata.ocr_notices) and
+              // render with the bubble once it lands.
+              const payload = data as SSEOcrProgress;
+              useChatStore
+                .getState()
+                .setExtractingDocuments(
+                  conversationId,
+                  payload.phase === "extracting",
+                  payload.stage,
+                );
               break;
             }
             case "status": {
@@ -794,10 +901,39 @@ export function useSendMessage(): UseSendMessageReturn {
               // off the answer they are reading — with no back button to undo
               // it. Discovery is covered either way: the assistant bubble
               // renders its «افتح التحليل …» chip the moment the run seals.
-              if (!isMobileViewport()) {
-                useChatStore
-                  .getState()
-                  .openWorkspaceItem(conversationId, payload.item_id);
+              // «النصوص المثبّتة» is supporting material, written while the
+              // search is still running: opening it would take the pane the
+              // report is about to open in. It shows in the list and as a chip.
+              const chat = useChatStore.getState();
+              const shamilReport =
+                (chat.streams[conversationId]?.deepSearchProgress?.searches ?? null) !== null &&
+                payload.subtype !== "extended_synthesis";
+              const laterShamilReport = shamilReport && extendedReportOpened;
+              if (shamilReport) extendedReportOpened = true;
+              if (
+                !isMobileViewport() &&
+                payload.kind !== "pinned_texts" &&
+                !laterShamilReport
+              ) {
+                const paneWasOpen =
+                  chat.workspaceByConversation[conversationId]?.isOpen ?? false;
+                // A legal analysis, «بحث شامل» or writer output gets the room:
+                // chat at 25% (owner 2026-11-27). Before the open, so a pane
+                // that mounts now starts at that split.
+                if (opensWithNarrowChat(payload.kind, payload.subtype)) {
+                  chat.requestChatShare(CHAT_SHARE_FOR_OUTPUTS);
+                }
+                chat.openWorkspaceItem(conversationId, payload.item_id);
+                // The turn's first item opens the pane: fold the sidebar so
+                // the chat and the item share the page (owner 2026-11-27).
+                // Only for the conversation on screen — a run finishing in
+                // another conversation leaves the sidebar alone.
+                if (
+                  !paneWasOpen &&
+                  window.location.pathname === `/chat/${conversationId}`
+                ) {
+                  useSidebarStore.getState().setOpen(false);
+                }
               }
               break;
             }
@@ -1051,6 +1187,17 @@ export function useSendMessage(): UseSendMessageReturn {
       const failedMsg = messages.find((m) => m.message_id === messageId);
       if (!failedMsg) return;
 
+      // A failed plan-card click retries as the same choice (its optimistic
+      // row carries {run_id, plan_choice}, see runSend).
+      const meta = failedMsg.metadata;
+      const option = meta?.plan_choice;
+      const planChoice: PlanChoicePayload | null =
+        meta?.kind === "agent_answer" &&
+        typeof meta.run_id === "string" &&
+        (option === "plan" || option === "cheaper" || option === "ordinary")
+          ? { run_id: meta.run_id, option }
+          : null;
+
       // Remove the failed message from cache before re-sending
       qc.setQueryData<{
         pages: MessageListResponse[];
@@ -1066,12 +1213,49 @@ export function useSendMessage(): UseSendMessageReturn {
         };
       });
 
-      await sendMessage({ conversationId, content: failedMsg.content, caseId });
+      await sendMessage({
+        conversationId,
+        content: failedMsg.content,
+        caseId,
+        planChoice,
+      });
     },
     [sendMessage, getMessagesFromCache, qc]
   );
 
-  return { sendMessage, stopStreaming, regenerateMessage, editAndResend, retryMessage };
+  /**
+   * Resend after a deep-search refusal. Unlike a points block, that turn was
+   * saved and answered, so the message is in the thread and not in the composer.
+   * Waits out the refusal's stream, because a fast tap can land before `done`
+   * and the backend absorbs a send while a run is live. Same shape as
+   * `regenerateMessage`: the earlier turn stays in history.
+   */
+  const resendLastUserMessage = useCallback(
+    async ({ conversationId, caseId }: ResendLastParams) => {
+      await waitForStreamEnd(conversationId);
+      const messages = getMessagesFromCache(conversationId);
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === "user") {
+          await sendMessage({
+            conversationId,
+            content: messages[i].content,
+            caseId,
+          });
+          return;
+        }
+      }
+    },
+    [sendMessage, getMessagesFromCache]
+  );
+
+  return {
+    sendMessage,
+    stopStreaming,
+    regenerateMessage,
+    editAndResend,
+    retryMessage,
+    resendLastUserMessage,
+  };
 }
 
 // -----------------------------------------------
@@ -1219,6 +1403,7 @@ function reinstateUserMessage(
   realId: string,
   content: string,
   attachments: Attachment[],
+  metadata?: Message["metadata"],
 ): void {
   qc.setQueryData<{ pages: MessageListResponse[]; pageParams: (string | undefined)[] }>(
     messageKeys.list(conversationId),
@@ -1253,6 +1438,7 @@ function reinstateUserMessage(
         attachments,
         created_at: new Date().toISOString(),
         artifact_ids: undefined,
+        ...(metadata ? { metadata } : {}),
       };
       const pages = base.pages.length ? base.pages : [{ messages: [], has_more: false }];
       const newPages = [...pages];

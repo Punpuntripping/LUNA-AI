@@ -1,11 +1,18 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { AgentFamily, SSEAgentProgress, SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
+import type {
+  AgentFamily,
+  SSEAgentProgress,
+  SSEDeepSearchGated,
+  SSEParallelLimit,
+  SSEQuotaExceeded,
+} from "@contracts";
 
 import {
   applyProgress,
   applyStatus,
+  isSealable,
   sealSummary,
   type DeepSearchProgressState,
   type DeepSearchSummary,
@@ -53,10 +60,14 @@ export interface ParkedRun {
   progress: DeepSearchProgressState | null;
 }
 
+/** `deep_search_gated` (web parity, migration 197) is the only kind set on a
+ *  turn that was ANSWERED — the plan gate's refusal is the saved reply; the
+ *  banner just repeats why. The rest are refused sends. */
 export type ChatNotice =
   | { kind: "quota"; info: SSEQuotaExceeded }
   | { kind: "parallel_limit"; info: SSEParallelLimit }
-  | { kind: "duplicate"; detail: string };
+  | { kind: "duplicate"; detail: string }
+  | { kind: "deep_search_gated"; info: SSEDeepSearchGated };
 
 export type AutoOpenKind = "agent_search" | "agent_writing";
 
@@ -273,7 +284,7 @@ export function createStreamStore(opts: StreamStoreOptions = {}): StreamStore {
       const cur = getState().streams[conversationId];
       if (!cur || cur.sendId !== sendId || !messageId) return;
       const run = cur.progress ?? cur.sealable;
-      if (!run) return;
+      if (!isSealable(run)) return;
       setState((s) => ({ summaries: { ...s.summaries, [messageId]: sealSummary(run, now()) } }));
     },
 
@@ -294,7 +305,7 @@ export function createStreamStore(opts: StreamStoreOptions = {}): StreamStore {
       setState((s) => ({
         parked: without(s.parked, conversationId),
         summaries:
-          seal && run.progress && !s.summaries[assistantMessageId]
+          seal && isSealable(run.progress) && !s.summaries[assistantMessageId]
             ? { ...s.summaries, [assistantMessageId]: sealSummary(run.progress, now()) }
             : s.summaries,
       }));

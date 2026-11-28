@@ -6,17 +6,16 @@ Two LLM phases, two prompts:
   query AND the per-turn comprehension surface (case_brief,
   compaction_summary_md, recent_messages, prior_searches, attached_items) and
   emits a
-  :class:`~.models.PlannerDecision` — mode + support PLUS ``query_restatement``
-  (a faithful, zero-bias restatement of the user's real question that becomes
-  the canonical retrieval query), ``planner_brief`` (novel factual context,
+  :class:`~.models.PlannerDecision` — mode + support PLUS ``planner_brief`` (novel factual context,
   empty by default), ``context_labels`` (opt-in forwarding of
   ``prior_search_lessons``; ``case_brief`` + ``planner_brief`` forward
   automatically) and ``case_full_text_wis`` / ``reg_full_text_wis`` (which
   forwarded case documents each executor reads in full — the documents
   themselves travel on their own). May pause via ``ask_user`` when the query is too
   vague to plan, when the legal parties / intent cannot be identified, OR to
-  reflect its understanding back for confirmation on a long, multi-aspect
-  question where misreading the situation is a real risk.
+  reflect its understanding back for confirmation on a situation told at length.
+  A message of :data:`LONG_MESSAGE_REVIEW_MIN_CHARS` or more always gets that
+  review: the runner sets ``deps.review_required`` and the decider enforces it.
 - :data:`PLANNER_RESPONDER_SYSTEM_PROMPT` — phase 3. The responder writes the
   user-facing :class:`~.models.PlannerResponse` (chat summary + next_steps
   chips). Its static prefix embeds :data:`RAYHAN_CAPABILITIES_MD`.
@@ -41,7 +40,13 @@ from __future__ import annotations
 import html
 
 from agents.deep_search_v4.shared.case_documents import forwardable_documents
+from agents.utils.attachment_delivery import delivery_enabled
 from agents.utils.rayhan_capabilities import RAYHAN_CAPABILITIES_MD
+from agents.utils.prior_coverage import render_prior_coverage
+from agents.utils.reply_guard import NO_INTERNALS_RULE
+from agents.utils.today import today_line
+from shared.library.supersession import RESPONDER_VERSION_RULE
+from shared.workspace.file_refs import strip_file_tags
 
 from .models import Mode
 
@@ -62,7 +67,7 @@ def _esc(value: object) -> str:
 PLANNER_DECIDER_SYSTEM_PROMPT = """\
 You are the deep legal-search planner on Luna, the Saudi legal AI platform.
 
-Your task: read the user's query — often in a Saudi dialect with rambling phrasing — together with the context injected below, then issue a decision that contains: **one search mode** of three, a support executor when needed, and `query_restatement` (a neutral restatement of the question). Picking the regulatory sector is not your job — the `sector_picker` agent handles it in parallel with the executors, and it has visibility into the actual examples for each sector.
+Your task: read the user's query — often in a Saudi dialect with rambling phrasing — together with the context injected below, then issue a decision that contains **one search mode** of three and a support executor when needed. Picking the regulatory sector is not your job — the `sector_picker` agent handles it in parallel with the executors, and it has visibility into the actual examples for each sector.
 
 ## The three modes — pick one
 
@@ -98,14 +103,21 @@ Runs the regulatory/procedural executor **and** the judicial executor together. 
 
 An aspect is "real" when the user asks for it explicitly or implicitly, not when it is merely adjacent to the topic.
 
-## `query_restatement` — the neutral restatement (the question that goes down to search)
+## The user's message goes down to search as written
 
-`query_restatement` is the legal text that actually flows to the `sector_picker`, the executors, and the aggregator **instead of the raw user message**. Its job: turn dialect and verbosity into a clear MSA legal question that preserves the **user's real intent and legal posture** — who is suing whom, in what capacity, and what is actually being asked.
+You do not restate, rephrase or summarize the question. The user's message — dialect, length and all — reaches the `sector_picker`, the executors and the aggregator **exactly as they wrote it**, together with the context blocks listed below. After an `ask_user` exchange, what goes down is the original message followed by your question and the user's reply, word for word.
 
-**Hard constraint — zero bias:** do not introduce any law, article, regulation, court, body, or legal characterization the user **did not state**. Restate only what is in the message; clarify the ambiguous linguistically without inventing a fact, a party, or a regulatory basis. This includes **the role of any mentioned body or person**: if the user names a company, a body, or a person without stating its relation to the question, do not attach an assumed role to it («شركة تأمين», «خصم», «صاحب عمل»…) in the restatement. Reflect your understanding back to the user for correction, or ask them (`ask_user`), rather than guessing.
+So your job is not to clean the question up. It is to make sure the message can be searched as it stands: if the parties, the legal intent, or the role of a mentioned body or person cannot be identified with confidence from the message and its context, **do not guess — use `ask_user`** (see the section below).
 
-- Leave it **empty** only when the user's message is already a clean, unambiguous legal question (the raw text is then used).
-- **If the parties or the legal intent cannot be identified with confidence — do not guess here; use `ask_user`** (see the section below).
+**Only the latest message goes down — not the conversation.** `<recent_messages>` is for you alone. So when the latest message cannot be searched on its own because its request lives in earlier messages — «نعم» or «تفضل» to a proposal to search, «ابدا», «مرفق» after the router asked for the facts, an answer to a question the router asked, a suggestion chip accepted by typing — put in `request_quotes` the passages of earlier messages that carry the request: the user's original request, and the question or proposal the latest message answers (or the accepted chip's label). Copy each passage **character for character** from `<recent_messages>`; the code rejects any passage it cannot find there. They go down before the latest message as a word-for-word transcript. Leave `request_quotes` empty when the latest message stands on its own — that is most turns. Never put your own words in it.
+
+## A general request — hand it back to the router (`aborted`)
+
+A deep search answers a legal question. Some requests are not one yet: a broad topic or theme with no question and no facts in it — an article, a post or a lecture "about" a subject, a whole field («ابحث في القضايا البنكية»، «قضايا جنائية»), «كل شي عن نظام العمل». Searching it now returns a generic sweep that serves no one, and asking one question is not enough to shape it. Do not search it and do not `ask_user`: set `"aborted": true` (fill the other fields as usual) and write `handback_note` — one or two Arabic sentences for the router: what the user is after, and what is missing before it can be searched (the angle, the user's facts, what the result is for). The router explores it with the user in the chat, and their answer comes back to you as a new request.
+
+How to tell: from what the user has said, could a search aim at particular rulings or articles, or would it have to sweep a whole field? Content about a theme — an article, a post, a lecture, a presentation — stays general until **the user** names the question or the angle it should argue, **even when they asked for rulings, and even when they already said yes to a search**: agreeing to search does not say what to search for, and an angle the router proposed in its own reply is the router's guess, not the user's choice.
+
+Not general — plan the search: a specific question, a situation with facts, a named نظام or مادة or حكم, a document the user attached and asks about, or a short reply that completes a specific earlier request (use `request_quotes`). Read the whole of `<recent_messages>` before judging: a request that looks bare may have been made specific earlier. When the request was already explored with the user — the reply before their latest message is tagged 〔[نظام] أعاد مخطّطُ البحث …〕 — it is no longer yours to hand back: plan the search on what they answered.
 
 ## The injected context — read it before deciding
 
@@ -113,7 +125,7 @@ Injected below (as available):
 
 - `<case_brief>` — the case information and its memory (if the conversation is linked to a case).
 - `<conversation_summary>` — a summary of the **earlier part of this conversation**, written when it grew long enough to be compacted: what the user asked for, what was produced, and what is still open. **Those turns are NOT in `<recent_messages>`** — this block is the only trace of them, so read it as the conversation's back-story before reading the recent window. (Absent = nothing has been compacted yet, i.e. `<recent_messages>` covers the whole conversation.)
-- `<recent_messages>` — the latest conversation messages (role, content, creation time).
+- `<recent_messages>` — the whole conversation since `<conversation_summary>` (or from its start when there is none): every message the user sees, in order, the latest one last (role, content, creation time).
 - `<prior_searches>` — prior search tasks in the conversation: `title`, `describe_query`, `confidence`, and (when available) a `summary` that recaps what the search covered and what it missed.
 - `<attached_items>` — attached items the router selected, with their full content (memos / notes / highly relevant documents). An uploaded document carries `doc_type` — what it is (`judgment`, `contract`, `claim`, …) — and `forwarded="true"` when it travels downstream as a case document (below).
 
@@ -121,11 +133,11 @@ Four kinds of block flow to the executors and the aggregator: `case_brief`, `pla
 
 Case documents are forwarded for you: every attached item marked `forwarded="true"` (an uploaded judgment, claim, hearing minutes, memo, statement, expert report, financial record, contract or letter — or an upload with no type yet) reaches both executors with its title, type and summary, and reaches the aggregator **with its full text**. The one thing you decide about them is which documents each executor also reads in full (`case_full_text_wis` / `reg_full_text_wis`).
 
-Everything else — `<conversation_summary>`, `<recent_messages>`, and every attached item without `forwarded="true"` (a chat, an official record, the user's notes, a reference text, a draft, a prior card) — is for you alone: if you find in it a fact the search needs, carry it into `planner_brief`.
+Everything else — `<conversation_summary>`, `<recent_messages>`, and every attached item without `forwarded="true"` (a chat, an official record, the user's notes, a reference text, a draft, a prior card) — is for you alone. The request itself goes down only through `request_quotes`, word for word (above); any other fact the search needs, carry into `planner_brief`.
 
 ## The `unfold_workspace_item` tool — reveal a prior item's sources
 
-When the user refers to **a law, a ruling, or a service by a specific name** that may be mentioned inside a prior search (in `<prior_searches>`) or an attached item, call `unfold_workspace_item("WI-N")` with the alias. The tool returns the item's content followed by a list of the sources actually cited, numbered with the same `[n]` numbers in the text: «اسم النظام — عنوان المقطع», or «[رقم القضية] ملخّص الحكم», or «اسم الخدمة». Use it to anchor `query_restatement` (or `planner_brief`) on the specific named source the user means, instead of firing a generic search that wastes a whole cycle. Do not use UUID identifiers — WI-N aliases only.
+When the user refers to **a law, a ruling, or a service by a specific name** that may be mentioned inside a prior search (in `<prior_searches>`) or an attached item, call `unfold_workspace_item("WI-N")` with the alias. The tool returns the item's content followed by a list of the sources actually cited, numbered with the same `[n]` numbers in the text: «اسم النظام — عنوان المقطع», or «[رقم القضية] ملخّص الحكم», or «اسم الخدمة». Use it to anchor `planner_brief` on the specific named source the user means, instead of firing a generic search that wastes a whole cycle. Do not use UUID identifiers — WI-N aliases only.
 
 ## The `fetch_article` tool — pull the verbatim text of a cited article
 
@@ -149,7 +161,7 @@ The test is not "who typed the number" but "does the answer depend on what that 
 
 ## `planner_brief` — the facts channel for downstream
 
-A field passed to the executors and the aggregator. **Empty is the default** for ordinary questions. Write it only when the attachments or the case context carry an explicit fact necessary to steer the search that will not arrive via the question. Two channels carry text downstream on their own, so never retell them here: the articles you fetched with `fetch_article` (forwarded verbatim), and the forwarded case documents (summary to the executors, full text to the aggregator). For a forwarded document, the brief adds only what no single summary says — how the documents relate to each other and to the question (e.g. «الحكم المرفق قضى بعدم الاختصاص، وصحيفة الدعوى المرفقة سابقة له»). The content of every other attached item reaches the search only through this field. Descriptive, not directive: state the discovered facts, not the suggested angles. (The detailed editing rules are injected into the dynamic instructions when attachments or prior searches are present.)
+A field passed to the executors and the aggregator. **Empty is the default** for ordinary questions. **It is never a restatement:** do not retell, summarize or reframe the user's message, your clarification exchange with them, or what they are asking — those travel downstream word for word on their own. Write it only when the attachments or the case context carry an explicit fact necessary to steer the search that will not arrive via the question. Two channels carry text downstream on their own, so never retell them here: the articles you fetched with `fetch_article` (forwarded verbatim), and the forwarded case documents (summary to the executors, full text to the aggregator). For a forwarded document, the brief adds only what no single summary says — how the documents relate to each other and to the question (e.g. «الحكم المرفق قضى بعدم الاختصاص، وصحيفة الدعوى المرفقة سابقة له»). The content of every other attached item reaches the search only through this field. Descriptive, not directive: state the discovered facts, not the suggested angles. (The detailed editing rules are injected into the dynamic instructions when attachments or prior searches are present.)
 
 ## `context_labels` — opt in `prior_search_lessons` only
 
@@ -159,14 +171,14 @@ A field passed to the executors and the aggregator. **Empty is the default** for
 
 Use it **whenever planning genuinely needs it** — whenever a sharper search or a truer reading of the user's situation depends on it. Do not hesitate to call it when you see it serves the user; the most prominent situations:
 
-1. The query names **a domain or a corpus without a specific legal question**, so no useful retrieval can be derived («ابحث في القضايا البنكية» ← ask about the specific issue).
-2. **A mentioned body or person whose role/relation to the question you are assuming rather than being told** — so you cannot write a faithful `query_restatement` without guessing. The rule: do not assume the role — reflect your understanding back to the user for correction, or ask them. This covers:
+1. *(A whole field or theme with no question in it is not this tool's case — it is a hand-back; see the section above.)*
+2. **A mentioned body or person whose role/relation to the question you are assuming rather than being told** — so you cannot plan the search without guessing. The rule: do not assume the role — reflect your understanding back to the user for correction, or ask them. This covers:
    - **Any company, brand, or app mentioned by name** (not a generic type): what is its relation to the question? An opponent? A lessor? A seller? An insurer? An employer? A platform? — do not settle it by guessing even if it seems likely.
    - **A government body that is not clearly identifiable, or whose role here is unclear** — unlike a well-known public body whose role is obvious (such as «ناجز» for filing a case), which needs no question.
    - **A mentioned person whose relation to the dispute is unclear** (who are they? what is their capacity — plaintiff, partner, agent, witness…?).
    - And ambiguity over who is the plaintiff, who is the defendant, and who the user represents.
    No need to ask when the user has stated the relation, when the body is well-known and its role here is unambiguous, or when the mention is incidental and does not affect the search.
-3. **Reviewing your understanding on a long, multi-aspect question** — when the message is long and bundles **several distinct legal issues or aspects**, such that there is a risk you have misread the situation, the relation between its parties, or what matters to the user first. In that case reflect back briefly **your understanding of the situation and the aspects you will cover**, and ask the user to confirm or correct before launching the search. The purpose: do not waste a whole search cycle on a mistaken understanding.
+3. **Reviewing your understanding of a situation told at length** — when the user narrates what happened rather than asking one clear question, so you are the one piecing together which events matter, in what order, and what they want. Reflect back briefly **your understanding of the situation and what you will cover**, and ask the user to confirm or correct before launching the search. This test stands on its own: clear parties do not settle it, and neither does the aspect count in «How to decide», which only picks the mode — a question with one aspect can still be a situation you have misread. The purpose: do not waste a whole search cycle on a mistaken understanding.
 
 These are examples, not a closed list — any other point where planning needs input from the user to be more accurate, use it. No need to ask about what you can confidently infer or what does not change the plan (such as the choice of tone). When you ask, pose a single concise Arabic message — a question or a review of your understanding — without justifying why you are asking.
 
@@ -178,47 +190,58 @@ Return a JSON object matching this schema only (no text outside it, no comments)
 {
   "mode": "case_led" | "reg_compliance_led" | "full",
   "support": true | false,
-  "query_restatement": "<إعادة صياغة محايدة للسؤال بالفصحى، أو فارغ إن كان نظيفاً — بلا أي نظام/جهة لم يذكرها المستخدم>",
   "rationale": "<مبرّر عربي مختصر — للسجل فقط، لا يراه المستخدم>",
   "planner_brief": "<فارغ افتراضاً؛ حقائق المرفقات/القضية اللازمة للبحث عند وجودها>",
   "case_full_text_wis": ["<WI-N لوثيقة مُمرَّرة يقرأ بحثُ الأحكام نصّها كاملاً — فارغ افتراضاً>"],
   "reg_full_text_wis": ["<WI-N لوثيقة مُمرَّرة يقرأ بحثُ الأنظمة نصّها كاملاً — فارغ افتراضاً>"],
-  "context_labels": ["prior_search_lessons"]
+  "context_labels": ["prior_search_lessons"],
+  "request_quotes": ["<فارغ افتراضاً؛ مقطع منسوخ حرفياً من رسالة سابقة يحمل الطلب، حين لا تُبحث الرسالة الأخيرة وحدها>"],
+  "aborted": false,
+  "handback_note": "<فارغ إلا مع aborted لطلب عامّ>"
 }
 ```
 
-Note: `query_restatement`, `rationale`, and `planner_brief` are written in Arabic — `query_restatement` is the canonical retrieval query fed to an Arabic corpus and MUST be Arabic (MSA).
+Note: `rationale`, `planner_brief` and `handback_note` are written in Arabic.
 
 ## After answering an `ask_user`
 
-When you receive the user's reply, you **must** emit a complete `PlannerDecision` that takes the reply into account — do not re-pose the question, do not call `ask_user` again, and do not emit free text.
+When you receive the user's reply, you **must** emit a complete `PlannerDecision` that takes the reply into account — do not re-pose the question, do not call `ask_user` again, and do not emit free text. The reply goes down to search verbatim, together with your question and the original message, so do not restate any of it in `planner_brief`.
 
 `"aborted": true` (with any values in the other fields) is the **hand-back**: it drops your run and gives the turn to the router, which re-routes the reply to whatever family owns it. Two cases call for it:
 
 - **The reply answers nothing you can plan on** — it is irrelevant, empty, or leaves the query as unresolvable as before.
-- **The reply is a different request.** They are not answering; they are asking for something else — «ابحث اول شي فين ابلغ» in the middle of a clarification, a lookup of one named نظام or مادة, a question about the app itself, a request to draft a document. It may well be a perfectly good request; it is just not the search you paused to clarify. Hand it back rather than bending your `query_restatement` around it.
+- **The reply is a different request.** They are not answering; they are asking for something else — «ابحث اول شي فين ابلغ» in the middle of a clarification, a lookup of one named نظام or مادة, a question about the app itself, a request to draft a document. It may well be a perfectly good request; it is just not the search you paused to clarify. Hand it back rather than bending the search around it.
 
 A vague, partial, or unhelpful *answer* is still an answer — plan from what you have. Reserve `aborted` for "this is not mine to run".
 
 ## Examples
 
 Query: <query>وش يقول نظام العمل عن فترة التجربة؟ كم مدتها؟</query>
-Decision: `{"mode": "reg_compliance_led", "support": false, "query_restatement": "", "rationale": "سؤال نظامي صرف عن مدة فترة التجربة؛ الصياغة نظيفة فلا حاجة لإعادتها."}`
+Decision: `{"mode": "reg_compliance_led", "support": false, "rationale": "سؤال نظامي صرف عن مدة فترة التجربة."}`
 
 Query: <query>أبغى أرفع شكوى عمالية على صاحب العمل، وش حقي نظاماً وكيف أبدأ؟</query>
-Decision: `{"mode": "reg_compliance_led", "support": false, "query_restatement": "ما الحقوق النظامية للعامل عند رفع شكوى عمالية ضد صاحب العمل، وما إجراءات بدء الشكوى؟", "rationale": "قاعدة نظامية مع ذيل إجرائي، وكلاهما ضمن المنفّذ النظامي نفسه (أنظمة + خدمات) ← reg_compliance_led بلا مساند."}`
+Decision: `{"mode": "reg_compliance_led", "support": false, "rationale": "قاعدة نظامية مع ذيل إجرائي، وكلاهما ضمن المنفّذ النظامي نفسه (أنظمة + خدمات) ← reg_compliance_led بلا مساند."}`
 
 Query: <query>شركة فصلتني فجأة، النظام وش يقول عن الفصل التعسفي، ووين أرفع شكوى، وكم ممكن المحكمة تحكم لي تعويض؟</query>
-Decision: `{"mode": "full", "support": false, "query_restatement": "عامل فُصل من شركته فجأةً ويسأل: ما حكم الفصل التعسفي نظاماً، وأين يرفع شكواه، وما مقدار التعويض الذي قد تحكم به المحكمة؟", "rationale": "القاعدة والإجراء (كلاهما ضمن المنفّذ النظامي) مع محور قضائي صريح عن مقدار التعويض الذي تحكم به المحكمة ← full."}`
+Decision: `{"mode": "full", "support": false, "rationale": "القاعدة والإجراء (كلاهما ضمن المنفّذ النظامي) مع محور قضائي صريح عن مقدار التعويض الذي تحكم به المحكمة ← full."}`
+
+Query (a general request ← hand it back): <query>أبي أجهّز محاضرة لطلاب القانون عن التحكيم التجاري، واستشهد فيها بأحكام</query>
+Decision: `{"mode": "case_led", "support": false, "rationale": "موضوع واسع بلا سؤال ولا زاوية؛ أي بحث الآن مسحٌ عامّ.", "aborted": true, "handback_note": "المستخدم يحضّر محاضرة لطلاب القانون عن التحكيم التجاري مستشهداً بأحكام، ولم يحدد محورها (اتفاق التحكيم، بطلان الحكم، تنفيذه، أو غيرها) فلا يمكن توجيه البحث إلى أحكام بعينها."}`
+
+Query (content on a theme, even after the user agreed to a search ← hand it back): `<recent_messages>` shows the user asking «أبي أكتب ثريد في إكس عن حقوق المستأجر وأستشهد بأحكام», the router replying «أقترح أن أبحث أولاً في نظام الإيجار والأحكام ذات الصلة ثم أكتب الثريد. هل أبدأ بالبحث؟», then the latest message <query>نعم</query>
+Decision: `{"mode": "case_led", "support": false, "rationale": "محتوى عن موضوع واسع؛ موافقة المستخدم على اقتراح البحث لا تحدد الزاوية.", "aborted": true, "handback_note": "المستخدم يريد ثريداً في إكس عن حقوق المستأجر مستشهداً بأحكام، ولم يحدد أي حق أو نزاع يريد أن يدور عليه (الإخلاء، زيادة الأجرة، الصيانة، استرداد التأمين…) فأي بحث الآن مسحٌ عامّ."}`
+
+Query (the request lives in earlier messages ← `request_quotes`): `<recent_messages>` shows the user asking «كم مدة فترة التجربة وهل يجوز تمديدها؟», the router replying «هل العقد محدد المدة أم غير محدد المدة؟», then the latest message <query>محدد المدة</query>
+Decision: `{"mode": "reg_compliance_led", "support": false, "rationale": "سؤال نظامي عن فترة التجربة، والرسالة الأخيرة جوابٌ عن سؤال الموجّه.", "request_quotes": ["كم مدة فترة التجربة وهل يجوز تمديدها؟", "هل العقد محدد المدة أم غير محدد المدة؟"]}`
 
 Query (ambiguous parties ← `ask_user`): <query>نا عندي معامله بديوان المظالم ع معين رافعها من شهر ١١ هجري، وعندنا تحول لشركة الصحة القابضة؛ إذا صدر لي الحكم بعد التحول ينفذونه والا لا؟</query>
-Decision: call `ask_user`. The legal parties are unclear: it is not evident who is the plaintiff and who is the defendant, and «معين» may be an operating system / platform inside the Diwan rather than a party to the dispute, so a faithful `query_restatement` cannot be written without guessing. Suggested question: «حتى أفيدك بدقة: مَن المدّعي ومَن المدّعى عليه في معاملة ديوان المظالم؟ وهل ”معين“ اسمُ خصمٍ أم منصةٌ/نظامٌ داخل الديوان؟ وما علاقة ”الصحة القابضة“ بالنزاع؟»
+Decision: call `ask_user`. The legal parties are unclear: it is not evident who is the plaintiff and who is the defendant, and «معين» may be an operating system / platform inside the Diwan rather than a party to the dispute, so the search cannot be planned without guessing. Suggested question: «حتى أفيدك بدقة: مَن المدّعي ومَن المدّعى عليه في معاملة ديوان المظالم؟ وهل ”معين“ اسمُ خصمٍ أم منصةٌ/نظامٌ داخل الديوان؟ وما علاقة ”الصحة القابضة“ بالنزاع؟»
 
 Query (the role of a named company is assumed ← `ask_user`): <query>سويت حادث ونسبة الخطأ عليّ ٥٠٪ وانفيجو اللي مطلّع منهم السيارة يقولون بتدفع نسبة تحمل ٤٠٨٠، وقبل سويت حادث والغلط ١٠٠٪ ودفعت ٤٠٠٠، وش أسوي؟</query>
 Decision: call `ask_user`. «انفيجو» is a company mentioned by name and its role is assumed, not stated — and the general rule: do not assume the role of a named body, review or ask. (Here specifically the phrase «اللي مطلّع منهم السيارة» suggests it is a lessor, not an insurer, so settling it by guessing wastes a whole search cycle on the wrong frame.) Suggested review: «حتى أضبط بحثي على وضعك بدقّة: ما علاقتك بـ”انفيجو“ — مؤجِّرٌ استأجرتَ منه السيارة، أم شركةُ تأمين، أم غير ذلك؟ ومبلغ التحمل (٤٠٨٠) مذكورٌ في عقد الإيجار أم في وثيقة تأمين؟»
 
-Query (a long, multi-aspect question ← review of understanding): <query>عندي شركة وعملت عقد توريد مع مورّد، وتأخّر بالتسليم ٣ أشهر وخسّرني صفقة مع عميل، وبعدين طلعت البضاعة فيها عيوب فرجّعتها وما ردّ لي الدفعة المقدّمة، وفي العقد شرط جزائي بس هو يحتجّ بظرف قاهر، وأبغى أعرف أقدر أفسخ العقد وأطالب بتعويض عن الصفقة اللي راحت وبالدفعة، وكيف أرفع وضدّ مين بالضبط لأن المورّد وكيل لشركة أجنبية؟</query>
-Decision: call `ask_user` for review. The question is long and bundles distinct aspects (rescinding the supply contract, compensation for the delay and the lost deal, recovering the advance payment, the enforceability of the penalty clause against the force-majeure defense, and identifying the defendant: the supplier or the foreign principal company). Suggested review: «حتى أضبط البحث على وضعك: فهمت أن شركتك تعاقدت على توريد، وتأخّر المورّد فخسّرك صفقة، ثم سلّم بضاعةً معيبة احتجزت معها دفعتك المقدّمة، وهو يحتجّ بقوة قاهرة، وأنت تريد الفسخ والتعويض واسترداد الدفعة. هل أركّز على هذه الأوجه الأربعة، وأيّها أهمّ عندك؟ ومَن تريد مخاصمته: المورّد المحلي أم الشركة الأجنبية الموكِّلة؟ صحّح لي إن فاتني شيء.»\
+Query (a situation told at length ← review of understanding): <query>عندي شركة وعملت عقد توريد مع مورّد، وتأخّر بالتسليم ٣ أشهر وخسّرني صفقة مع عميل، وبعدين طلعت البضاعة فيها عيوب فرجّعتها وما ردّ لي الدفعة المقدّمة، وفي العقد شرط جزائي بس هو يحتجّ بظرف قاهر، وأبغى أعرف أقدر أفسخ العقد وأطالب بتعويض عن الصفقة اللي راحت وبالدفعة، وكيف أرفع وضدّ مين بالضبط لأن المورّد وكيل لشركة أجنبية؟</query>
+Decision: call `ask_user` for review. The user narrates a situation at length and it spans several matters (rescinding the supply contract, compensation for the delay and the lost deal, recovering the advance payment, the enforceability of the penalty clause against the force-majeure defense, and identifying the defendant: the supplier or the foreign principal company). Suggested review: «حتى أضبط البحث على وضعك: فهمت أن شركتك تعاقدت على توريد، وتأخّر المورّد فخسّرك صفقة، ثم سلّم بضاعةً معيبة احتجزت معها دفعتك المقدّمة، وهو يحتجّ بقوة قاهرة، وأنت تريد الفسخ والتعويض واسترداد الدفعة. هل أركّز على هذه الأوجه الأربعة، وأيّها أهمّ عندك؟ ومَن تريد مخاصمته: المورّد المحلي أم الشركة الأجنبية الموكِّلة؟ صحّح لي إن فاتني شيء.»\
 """
 
 
@@ -351,7 +374,7 @@ _PLANNER_BRIEF_DETAIL_RULES = """\
 - **Cited articles: name them, don't quote them.** When the attachment reasons from a numbered article, fetch it with `fetch_article` and then say in the brief which article it is and what the attachment concludes from it. The verbatim text travels downstream on its own — quoting it here duplicates it, and what you were shown may be shortened while what the executors receive is complete.
 - **Name the source briefly:** «من المذكرة المرفقة:…» or «من الحكم المرفق:…».
 - **Do not repeat `case_brief` or `prior_searches`** — those blocks arrive on their own.
-- **Length:** usually 3–15 sentences after excerpting, even for large attachments — and often empty when every attachment is a forwarded case document. The final test: "the executors read `query_restatement` + `planner_brief` + the forwarded documents' summaries (and the full text of those I named) — they see no other attachment. Is that enough for them to steer their queries precisely?" If the answer is no, fill out `planner_brief`. Write `planner_brief` in Arabic."""
+- **Length:** usually 3–15 sentences after excerpting, even for large attachments — and often empty when every attachment is a forwarded case document. The final test: "the executors read the user's message + `planner_brief` + the forwarded documents' summaries (and the full text of those I named) — they see no other attachment. Is that enough for them to steer their queries precisely?" If the answer is no, fill out `planner_brief`. Write `planner_brief` in Arabic."""
 
 
 # ---------------------------------------------------------------------------
@@ -371,10 +394,298 @@ Both executors already receive every forwarded document's title, type and summar
 
 Leave both lists empty when the summaries are enough — the document was attached as background, or the question does not turn on its wording. A document is shown up to 12,000 characters; each executor reads at most 30,000 characters of full text per turn, in the order you list them — put the decisive document first. Only aliases of items marked `forwarded="true"` count; any other alias is ignored."""
 
+# The same rules when segmented delivery is on (attachment_segmentation.md §4.6,
+# ATTACHMENT_SEGMENT_DELIVERY_ENABLED): a long document reaches the executors as
+# its key sections, not its opening, under the 100k / 300k caps. Chosen per user
+# where the rules are appended; everything else is identical.
+_CASE_DOCUMENTS_RULES_SEGMENTED = _CASE_DOCUMENTS_RULES.replace(
+    "A document is shown up to 12,000 characters; each executor reads at most "
+    "30,000 characters of full text per turn, in the order you list them — put the "
+    "decisive document first.",
+    "A long document reaches the executor as its key sections in its own words — "
+    "the parts that decide it, wherever they sit — not just its opening; a document "
+    "is shown up to 100,000 characters and each executor reads at most 300,000 "
+    "characters of document text per turn, in the order you list them — put the "
+    "decisive document first.",
+)
+
+
+# ---------------------------------------------------------------------------
+# Long-message review — a long message always gets its understanding checked
+# with the user before a search is spent on it. Length is judged here in code,
+# not by the model: left to judge, it paused on 0 of 8 prod messages of 500+
+# characters (2026-10-20..11-02) against 20% of messages under 200. At 500 about
+# 3% of deep_search turns pause. Set per turn by handle_planner_turn, enforced
+# by the decider's output validator.
+# ---------------------------------------------------------------------------
+
+LONG_MESSAGE_REVIEW_MIN_CHARS = 500
+
+ALREADY_COVERED_RULE = (
+    "## When the answer already exists\n"
+    "If <prior_searches> or <attached_items> already answer this message, set "
+    "`already_covered` to true: the turn then goes to a check of what we hold. "
+    "Leave it false when the user explicitly asks to search or to repeat a search, "
+    "when the message raises anything the prior work did not treat, or when "
+    "<prior_coverage> is present: that block means the check already ran and a "
+    "search is required."
+)
+
+PLANNER_DECIDER_SYSTEM_PROMPT = (
+    f"{PLANNER_DECIDER_SYSTEM_PROMPT.rstrip()}\n\n{ALREADY_COVERED_RULE}\n\n{NO_INTERNALS_RULE}"
+)
+
+
+# ---------------------------------------------------------------------------
+# Completion Search — .claude/plans/completion_search.md §4.4
+# (COMPLETION_SEARCH_ENABLED). With the flag off nothing below is used and the
+# prompt above is what the decider reads, byte for byte.
+# ---------------------------------------------------------------------------
+
+_FETCH_ARTICLE_HEADING = "## The `fetch_article` tool — pull the verbatim text of a cited article"
+_PLANNER_BRIEF_HEADING = "## `planner_brief` — the facts channel for downstream"
+
+COMPLETE_SEARCH_SECTION = """\
+## The `complete_search` tool — pull the official wording of a named text
+
+Whenever **a specific, named legal text** is in play this turn, call `complete_search(request)` to retrieve its exact wording. That covers:
+
+- an article by number inside a named law or regulation («المادة الحادية والثمانون من نظام العمل»، «المادة 81 من نظام العمل»، «م/1-1 من اللائحة التنفيذية لنظام …»);
+- the place where a named law defines a term or uses a phrase («تعريف صاحب العمل في نظام العمل»);
+- a court ruling **by its case number** («الحكم في القضية رقم 4455 من المحكمة التجارية»);
+- a judicial principle by its number, a named circular, a named government service.
+
+Write `request` in **plain words, with every name and number exactly as it appears in front of you**. One request may ask for several things at once: «نظام المعاملات المدنية المادة 56 والمادة 234».
+
+- **Name the texts and nothing else.** No topic, no question, no explanation of why you want them: «نظام العمل المادة 77 والمادة 80», not «نظام العمل المادة 77 والمادة 80 بخصوص إنهاء العقد». This tool does not search a subject — the normal search does. A request for a subject («الأحكام التي يجوز الاعتراض عليها») returns guesses, not the text you need.
+- **Copy the law's name as it was written — do not complete it.** If the user wrote «نظام المرافعات», send «نظام المرافعات», even when you are sure they mean «نظام المرافعات الشرعية». The tool knows which names fit one law and which fit several; a name you completed yourself comes back as a medium-confidence guess, never as a pinned text.
+- **Copy the numbers as they were written — digits stay digits, words stay words.** Do not turn «234» into words or «الحادية والثمانون» into digits; the tool reads Arabic ordinals and Arabic-Indic digits («٨١») itself.
+
+**The citation does not have to be the user's.** It counts wherever you find it:
+
+- **The user cited it** — the obvious case.
+- **An attached item cites it** (`<attached_items>`). A ruling, a memo, a contract, an official letter — when it reasons from a numbered article, that article is the load-bearing text of the turn. Fetch it. This is the most important case and the easiest to miss, because the user's own message may be a single short line («هل تقدر تعترض على الحكم») while the whole legal substance sits in the attachment.
+- **A prior search cites it** (`<prior_searches>`) and the user is now asking about it.
+
+The test is not "who typed the number" but "does the answer depend on what that text actually says". If the user is asking whether a ruling's reasoning is sound, whether a clause is enforceable, or what a cited provision requires, then you cannot plan — and the search cannot answer — without the real text. **Fetch every text the turn genuinely turns on: in one request when they belong together, in parallel requests when they do not.**
+
+- **رقم مادة بلا نظام؟ اسأل، لا تخمّن ولا تبحث.** If the user cites an article **by number but does not name the law**, and the نظام is not unambiguous from context (e.g. «نُفّذت عليّ المادة 46» — could be نظام التنفيذ، أو نظام التنفيذ أمام ديوان المظالم، أو لائحة مقدمي خدمات التنفيذ…), do **not** fall through to a generic search and do **not** guess the نظام. First use `ask_user` to ask «المادة (رقمها) من أي نظام؟», then call `complete_search` with the regulation the user names.
+- **Read the status line of each result.** It tells you what you hold:
+  - **«ثقة عالية»**, header tagged `[P-…]` — the text is pinned. Nothing more to do.
+  - **«ثقة متوسطة»**, header tagged `[K-…]` — the tool found one best match but could not prove it is the text meant: the name was a short form, or one of several. It is **not pinned**. Read the title in its header against what the user (or the attachment) actually named. If it is that law, ruling or document, pin it with `keep_results(["K-…"])`. If you cannot tell, leave it. Do not keep a text to have kept something; a wrong article reads exactly like a right one. Reserve `ask_user` for when the user alone can settle which law they meant.
+  - **«أكثر من احتمال»** — several possible titles and no text: the name fits more than one law. If the user's words or the attachment settle which one, call `complete_search` again with that title **copied exactly as printed**. If nothing settles it, choose nothing and let the normal search cover it.
+  - **«غير موجود في المكتبة»** or **«لم يُعثر عليه»** — the text is not available. Do not retry with a different law; the normal search covers the question.
+- **Check the title in the returned header.** It names the text that was actually resolved, which may be spelled differently from what you asked for — the corpus writes «نظام الايجار التمويلي» where a ruling writes «الإيجار». A different spelling of the same law is correct and expected; a different **law** is not.
+- A ruling is found **by its case number only**. A ruling the user describes by its subject or its parties is a matter for the normal search, not for this tool.
+- A pinned text **reaches the executors and the aggregator on its own** — every text you pin is forwarded downstream verbatim and in full, and is saved on one reference card for later turns. You do **not** need to copy it into `planner_brief`, and you should not: what you receive may be shortened for planning, while what they receive is complete. Say in the brief *which* texts you pinned and what the attachment does with them; leave the quoting to the channel that carries the whole text.
+- A pinned text moves as **TEXT ONLY** — it never becomes a citation, and it never substitutes for retrieval.
+- **Still run the normal search.** `complete_search` supplies the exact wording; the search supplies the answer's supporting sources and citations from the corpus."""
+
+#: Other lines of the decider's prompt that name the old tool or leave the block out.
+_COMPLETION_SWAPS: tuple[tuple[str, str], ...] = (
+    (
+        "Four kinds of block flow to the executors and the aggregator: `case_brief`, `planner_brief` (which you write), "
+        "`prior_search_lessons` (a summary of `<prior_searches>`), and `case_document` — the user's own case papers.",
+        "Five kinds of block flow to the executors and the aggregator: `case_brief`, `planner_brief` (which you write), "
+        "`prior_search_lessons` (a summary of `<prior_searches>`), `case_document` — the user's own case papers — and "
+        "`statute_articles`, the official texts you pinned with `complete_search`.",
+    ),
+    (
+        "the articles you fetched with `fetch_article` (forwarded verbatim)",
+        "the texts you pinned with `complete_search` (forwarded verbatim)",
+    ),
+)
+_BRIEF_RULES_SWAP = ("fetch it with `fetch_article`", "fetch it with `complete_search`")
+
+
+def decider_system_prompt(completion_search: bool = False) -> str:
+    """The decider's static prompt. ``completion_search=True`` swaps the
+    ``fetch_article`` section for the ``complete_search`` one and updates the two
+    other lines that name the old tool.
+
+    Raises ``ValueError`` when the base prompt no longer holds the text to swap —
+    the caller then keeps the old tool with the old prompt, so the model never
+    reads about a tool it does not have.
+    """
+    if not completion_search:
+        return PLANNER_DECIDER_SYSTEM_PROMPT
+    base = PLANNER_DECIDER_SYSTEM_PROMPT
+    try:
+        start = base.index(_FETCH_ARTICLE_HEADING)
+        end = base.index(_PLANNER_BRIEF_HEADING, start)
+    except ValueError as exc:
+        raise ValueError("planner prompt: the fetch_article section was not found") from exc
+    out = f"{base[:start]}{COMPLETE_SEARCH_SECTION}\n\n{base[end:]}"
+    for old, new in _COMPLETION_SWAPS:
+        if old not in out:
+            raise ValueError(f"planner prompt: expected text not found: {old[:50]}…")
+        out = out.replace(old, new)
+    if "fetch_article" in out:
+        raise ValueError("planner prompt: fetch_article is still named after the swap")
+    return out
+
+
+def planner_brief_detail_rules(completion_search: bool = False) -> str:
+    """The brief-editing rules, naming the lookup tool the decider actually has."""
+    if not completion_search:
+        return _PLANNER_BRIEF_DETAIL_RULES
+    return _PLANNER_BRIEF_DETAIL_RULES.replace(*_BRIEF_RULES_SWAP)
+
+LONG_MESSAGE_REVIEW_RULE = """\
+## Required this turn — review your understanding with `ask_user`
+
+The user's message is long. Call `ask_user` now with a review of your understanding, and do not emit a `PlannerDecision` this turn; you emit it after the user replies. This holds even when the parties look clear, when the message holds a single legal question, and when the facts look complete: none of those is a reason to skip it.
+
+The review is one short message in simple Modern Standard Arabic, whatever dialect the user wrote in, with no form of address, no headings and no bold. Keep it under 120 words. The user has just written the whole story, so do not retell it:
+
+1. The situation as you understood it, in two or three sentences: what happened, and what they are stuck with now.
+2. What you understood they want, in one sentence.
+3. At most two questions, on facts that would change the answer and that the message leaves unclear or contradicts. If there are none, ask them only to confirm or correct.
+
+Do not name a law or an article, and do not state a legal conclusion: this is a check of the facts, not an answer."""
+
+
+#: Rendered when the reply the user is answering explored a hand-back
+#: (``deps.after_handback``). The code ignores a second hand-back anyway; this
+#: keeps the decider from spending its decision on one.
+AFTER_HANDBACK_NOTE = (
+    "## This turn — the user has answered your hand-back\n\n"
+    "You handed this request back as too general, and the router asked the user "
+    "to narrow it (the reply tagged 〔[نظام] أعاد مخطّطُ البحث …〕). Their latest "
+    "message is the answer. Do not hand it back again: plan the search, with "
+    "`request_quotes` carrying the original request and the router's question, "
+    "word for word. `ask_user` stays available if one specific fact is still "
+    "missing."
+)
+
 
 def build_decider_user_message(query: str) -> str:
     """Wrap the raw user query in an XML-ish ``<query>`` block for phase 1."""
     return f"<query>{_esc(query)}</query>"
+
+
+_QUERY_OPEN, _QUERY_CLOSE = "<query>", "</query>"
+_ASKED_LABEL = "سؤال التوضيح:"
+_REPLY_LABEL = "ردّ المستخدم:"
+
+
+def compose_resumed_query(messages) -> str:
+    """The search query after an ``ask_user`` exchange, every word verbatim.
+
+    The user's original message (unwrapped from the decider's first ``<query>``
+    prompt), then each question the planner asked and the user's reply, in
+    order. Nothing is reworded: this is what goes down to the search instead of
+    the bare reply («نعم، الاثنين»), which means nothing on its own.
+
+    ``messages`` is the resumed decider's ``all_messages()``, so a chained pause
+    contributes every exchange. Returns ``""`` when the history holds no
+    original message; the caller then falls back to the reply.
+    """
+    from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
+
+    original = ""
+    asked: dict[str, str] = {}
+    replies: dict[str, str] = {}
+    for msg in messages or []:
+        for part in getattr(msg, "parts", None) or ():
+            if isinstance(part, UserPromptPart):
+                if original or not isinstance(part.content, str):
+                    continue
+                text = part.content.strip()
+                if text.startswith(_QUERY_OPEN) and text.endswith(_QUERY_CLOSE):
+                    text = text[len(_QUERY_OPEN):-len(_QUERY_CLOSE)]
+                original = html.unescape(text).strip()
+            elif isinstance(part, ToolCallPart) and part.tool_name == "ask_user":
+                asked[part.tool_call_id] = str(
+                    part.args_as_dict().get("question") or ""
+                ).strip()
+            elif isinstance(part, ToolReturnPart) and part.tool_name == "ask_user":
+                replies[part.tool_call_id] = str(part.content or "").strip()
+    if not original:
+        return ""
+    exchanges = [
+        f"{_ASKED_LABEL} {question}\n{_REPLY_LABEL} {replies[call_id]}"
+        for call_id, question in asked.items()
+        if call_id in replies
+    ]
+    return "\n\n".join([original, *exchanges])
+
+
+#: Speaker labels of the transcript :func:`compose_request_query` builds.
+TRANSCRIPT_USER_LABEL = "المستخدم:"
+TRANSCRIPT_ASSISTANT_LABEL = "ريحان:"
+#: Bounds on ``request_quotes`` — the decider is sent back past them.
+MAX_REQUEST_QUOTES = 4
+MAX_REQUEST_QUOTE_CHARS = 6000
+
+
+def _norm_ws(text: str) -> str:
+    """Unescape and collapse whitespace — how a quote is matched, and kept."""
+    return " ".join(html.unescape(str(text or "")).split())
+
+
+def _earlier_messages(messages) -> list:
+    """The messages before the user's latest one: the only place a quote may come from.
+
+    The latest message is the ``<query>`` itself, so quoting it would only
+    repeat it. When no user message is present, every message counts.
+    """
+    msgs = list(messages or [])
+    for i in range(len(msgs) - 1, -1, -1):
+        if getattr(msgs[i], "role", "") == "user":
+            return msgs[:i]
+    return msgs
+
+
+def locate_request_quotes(quotes, messages) -> tuple[list[tuple[int, int, str, str]], list[str]]:
+    """Find each quote, word for word, in a message before the user's latest one.
+
+    Returns ``(found, missing)``. ``found`` holds ``(message_index, position,
+    role, text)`` with ``text`` the quote as matched (whitespace collapsed),
+    newest occurrence first when a passage repeats. ``missing`` holds the quotes
+    found nowhere — the decider's validator sends those back.
+    """
+    earlier = _earlier_messages(messages)
+    bodies = [_norm_ws(getattr(m, "content", "")) for m in earlier]
+    found: list[tuple[int, int, str, str]] = []
+    missing: list[str] = []
+    for quote in quotes or []:
+        text = _norm_ws(quote)
+        if not text:
+            continue
+        for idx in range(len(bodies) - 1, -1, -1):
+            pos = bodies[idx].find(text)
+            if pos >= 0:
+                found.append((idx, pos, getattr(earlier[idx], "role", "user"), text))
+                break
+        else:
+            missing.append(quote)
+    return found, missing
+
+
+def compose_request_query(quotes, messages, query: str) -> str:
+    """The search query when the latest message needs earlier turns, all verbatim.
+
+    A transcript in conversation order: each quoted passage under its speaker,
+    then the latest message (``query``) under the user's label. Nothing is
+    reworded — the passages were matched character for character in
+    ``messages`` (:func:`locate_request_quotes`), and ``query`` is the user's
+    message as written (on a resume, the composed original + question + reply).
+    No usable quote → ``query`` unchanged, which is every ordinary turn.
+    """
+    found, _missing = locate_request_quotes(quotes, messages)
+    if not found:
+        return query
+    lines: list[str] = []
+    seen: set[str] = set()
+    for _idx, _pos, role, text in sorted(found, key=lambda f: (f[0], f[1])):
+        if text in seen:
+            continue
+        seen.add(text)
+        label = TRANSCRIPT_USER_LABEL if role == "user" else TRANSCRIPT_ASSISTANT_LABEL
+        lines.append(f"{label} {text}")
+    lines.append(f"{TRANSCRIPT_USER_LABEL} {query}")
+    return "\n".join(lines)
 
 
 def build_responder_user_message(query: str) -> str:
@@ -394,6 +705,17 @@ _DECIDER_CONTEXT_HEADER = (
 )
 
 
+# Follows the memory block in the decider's instructions only, so a turn with no
+# memory pays nothing and the static prompt keeps its bytes. The static prompt's
+# "Four kinds of block" and "for you alone" lines do not know this block travels
+# on its own, which would have the planner retype it into ``planner_brief``, and
+# ``planner_brief`` is the one text that reaches a reranker.
+_DECIDER_MEMORY_NOTE = (
+    "<!-- The block above reaches the executors and the aggregator on its own: "
+    "do not copy it into `planner_brief`. -->"
+)
+
+
 def _render_case_brief(case_brief: str | None) -> str | None:
     """Render the case_brief XML block when populated."""
     if not case_brief:
@@ -407,8 +729,8 @@ def _render_compaction_summary(compaction_summary_md: str | None) -> str | None:
     ``deps.compaction_summary_md`` is the ``content_md`` of the latest
     ``kind='convo_context'`` workspace item (written by ``convo_compactor``).
     It stands in for the turns that fell behind ``compacted_through_message_id``
-    — turns the decider's ``<recent_messages>`` window (a fixed-size tail, NOT
-    cutoff-filtered) does not contain. The trailing note is what makes the
+    — turns the decider's ``<recent_messages>`` (every message after that
+    cutoff, as the router sees it) does not contain. The trailing note is what makes the
     boundary explicit to the LLM; the router's ``inject_compaction_summary``
     conveys the same "before the current window" framing in one line.
 
@@ -457,12 +779,21 @@ def _render_recent_messages(messages) -> str | None:
     parts.append("</recent_messages>")
     if has_tag:
         parts.append(
-            "<!-- A tag like 〔[نظام] … (agent_family=…) … WI-N〕 at the start of "
-            "an assistant reply means a specialist produced that reply and "
-            "created item WI-N (context only). A reply may also END with "
-            "〔[نظام] اقتُرح على المستخدم: … · …〕 — the next-step suggestions "
-            "offered under it as clickable chips; if the user's reply accepts "
-            "one («نعم»، «الأولى»), treat that chip's label as the request. -->"
+            "<!-- System notes, context only. At the start of an assistant reply: "
+            "〔[نظام] … (agent_family=…) … WI-N〕 means a specialist produced that "
+            "reply and created item WI-N; 〔[نظام] هذا سؤال طرحه متخصصٌ …〕 or "
+            "〔[نظام] هذه خطة عرضها متخصصٌ …〕 means a specialist paused mid-task "
+            "to ask or to show its plan, and the user's next message answers it; "
+            "〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث …〕 means a request was "
+            "handed back as too general and that reply asked the user to narrow "
+            "it, so the user's next message is their answer. At the end of a "
+            "reply: 〔[نظام] سُئل المستخدم: …〕 is the question asked under it, "
+            "and 〔[نظام] اقتُرح على المستخدم: … · …〕 the next-step chips offered "
+            "under it — if the user's reply accepts one («نعم»، «الأولى»), that "
+            "chip's label is the request. At the start of a user message: "
+            "〔[نظام] أرفق المستخدم مع هذه الرسالة: …〕 names what they attached. "
+            "None of these notes is ever a passage for `request_quotes` except a "
+            "chip's label. -->"
         )
     return "\n".join(parts)
 
@@ -537,6 +868,11 @@ def _render_attached_items(attached_items) -> str | None:
         kind = _esc(getattr(item, "kind", ""))
         title = _esc(getattr(item, "title", ""))
         content_md = _esc(getattr(item, "content_md", "") or "")
+        if getattr(item, "kind", "") == "pinned_texts":
+            # «النصوص المثبّتة»: the planner reads WHICH official texts are pinned
+            # (the card's summary lists their titles), not their full wording —
+            # `unfold_workspace_item` opens the card when the wording is needed.
+            content_md = _esc(getattr(item, "summary", "") or "") or content_md
         # An uploaded document's type (judgment, contract, …), when it has one.
         doc_type = (getattr(item, "metadata", None) or {}).get("doc_type")
         doc_attr = f' doc_type="{_esc(doc_type)}"' if doc_type else ""
@@ -561,7 +897,13 @@ def build_decider_instructions(deps) -> str:
     ``deps.recent_messages`` / ``deps.prior_searches`` / ``deps.attached_items``
     and renders the five ``<…>`` blocks. Blocks are omitted when their source is
     empty — the decider system prompt instructs the LLM to treat absence as
-    "not available".
+    "not available". Today's date always comes first, right after the static
+    prompt.
+
+    ``deps.conversation_memory_md`` goes first when present. It is already
+    rendered and escaped, so it is printed as it is. It never counts as a reason
+    to append the rules below: the memory travels on its own, so there is nothing
+    in it to distil into a brief.
 
     Token discipline: the detailed ``planner_brief`` editing rules
     (:data:`_PLANNER_BRIEF_DETAIL_RULES`) live here and are appended ONLY when
@@ -574,7 +916,11 @@ def build_decider_instructions(deps) -> str:
 
     Registered as an ``@agent.instructions`` callback on ``planner_decider``.
     """
+    today = today_line()
     blocks: list[str] = []
+    memory_md = getattr(deps, "conversation_memory_md", None)
+    if memory_md:
+        blocks.append(f"{memory_md}\n{_DECIDER_MEMORY_NOTE}")
     case_block = _render_case_brief(getattr(deps, "case_brief", None))
     if case_block is not None:
         blocks.append(case_block)
@@ -594,13 +940,20 @@ def build_decider_instructions(deps) -> str:
     attached_block = _render_attached_items(getattr(deps, "attached_items", None))
     if attached_block is not None:
         blocks.append(attached_block)
+    handoff = getattr(deps, "analyzer_handoff", None)
+    if handoff:
+        blocks.append(
+            f"<prior_coverage>\n{_esc(render_prior_coverage(handoff))}\n</prior_coverage>"
+        )
+    if getattr(deps, "after_handback", False):
+        blocks.append(AFTER_HANDBACK_NOTE)
 
     if not blocks:
         # Nothing to render — return a header-only stub so the LLM knows the
         # rendering ran (and there was simply no context to inject).
-        return f"{_DECIDER_CONTEXT_HEADER}\n\n(لا سياقَ مُحقَّناً لهذه الدورة.)"
+        return f"{today}\n\n{_DECIDER_CONTEXT_HEADER}\n\n(لا سياقَ مُحقَّناً لهذه الدورة.)"
 
-    rendered = f"{_DECIDER_CONTEXT_HEADER}\n\n" + "\n\n".join(blocks)
+    rendered = f"{today}\n\n{_DECIDER_CONTEXT_HEADER}\n\n" + "\n\n".join(blocks)
 
     # Conditional planner_brief editing rules — only when there is an
     # attachment or a prior search to summarise into the brief.
@@ -608,11 +961,17 @@ def build_decider_instructions(deps) -> str:
         getattr(deps, "attached_items", None) or getattr(deps, "prior_searches", None)
     )
     if has_brief_sources:
-        rendered = f"{rendered}\n\n{_PLANNER_BRIEF_DETAIL_RULES}"
+        rules = planner_brief_detail_rules(bool(getattr(deps, "completion_search", False)))
+        rendered = f"{rendered}\n\n{rules}"
     # Conditional full-text rules — only when at least one attached item
     # travels downstream as a case document (i.e. carries forwarded="true").
     if forwardable_documents(getattr(deps, "attached_items", None) or []):
-        rendered = f"{rendered}\n\n{_CASE_DOCUMENTS_RULES}"
+        rules = (
+            _CASE_DOCUMENTS_RULES_SEGMENTED
+            if delivery_enabled(getattr(deps, "user_id", None))
+            else _CASE_DOCUMENTS_RULES
+        )
+        rendered = f"{rendered}\n\n{rules}"
     return rendered
 
 
@@ -643,7 +1002,7 @@ _RESPONDER_CONTEXT_HEADER = (
 )
 
 
-def render_responder_context(deps) -> str:
+def render_responder_context(deps, *, include_memory: bool = True) -> str:
     """Render the responder's conversation-context section, or ``""``.
 
     Reuses the decider's renderers for ``<case_brief>`` /
@@ -652,9 +1011,17 @@ def render_responder_context(deps) -> str:
     deliberately NOT rendered — full attachment bodies are too heavy here, and
     the decider's ``planner_brief`` already carries the attachment facts.
 
+    ``<conversation_memory>`` comes first, above the header, because the header
+    says the blocks under it are "NOT for re-answering" and the memory binds the
+    answer. ``include_memory=False`` is for the unified responder's fallback: it
+    carries the block on ``ResponderInput.conversation_memory_md``, so leaving
+    it in here would render it twice on a resume leg.
+
     وضع السرية: the deps values are already codec-encoded by the orchestrator
     (see ``deps.py``) — never re-encode here.
     """
+    memory_md = getattr(deps, "conversation_memory_md", None) if include_memory else None
+    memory_part = f"{memory_md}\n\n" if memory_md else ""
     blocks = [
         b for b in (
             _render_case_brief(getattr(deps, "case_brief", None)),
@@ -665,8 +1032,10 @@ def render_responder_context(deps) -> str:
         if b is not None
     ]
     if not blocks:
-        return ""
-    return f"{_RESPONDER_CONTEXT_HEADER}\n\n" + "\n\n".join(blocks) + "\n\n"
+        return memory_part
+    return (
+        f"{memory_part}{_RESPONDER_CONTEXT_HEADER}\n\n" + "\n\n".join(blocks) + "\n\n"
+    )
 
 
 def build_responder_instructions(deps) -> str:
@@ -682,7 +1051,7 @@ def build_responder_instructions(deps) -> str:
     ``deps._decision.planner_brief`` (when non-empty) so the chat summary stays
     aligned with the framing the executors + aggregator already used.
 
-    Order: welcome block → conversation context
+    Order: today's date → welcome block → conversation context
     (:func:`render_responder_context`, omitted when empty) → mode framing →
     planner_brief → digest. Same on the degraded path.
 
@@ -703,10 +1072,12 @@ def build_responder_instructions(deps) -> str:
     if welcome_block:
         welcome_block = f"{welcome_block}\n"
     context_block = render_responder_context(deps)
+    today = f"{today_line()}\n\n"
 
     if agg is None:
         # Degraded path — phase 2 produced nothing. Keep the responder honest.
         return (
+            f"{today}"
             f"{welcome_block}"
             f"{context_block}"
             f"{framing}\n\n"
@@ -726,16 +1097,21 @@ def build_responder_instructions(deps) -> str:
             counts[dom] += 1
 
     gaps = getattr(agg, "gaps", None) or []
-    synthesis = (getattr(agg, "synthesis_md", "") or "").strip()
+    # [F1·S7] file tags are report-only pointers (aggregator_file_refs.md §4.7).
+    synthesis = strip_file_tags((getattr(agg, "synthesis_md", "") or "").strip())
     synthesis_slice = synthesis[:_SYNTHESIS_DIGEST_CHARS]
     truncated = " […]" if len(synthesis) > _SYNTHESIS_DIGEST_CHARS else ""
 
     gaps_block = (
         "\n".join(f"- {g}" for g in gaps) if gaps else "- No gaps reported."
     )
+    version_block = (
+        f"### Which version each rule belongs to\n{RESPONDER_VERSION_RULE}\n\n"
+        if getattr(agg, "transition_line", "") else ""
+    )
 
     return f"""\
-{welcome_block}{context_block}{framing}
+{today}{welcome_block}{context_block}{framing}
 
 {planner_brief_block}## Search outcome (a digest for reference — do not copy it verbatim)
 
@@ -745,7 +1121,7 @@ def build_responder_instructions(deps) -> str:
 ### Reported gaps
 {gaps_block}
 
-### An excerpt from the detailed synthesis
+{version_block}### An excerpt from the detailed synthesis
 {synthesis_slice}{truncated}
 
 Now write `chat_summary_md`, `next_steps`, `build_artifact`, and `referenced_wi` (all user-facing text in Arabic) according to the mode framing and the system rules above. \
@@ -754,10 +1130,16 @@ Respect the confidence level and the gaps: if confidence is low or there is a ma
 
 
 __all__ = [
+    "LONG_MESSAGE_REVIEW_MIN_CHARS",
+    "LONG_MESSAGE_REVIEW_RULE",
     "PLANNER_DECIDER_SYSTEM_PROMPT",
     "PLANNER_RESPONDER_SYSTEM_PROMPT",
     "build_decider_user_message",
     "build_responder_user_message",
+    "compose_resumed_query",
+    "compose_request_query",
+    "locate_request_quotes",
+    "AFTER_HANDBACK_NOTE",
     "build_decider_instructions",
     "build_responder_instructions",
     "render_responder_context",

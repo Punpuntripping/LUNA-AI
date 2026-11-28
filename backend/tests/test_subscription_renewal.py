@@ -53,6 +53,7 @@ from backend.app.services import payment_method_service as pm
 from backend.app.services import payment_service as ps
 from backend.app.services import receipt_service
 from backend.app.services import renewal_service as rs
+from backend.app.services import subscription_service as ss
 from backend.tests.promo_ladder_model import NOT_MINE, PromoLadderModel
 from shared.config import get_settings
 
@@ -87,7 +88,7 @@ def _parse(value) -> Optional[datetime]:
 # In-memory PostgREST + RPC stand-in
 # ---------------------------------------------------------------------------
 
-# The live catalog (2026-10-27): pro 94.90, max 289.90, basic 39.90 flat with no
+# The live catalog (2026-11-20): pro 94.90, max 219.90 (224), basic 39.90 flat with no
 # promo (191, pricing_campaigns_v2.md §8). `promo_price_sar` is migration 138
 # (المشتركون الأوائل), frozen for the legacy seats. The renewal job reads
 # the EFFECTIVE price at every charge, which is the line that keeps an early
@@ -97,13 +98,28 @@ PLAN_ROWS = [
      "billing_cycle": None, "promo_price_sar": None},
     # basic stays one_time — it says «بدون تجديد تلقائي» on the card and must
     # never be picked up by the job.
-    {"plan_id": "basic", "name_ar": "الأساسية", "price_sar": "39.90", "duration_days": 7,
+    {"plan_id": "basic", "points_weekly": 75, "name_ar": "الأساسية", "price_sar": "39.90", "duration_days": 7,
      "billing_cycle": "one_time", "promo_price_sar": None},
-    {"plan_id": "pro", "name_ar": "الاحترافية", "price_sar": "94.90", "duration_days": 30,
+    {"plan_id": "pro", "points_weekly": 100, "name_ar": "الاحترافية", "price_sar": "94.90", "duration_days": 30,
      "billing_cycle": "recurring_30d", "promo_price_sar": "49.90"},
-    {"plan_id": "max", "name_ar": "القصوى", "price_sar": "289.90", "duration_days": 30,
+    # 225 — the LAUNCHED row (the dark NULL price is pinned in its own tests).
+    {"plan_id": "pro_plus", "points_weekly": 250, "name_ar": "الاحترافية بلس", "price_sar": "149.90",
+     "duration_days": 30, "billing_cycle": "recurring_30d", "promo_price_sar": None},
+    {"plan_id": "max", "points_weekly": 500, "name_ar": "القصوى", "price_sar": "219.90", "duration_days": 30,
      "billing_cycle": "recurring_30d", "promo_price_sar": "99.90"},
 ]
+
+
+def _project(rows, cols):
+    """PostgREST returns ONLY the columns a select() names (NULL for a set
+    column that holds no value). Without this the fake handed back whole rows,
+    so a column missing from a production select list passed every test —
+    which is exactly how the renewal job shipped without the promise columns.
+    ``"*"`` (or no list) returns everything."""
+    if not isinstance(cols, str) or cols.strip() in ("", "*"):
+        return rows
+    wanted = [c.strip() for c in cols.split(",") if c.strip()]
+    return [{c: r.get(c) for c in wanted} for r in rows]
 
 
 class _Result:
@@ -130,6 +146,7 @@ class _Query:
     def select(self, *_a, count: Optional[str] = None, **_k):
         self._op = "select"
         self._count = count
+        self._cols = _a[0] if _a else "*"
         return self
 
     def insert(self, payload):
@@ -259,6 +276,20 @@ class _Query:
                             "duplicate key value violates unique constraint "
                             '"uniq_payment_renewal_period" (23505)'
                         )
+                # 226 — the CROSS-PLAN guard: (user_id, period_start) WHERE
+                # renewal AND status <> 'failed'. A scheduled downgrade can try
+                # one period under two plans; this stops the second charge.
+                for other in rows:
+                    if (
+                        other.get("initiated_by") == "renewal"
+                        and other.get("status") != "failed"
+                        and (other.get("user_id"), other.get("period_start"))
+                        == (row.get("user_id"), row.get("period_start"))
+                    ):
+                        raise RuntimeError(
+                            "duplicate key value violates unique constraint "
+                            '"uniq_payment_renewal_period_any_plan" (23505)'
+                        )
 
         if self.table == "payment_methods":
             # payment_methods_consent_hash_check + the NOT NULLs. A row that
@@ -319,7 +350,7 @@ class _Query:
         total = len(matched) if self._count == "exact" else None
         if self._limit is not None:
             matched = matched[: self._limit]
-        return _Result([dict(r) for r in matched], total)
+        return _Result(_project([dict(r) for r in matched], getattr(self, "_cols", "*")), total)
 
 
 class _Rpc:
@@ -369,7 +400,7 @@ class FakeSupabase(PromoLadderModel):
         # production every such term was granted FROM one. `fund()` seeds it
         # for a subscription appended later.
         if subscription and subscription.get("source") == "payment" \
-                and subscription.get("plan_id") in ("pro", "max"):
+                and subscription.get("plan_id") in ("pro", "pro_plus", "max"):
             fund(self, user_id=subscription.get("user_id") or USER,
                  plan_id=subscription["plan_id"])
 
@@ -524,7 +555,9 @@ class _Charges(list):
 def charges(monkeypatch):
     """Record every token charge and script its outcome."""
     calls = _Charges()
-    script: dict[str, Any] = {"status": "paid", "exc": None}
+    # `response_code`: the bank's code in source.response_code — 51 (insufficient
+    # funds, SOFT) unless a test scripts a hard one.
+    script: dict[str, Any] = {"status": "paid", "exc": None, "response_code": "51"}
 
     async def _charge(*, token, amount_halalas, description, payment_id, metadata=None):
         calls.append({"token": token, "amount": amount_halalas,
@@ -540,7 +573,8 @@ def charges(monkeypatch):
             "metadata": {"payment_id": payment_id},
             "source": {"type": "creditcard", "company": "mada",
                        "number": "4111-11XX-XXXX-1111", "token": token,
-                       "message": "Insufficient funds"},
+                       "message": "Insufficient funds",
+                       "response_code": script["response_code"]},
         }
 
     monkeypatch.setattr(ps, "charge_saved_card", _charge)
@@ -562,14 +596,20 @@ def provider_revokes(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+# "Due at the next tick": 6 minutes out, inside the job's 15-minute horizon
+# (renewal_retry_grace.md §4 — the job charges AT expiry, not a day early).
+DUE_HOURS = 0.1
+
+
 def sub(
     plan_id="pro",
     *,
     source="payment",
-    hours_left: Optional[float] = 6,
+    hours_left: Optional[float] = DUE_HOURS,
     cancelled_at=None,
     failed_count=0,
     attempt_at=None,
+    grace_until=None,
     user_id=USER,
 ):
     expires = _iso(_now() + timedelta(hours=hours_left)) if hours_left is not None else None
@@ -579,6 +619,7 @@ def sub(
         "renewal_cancelled_at": cancelled_at,
         "renewal_attempt_at": attempt_at,
         "renewal_failed_count": failed_count,
+        "renewal_grace_until": grace_until,
     }
 
 
@@ -624,6 +665,29 @@ def renewal_rows(db):
 
 def sweep(db):
     return run(rs.run_due_renewals(db))
+
+
+_TS_FIELDS = {
+    "user_subscriptions": ("started_at", "expires_at", "renewal_attempt_at",
+                           "renewal_grace_until", "renewal_cancelled_at"),
+    "payment_transactions": ("period_start", "created_at", "paid_at", "fulfilled_at"),
+}
+
+
+def travel(db, *, hours: float) -> None:
+    """Let ``hours`` pass. The fake's now() is the wall clock, so time moves the
+    other way: every stored timestamp slides into the past — the subscription
+    AND the ledger's period_start, so a retry still keys the same period."""
+    for table, fields in _TS_FIELDS.items():
+        for row in db.tables.get(table, []):
+            for field in fields:
+                ts = _parse(row.get(field))
+                if ts is not None:
+                    row[field] = _iso(ts - timedelta(hours=hours))
+
+
+def the_sub(db) -> dict:
+    return db.tables["user_subscriptions"][0]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1440,7 +1504,7 @@ def test_purge_revoke_never_raises_when_the_table_is_missing(flag_on):
 
 
 def test_a_due_term_is_charged_from_the_catalog_price(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
 
     stats = sweep(db)
@@ -1457,8 +1521,8 @@ def test_a_due_term_is_charged_from_the_catalog_price(flag_on, charges, no_smtp)
 
 
 def test_the_amount_is_never_the_last_payments_amount(flag_on, charges, no_smtp):
-    """A prorated upgrade paid 200.00 for `max`; the RENEWAL is 289.90."""
-    db = FakeSupabase(sub("max", hours_left=6))
+    """A prorated upgrade paid 200.00 for `max`; the RENEWAL is 219.90."""
+    db = FakeSupabase(sub("max", hours_left=DUE_HOURS))
     store_method(db)
     db.tables["payment_transactions"].append({
         "payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "max",
@@ -1467,13 +1531,14 @@ def test_the_amount_is_never_the_last_payments_amount(flag_on, charges, no_smtp)
     })
 
     sweep(db)
-    assert charges[0]["amount"] == 28990
+    assert charges[0]["amount"] == 21990
 
 
 def test_term_extends_from_expires_at_not_now(flag_on, charges, no_smtp):
-    """Plan trap 3. The job runs at 03:30; a term that renewed from now() would
-    shave hours off EVERY cycle, and nobody would notice for months."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    """Plan trap 3. The job runs up to 15 minutes before expiry; a term that
+    renewed from now() would shave that off EVERY cycle, and nobody would
+    notice for months."""
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     old_expiry = _parse(db.tables["user_subscriptions"][0]["expires_at"])
 
@@ -1481,14 +1546,14 @@ def test_term_extends_from_expires_at_not_now(flag_on, charges, no_smtp):
 
     new_expiry = _parse(db.tables["user_subscriptions"][0]["expires_at"])
     assert new_expiry == old_expiry + timedelta(days=30)
-    # …and emphatically not now() + 30d, which would be ~6h earlier.
-    assert new_expiry > _now() + timedelta(days=30, hours=5)
+    # …and emphatically not now() + 30d, which would be ~6 minutes earlier.
+    assert new_expiry > _now() + timedelta(days=30, minutes=5)
 
 
 def test_two_sweeps_charge_exactly_once(flag_on, charges, no_smtp):
     """THE test. Two ticks, a retry, or a redeploy mid-run must not double-charge
     — and the guard that stops it is the DB unique index, not Python."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
 
     first = sweep(db)
@@ -1503,7 +1568,7 @@ def test_two_sweeps_charge_exactly_once(flag_on, charges, no_smtp):
 def test_a_racing_insert_loses_at_the_database(flag_on, charges, no_smtp):
     """The pre-filter is a convenience; the constraint is the guard. Strip the
     pre-filter and the DB must still refuse the second row."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     subscription = dict(db.tables["user_subscriptions"][0])
 
@@ -1525,7 +1590,7 @@ def test_a_racing_insert_loses_at_the_database(flag_on, charges, no_smtp):
 def test_a_cancelled_subscriber_is_never_charged(flag_on, charges, no_smtp):
     """The promise «لن يُجدَّد اشتراكك» that 120's UI has been making since
     before an engine existed. This filter is what finally makes it true."""
-    db = FakeSupabase(sub("pro", hours_left=6, cancelled_at=_iso(_now())))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS, cancelled_at=_iso(_now())))
     store_method(db)
     assert sweep(db) == {"scanned": 0}
     assert charges == [] and renewal_rows(db) == []
@@ -1535,14 +1600,14 @@ def test_a_cancelled_subscriber_is_never_charged(flag_on, charges, no_smtp):
 def test_a_non_payment_grant_is_never_charged(flag_on, charges, no_smtp, source):
     """A code / marketing / manual / signup grant has no card behind it. Even
     with a stored token on the account, it must not be touched."""
-    db = FakeSupabase(sub("pro", source=source, hours_left=6))
+    db = FakeSupabase(sub("pro", source=source, hours_left=DUE_HOURS))
     store_method(db)
     assert sweep(db)["scanned"] == 0
     assert charges == []
 
 
 def test_basic_is_never_renewed(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("basic", hours_left=6))
+    db = FakeSupabase(sub("basic", hours_left=DUE_HOURS))
     store_method(db)
     assert sweep(db)["scanned"] == 0
     assert charges == []
@@ -1550,7 +1615,7 @@ def test_basic_is_never_renewed(flag_on, charges, no_smtp):
 
 def test_a_one_time_billing_cycle_stops_the_job(flag_on, charges, no_smtp):
     """Second wall: even a pro row is refused if the catalog says one_time."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     for plan in db.tables["plans"]:
         if plan["plan_id"] == "pro":
@@ -1559,15 +1624,38 @@ def test_a_one_time_billing_cycle_stops_the_job(flag_on, charges, no_smtp):
     assert charges == [] and renewal_rows(db) == []
 
 
-def test_a_term_outside_the_horizon_waits(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=48))
+@pytest.mark.parametrize("hours_left", [48, 6, 0.5])
+def test_a_term_outside_the_horizon_waits(flag_on, charges, no_smtp, hours_left):
+    """Charge AT expiry (renewal_retry_grace.md §0.1): a term 6h out used to be
+    charged by the daily job; now it waits for the last tick before it lapses."""
+    db = FakeSupabase(sub("pro", hours_left=hours_left))
+    store_method(db)
+    assert sweep(db)["scanned"] == 0
+    assert charges == []
+
+
+def test_the_horizon_is_one_tick():
+    assert rs.DUE_HORIZON == timedelta(minutes=15)
+
+
+def test_a_missed_tick_still_charges_a_term_that_just_lapsed(flag_on, charges, no_smtp):
+    """The tick before expiry was missed (a restart): the next one still renews
+    — a lower bound of `now` would have let the term lapse with no attempt."""
+    db = FakeSupabase(sub("pro", hours_left=-1))
+    store_method(db)
+    assert sweep(db)["renewed"] == 1
+    assert len(charges) == 1
+
+
+def test_a_term_lapsed_past_the_retry_grace_is_never_charged(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro", hours_left=-3))
     store_method(db)
     assert sweep(db)["scanned"] == 0
     assert charges == []
 
 
 def test_no_stored_card_means_no_charge_and_no_row(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     assert sweep(db)["skipped_no_method"] == 1
     assert charges == [] and renewal_rows(db) == []
 
@@ -1575,14 +1663,14 @@ def test_no_stored_card_means_no_charge_and_no_row(flag_on, charges, no_smtp):
 def test_a_card_without_consent_is_not_chargeable(flag_on, charges, no_smtp):
     """A token with no consent artefact is a credential we hold with no right to
     use it (plan §5.1)."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db, consent=False)
     assert sweep(db)["skipped_no_method"] == 1
     assert charges == []
 
 
 def test_a_revoked_card_is_not_chargeable(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db, revoked=True)
     assert sweep(db)["skipped_no_method"] == 1
     assert charges == []
@@ -1597,7 +1685,7 @@ def test_the_ledger_row_exists_before_the_provider_is_called(flag_on, no_smtp, m
         seen["rows"] = [dict(r) for r in renewal_rows(db)]
         raise ps.MoyasarUnavailable("boom")
 
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     monkeypatch.setattr(ps, "charge_saved_card", _charge)
 
@@ -1610,7 +1698,7 @@ def test_the_renewal_never_touches_plan_id(flag_on, charges, no_smtp):
     """⚠ `trg_user_subscriptions_assignment` is BEFORE UPDATE **OF plan_id** and
     re-derives expires_at. A bookkeeping write that named plan_id would re-stamp
     the very term this job just paid to extend."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     sweep(db)
 
@@ -1626,12 +1714,14 @@ def test_the_renewal_never_touches_plan_id(flag_on, charges, no_smtp):
 
 
 def test_a_successful_renewal_resets_the_ladder(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=6, failed_count=1,
-                          attempt_at=_iso(_now() - timedelta(days=2))))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS, failed_count=1,
+                          attempt_at=_iso(_now() - timedelta(hours=13)),
+                          grace_until=_iso(_now() + timedelta(hours=12))))
     store_method(db)
     sweep(db)
     row = db.tables["user_subscriptions"][0]
     assert row["renewal_failed_count"] == 0 and row["renewal_attempt_at"]
+    assert row["renewal_grace_until"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1642,7 +1732,7 @@ def test_a_successful_renewal_resets_the_ladder(flag_on, charges, no_smtp):
 def test_a_transport_failure_blocks_the_period_instead_of_retrying(flag_on, charges, no_smtp):
     """We never saw an answer, so the money may well have moved. Retrying blind
     is the double charge; blocking is a support ticket."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["exc"] = ps.MoyasarUnavailable("timeout")   # type: ignore[attr-defined]
 
@@ -1662,7 +1752,7 @@ def test_an_unresolved_row_blocks_at_the_database_too(flag_on, charges, no_smtp)
     """Belt AND braces. Strip the Python pre-filter and 132's index still
     refuses: its predicate is `status <> 'failed'`, so an `initiated` row keeps
     the period closed at ANY attempt number."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["exc"] = ps.MoyasarUnavailable("timeout")
 
@@ -1691,9 +1781,9 @@ def test_an_upgrade_mid_charge_holds_the_grant_instead_of_downgrading(
 ):
     """The narrow race with the ugliest outcome: the user upgrades pro→max while
     their pro renewal is in flight. grant_plan writes plan_id unconditionally, so
-    granting would silently downgrade somebody who just paid 289.90 — and neither
+    granting would silently downgrade somebody who just paid 219.90 — and neither
     they nor support would ever work out why."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
 
     original = ps.charge_saved_card
@@ -1720,7 +1810,7 @@ def test_an_upgrade_mid_charge_holds_the_grant_instead_of_downgrading(
 def test_a_provider_refusal_is_an_ordinary_decline(flag_on, charges, no_smtp):
     """A 4xx is Moyasar saying "no" BEFORE taking money — provable no-charge, so
     the ladder may advance."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["exc"] = ps.MoyasarError("bad token", status=400)  # type: ignore[attr-defined]
 
@@ -1733,7 +1823,7 @@ def test_a_decline_records_the_providers_reason(flag_on, charges, no_smtp):
     """`decline_reason` (migration 133) is what makes "expired card vs empty
     balance" a GROUP BY instead of a JSON dig. The full response still lands in
     raw_payload; this is the aggregatable copy."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["exc"] = ps.MoyasarError("card expired", status=402)  # type: ignore[attr-defined]
 
@@ -1747,7 +1837,7 @@ def test_a_decline_records_the_providers_reason(flag_on, charges, no_smtp):
 def test_a_decline_reason_is_truncated_not_stored_whole(flag_on, charges, no_smtp):
     """A provider is free to return an essay; this column exists to be grouped,
     not read as a document."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["exc"] = ps.MoyasarError("x" * 4000, status=402)  # type: ignore[attr-defined]
 
@@ -1773,7 +1863,7 @@ def test_only_a_provable_no_charge_advances_the_ladder(exc, provable):
 def test_an_unconfigured_provider_burns_no_rung(flag_on, monkeypatch, no_smtp):
     """Our misconfiguration must not cost the customer a retry, or leave an
     unresolvable row behind."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     settings = get_settings()
     monkeypatch.setattr(settings, "MOYASAR_SECRET_KEY", None)
@@ -1784,39 +1874,47 @@ def test_an_unconfigured_provider_burns_no_rung(flag_on, monkeypatch, no_smtp):
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Dunning (§8) — day 0, +1, +3, then lapse
+# Dunning (renewal_retry_grace.md) — 0, +12h, +24h inside a 24h grace, then lapse
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def test_the_ladder_is_zero_one_three():
-    assert rs.LADDER_DAYS == (0, 1, 3) and rs.MAX_ATTEMPTS == 3
+def test_the_ladder_is_zero_twelve_twentyfour():
+    assert rs.LADDER_HOURS == (0, 12, 24) and rs.MAX_ATTEMPTS == 3
+    assert rs.GRACE_PERIOD == timedelta(hours=24, minutes=30)
 
 
 def test_a_retry_waits_for_its_rung(flag_on, charges, no_smtp):
     db = FakeSupabase(sub("pro", hours_left=-2, failed_count=1,
-                          attempt_at=_iso(_now() - timedelta(hours=3))))
+                          attempt_at=_iso(_now() - timedelta(hours=3)),
+                          grace_until=_iso(_now() + timedelta(hours=22))))
     store_method(db)
-    assert sweep(db)["scanned"] == 0            # +1 day has not passed
+    assert sweep(db)["scanned"] == 0            # +12h has not passed
     assert charges == []
 
 
+def test_the_rung_fires_on_the_tick_it_is_due_on():
+    """Prod 2026-10-28/29: renewal_attempt_at is stamped seconds AFTER the tick
+    (03:30:11), so "12h since" is first true seconds after the tick 12h later —
+    and without slack the rung slipped a whole tick (the daily job: a day)."""
+    now = _now()
+    row = sub("pro", hours_left=-12, failed_count=1,
+              grace_until=_iso(now + timedelta(hours=12)))
+    row["renewal_attempt_at"] = _iso(now - timedelta(hours=12) + timedelta(seconds=11))
+    assert rs._retry_is_due(row, now) is True
+    row["renewal_attempt_at"] = _iso(now - timedelta(hours=11, minutes=45))
+    assert rs._retry_is_due(row, now) is False   # one tick early is still early
+
+
 def test_each_attempt_is_its_own_row_with_an_incremented_number(flag_on, charges, no_smtp):
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["status"] = "failed"          # type: ignore[attr-defined]
 
-    # day 0
-    assert sweep(db)["declined"] == 1
-    # +1 day
-    db.tables["user_subscriptions"][0]["renewal_attempt_at"] = _iso(
-        _now() - timedelta(days=1, minutes=5)
-    )
-    assert sweep(db)["declined"] == 1
-    # +3 days (two more after the previous rung)
-    db.tables["user_subscriptions"][0]["renewal_attempt_at"] = _iso(
-        _now() - timedelta(days=2, minutes=5)
-    )
-    assert sweep(db)["lapsed"] == 1
+    assert sweep(db)["declined"] == 1           # attempt 0, at expiry
+    travel(db, hours=12)
+    assert sweep(db)["declined"] == 1           # +12h
+    travel(db, hours=12)
+    assert sweep(db)["lapsed"] == 1             # +24h — the last rung
 
     rows = sorted(renewal_rows(db), key=lambda r: r["renewal_attempt"])
     assert [r["renewal_attempt"] for r in rows] == [0, 1, 2]
@@ -1825,6 +1923,199 @@ def test_each_attempt_is_its_own_row_with_an_incremented_number(flag_on, charges
     # able to tell a retry from a duplicate.
     assert len({r["period_start"] for r in rows}) == 1
     assert len(charges) == 3
+
+    travel(db, hours=12)
+    assert sweep(db)["scanned"] == 0            # the ladder is over
+    assert len(charges) == 3
+
+
+def test_a_soft_decline_opens_the_grace(flag_on, charges, no_smtp):
+    """§0.1: on a soft decline the user keeps Pro/Max while the card is
+    retried — access until expires_at + 24h (+30 min for the last attempt)."""
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    expires = _parse(the_sub(db)["expires_at"])
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+
+    assert sweep(db)["declined"] == 1
+    row = the_sub(db)
+    assert row["renewal_failed_count"] == 1
+    assert _parse(row["renewal_grace_until"]) == expires + rs.GRACE_PERIOD
+    assert row["expires_at"] == _iso(expires)    # the period key never moves
+
+
+def test_a_late_first_attempt_still_gets_its_whole_ladder(flag_on, charges, no_smtp):
+    """A first attempt after a missed tick anchors the grace on NOW, so the
+    +24h rung still lands inside it."""
+    db = FakeSupabase(sub("pro", hours_left=-1))
+    store_method(db)
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+
+    before = _now()
+    assert sweep(db)["declined"] == 1
+    assert _parse(the_sub(db)["renewal_grace_until"]) >= before + rs.GRACE_PERIOD
+
+
+def test_the_middle_rung_keeps_the_grace(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    sweep(db)
+    travel(db, hours=12)
+    grace = the_sub(db)["renewal_grace_until"]
+
+    assert sweep(db)["declined"] == 1
+    assert the_sub(db)["renewal_grace_until"] == grace
+    assert the_sub(db)["renewal_failed_count"] == 2
+
+
+def test_the_last_rung_lapses_now(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    sweep(db)
+    travel(db, hours=12)
+    sweep(db)
+    travel(db, hours=12)
+
+    assert sweep(db)["lapsed"] == 1
+    row = the_sub(db)
+    assert row["renewal_failed_count"] == rs.MAX_ATTEMPTS
+    # grace = now(): the term ended a day ago, so access ends with this tick
+    assert _parse(row["renewal_grace_until"]) <= _now()
+    assert _parse(row["expires_at"]) < _now()
+
+
+@pytest.mark.parametrize("code", sorted(rs.HARD_DECLINE_CODES))
+def test_a_hard_decline_gives_up_at_once(flag_on, charges, monkeypatch, code):
+    """§0.3: a lost / stolen / expired card cannot be fixed by retrying — no
+    ladder, no grace, the final email."""
+    notices: list[dict] = []
+
+    async def _notice(_db, *, payment_row, plan_name_ar, expires_at=None, final=False):
+        notices.append({"final": final, "expires_at": expires_at})
+
+    monkeypatch.setattr(rs, "send_renewal_failed_notice", _notice)
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    charges.script.update(status="failed", response_code=code)  # type: ignore[attr-defined]
+
+    assert sweep(db)["lapsed"] == 1
+    row = the_sub(db)
+    assert row["renewal_failed_count"] == rs.MAX_ATTEMPTS
+    # "now" is before this term's own end: paid time stands, no grace past it
+    assert _parse(row["renewal_grace_until"]) <= _parse(row["expires_at"])
+    assert notices == [{"final": True, "expires_at": None}]
+
+    travel(db, hours=12)
+    assert sweep(db)["scanned"] == 0             # nothing retries
+    assert len(charges) == 1
+
+
+@pytest.mark.parametrize(
+    "raw,code,hard",
+    [("51", "51", False),           # insufficient funds — the ladder exists for it
+     ("05", "05", False),           # do not honour — soft by owner decision
+     (5, "05", False),
+     ("57", "57", True), (12, "12", True), ("54", "54", True),
+     (None, None, False),           # no code at all → soft
+     ("XYZ", "XYZ", False)],        # unknown → soft
+)
+def test_decline_codes_are_read_and_classified(raw, code, hard):
+    fetched = {"status": "failed", "source": {"response_code": raw}}
+    assert rs._decline_code(fetched) == code
+    assert (rs._decline_code(fetched) in rs.HARD_DECLINE_CODES) is hard
+
+
+def test_a_provider_refusal_without_a_code_is_soft(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    charges.script["exc"] = ps.MoyasarError("declined", status=402)  # type: ignore[attr-defined]
+    assert sweep(db)["declined"] == 1
+    assert the_sub(db)["renewal_failed_count"] == 1
+    assert the_sub(db)["renewal_grace_until"]
+
+
+def test_no_retry_runs_long_after_the_grace_ended(flag_on, charges, no_smtp):
+    """An outage ate the last rung: the user has been on the free plan since
+    the grace ended. A late tick within RETRY_GRACE may still try; past it,
+    never — a surprise charge is a chargeback."""
+    late = FakeSupabase(sub("pro", hours_left=-25, failed_count=2,
+                            attempt_at=_iso(_now() - timedelta(hours=13)),
+                            grace_until=_iso(_now() - timedelta(hours=1))))
+    store_method(late)
+    assert sweep(late)["renewed"] == 1           # 1h past the grace: tolerated
+
+    gone = FakeSupabase(sub("pro", hours_left=-27, failed_count=2,
+                            attempt_at=_iso(_now() - timedelta(hours=15)),
+                            grace_until=_iso(_now() - timedelta(hours=3))))
+    store_method(gone)
+    assert sweep(gone)["scanned"] == 0           # 3h past: never
+
+
+def test_a_ladder_with_no_grace_column_still_finishes(flag_on, charges, no_smtp):
+    """A row declined by the pre-196 backend has failed_count but no grace:
+    its ladder is bounded as if the grace had been written."""
+    db = FakeSupabase(sub("pro", hours_left=-20, failed_count=1,
+                          attempt_at=_iso(_now() - timedelta(hours=13))))
+    store_method(db)
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    assert sweep(db)["declined"] == 1
+
+
+def test_a_success_inside_the_grace_stacks_onto_the_old_expiry(flag_on, charges, no_smtp):
+    """§3 B2. grant_plan stacks only onto a LIVE term, so the +12h retry would
+    open a fresh window from now() and slip the billing date by 12h. The job
+    puts the term back at period_start + 30 days — in a write that never names
+    plan_id (the assignment trigger is BEFORE UPDATE OF plan_id)."""
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    sweep(db)                                     # attempt 0 declines at expiry
+    travel(db, hours=12)
+    old_expiry = _parse(the_sub(db)["expires_at"])
+    assert old_expiry < _now()                    # in the grace now
+    started = the_sub(db)["started_at"]
+
+    charges.script["status"] = "paid"            # type: ignore[attr-defined]
+    assert sweep(db)["renewed"] == 1
+
+    row = the_sub(db)
+    assert _parse(row["expires_at"]) == old_expiry + timedelta(days=30)
+    assert row["started_at"] == started           # one continuous subscription
+    assert row["renewal_grace_until"] is None and row["renewal_failed_count"] == 0
+    paid = [r for r in renewal_rows(db) if r["status"] == "paid"]
+    assert len(paid) == 1 and paid[0]["renewal_attempt"] == 1
+    assert _parse(paid[0]["period_start"]) == old_expiry
+    restack = [w for w in db.writes
+               if w[0] == "user_subscriptions" and w[1] == "update"
+               and "expires_at" in w[2]]
+    assert restack and all("plan_id" not in w[2] for w in restack)
+
+
+def test_an_on_time_renewal_writes_no_restack(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    store_method(db)
+    sweep(db)
+    assert not [w for w in db.writes
+                if w[0] == "user_subscriptions" and w[1] == "update"
+                and "expires_at" in w[2]]
+
+
+def test_the_restack_yields_to_a_row_that_moved(flag_on):
+    """Compare-and-set: if anything rewrote the term between the grant and the
+    restack (an upgrade, a stacked purchase), that newer state stands."""
+    old = _now() - timedelta(hours=12)
+    db = FakeSupabase({**sub("pro", hours_left=None), "expires_at": _iso(_now() + timedelta(days=45))})
+    subscription = {**the_sub(db), "expires_at": _iso(old)}
+    granted = _iso(_now() + timedelta(days=30))  # not what the row holds now
+
+    kept = run(rs._keep_the_billing_date(
+        db, subscription=subscription, plan={"duration_days": 30},
+        granted_expires_at=granted,
+    ))
+    assert kept == granted
+    assert _parse(the_sub(db)["expires_at"]) > _now() + timedelta(days=44)
 
 
 def test_the_ladder_stops_and_lets_the_term_lapse(flag_on, charges, no_smtp):
@@ -1862,32 +2153,33 @@ def test_a_decline_emails_the_customer(flag_on, charges, monkeypatch):
     notices: list[dict] = []
 
     async def _notice(_db, *, payment_row, plan_name_ar, expires_at=None, final=False):
-        notices.append({"plan": plan_name_ar, "final": final})
+        notices.append({"plan": plan_name_ar, "final": final, "expires_at": expires_at})
 
     monkeypatch.setattr(rs, "send_renewal_failed_notice", _notice)
 
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     charges.script["status"] = "failed"          # type: ignore[attr-defined]
 
     sweep(db)                                     # attempt 0 → email
-    db.tables["user_subscriptions"][0]["renewal_attempt_at"] = _iso(
-        _now() - timedelta(days=1, minutes=5)
-    )
+    grace = the_sub(db)["renewal_grace_until"]
+    travel(db, hours=12)
     sweep(db)                                     # attempt 1 → silent
-    db.tables["user_subscriptions"][0]["renewal_attempt_at"] = _iso(
-        _now() - timedelta(days=2, minutes=5)
-    )
+    travel(db, hours=12)
     sweep(db)                                     # attempt 2 → final email
 
     assert [n["final"] for n in notices] == [False, True]
     assert notices[0]["plan"] == "الاحترافية"
+    # The first email's «فعّال حتى» is the GRACE's end — the term's own expiry
+    # is minutes away and would read as "already over". The final one has none.
+    assert notices[0]["expires_at"] == grace
+    assert notices[1]["expires_at"] is None
 
 
 def test_the_dunning_email_never_raises_with_the_transport_down(flag_on, no_smtp):
     """Receipts are parked on the 465/SSL issue; the call is wired anyway so it
     starts working the day the transport does."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     run(receipt_service.send_renewal_failed_notice(
         db,
         payment_row={"payment_id": str(uuid.uuid4()), "user_id": USER,
@@ -1909,6 +2201,122 @@ def test_the_dunning_templates_render_both_shapes():
         assert "الاحترافية" in html and "ريحان" in html
 
 
+def test_the_dunning_copy_matches_the_24h_ladder():
+    """§5: the retry is within 24 hours and the plan keeps running meanwhile;
+    the final email neither claims several attempts (a hard decline is the
+    first) nor a paid period still to come (it ended a day ago)."""
+    _, first = receipt_service.render_renewal_failed_notice(
+        customer_name=CUSTOMER_NAME, plan_name_ar="الاحترافية", amount_sar="94.90",
+        expires_at=_now() + timedelta(hours=24), final=False,
+    )
+    assert "خلال 24 ساعة" in first and "الأيام القادمة" not in first
+    assert "اشتراكك فعّال حتى" in first
+
+    _, final = receipt_service.render_renewal_failed_notice(
+        customer_name=CUSTOMER_NAME, plan_name_ar="الاحترافية", amount_sar="94.90",
+        expires_at=None, final=True,
+    )
+    assert "أكثر من مرة" not in final and "سينتهي" not in final
+    assert "الباقة المجانية" in final
+    assert "اشتراكك فعّال حتى" not in final
+
+
+def test_the_job_ticks_every_fifteen_minutes():
+    """The ladder's clock is the tick: a daily 03:30 cron put the first attempt
+    up to a day early and slipped every retry by a day."""
+    source = Path(__file__).resolve().parents[1].joinpath("app", "main.py").read_text(
+        encoding="utf-8"
+    )
+    lines = source.splitlines()
+    job = next(i for i, l in enumerate(lines) if 'id="subscription_renewals"' in l)
+    trigger = lines[job - 1]
+    assert 'CronTrigger(minute="*/15")' in trigger
+    block = "\n".join(lines[job - 3: job + 12])
+    assert "max_instances=1" in block and "coalesce=True" in block
+
+
+def test_a_skip_is_logged_once_not_every_tick(flag_on, charges, no_smtp, caplog):
+    """A card-less term is re-selected on every tick of its window; the line
+    that says so is written once."""
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
+    with caplog.at_level(logging.INFO, logger=rs.logger.name):
+        for _ in range(3):
+            assert sweep(db)["skipped_no_method"] == 1
+    lines = [r for r in caplog.records
+             if r.levelno == logging.INFO and "no chargeable stored card" in r.getMessage()]
+    assert len(lines) == 1
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# The grace on the settings surface (subscription_service, §4/§5)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _in_grace_db():
+    return FakeSupabase(sub("pro", hours_left=-1, failed_count=1,
+                            attempt_at=_iso(_now() - timedelta(hours=1)),
+                            grace_until=_iso(_now() + timedelta(hours=23))))
+
+
+def test_the_grace_counts_as_a_running_plan(flag_on):
+    """No "ended" state while the user still has Pro/Max; cancel stays possible
+    — it is how they stop the retries."""
+    from backend.app.services import subscription_service as ss
+
+    state = run(ss.get_subscription(_in_grace_db(), USER))
+    assert state["cancellable"] is True
+    assert _parse(state["renewal_grace_until"]) > _now() + timedelta(hours=22)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"source": "code"},                                            # another grant took over
+     {"renewal_grace_until": _iso(_now() - timedelta(hours=2))}],   # earlier than the term
+)
+def test_a_grace_that_extends_nothing_is_not_reported(flag_on, overrides):
+    from backend.app.services import subscription_service as ss
+
+    db = FakeSupabase({**sub("pro", hours_left=-1), "renewal_grace_until":
+                       _iso(_now() + timedelta(hours=23)), **overrides})
+    state = run(ss.get_subscription(db, USER))
+    assert state["renewal_grace_until"] is None
+    assert state["cancellable"] is False
+
+
+def test_cancel_during_the_grace_lapses_now(flag_on, charges, no_smtp):
+    """§4: an opt-out mid-ladder stops the retries AND ends the grace in the
+    same write. The paid term already ended, so /terms §3 holds."""
+    from backend.app.services import subscription_service as ss
+
+    db = _in_grace_db()
+    store_method(db)
+    state = run(ss.cancel_renewal(db, USER, reason="expensive"))
+
+    row = the_sub(db)
+    assert row["renewal_cancelled_at"]
+    assert row["renewal_grace_until"] == row["renewal_cancelled_at"]
+    assert state["cancellable"] is False         # the section closes
+    flag_writes = [w for w in db.writes
+                   if w[0] == "user_subscriptions" and w[1] == "update"
+                   and "renewal_cancelled_at" in w[2]]
+    assert len(flag_writes) == 1 and "renewal_grace_until" in flag_writes[0][2]
+    assert "plan_id" not in flag_writes[0][2]
+
+    travel(db, hours=12)
+    assert sweep(db)["scanned"] == 0
+    assert charges == []
+
+
+def test_cancel_before_expiry_never_touches_a_grace(flag_on):
+    from backend.app.services import subscription_service as ss
+
+    db = FakeSupabase(sub("pro", hours_left=24 * 10))
+    run(ss.cancel_renewal(db, USER, reason="other"))
+    flag_writes = [w for w in db.writes
+                   if w[0] == "user_subscriptions" and w[1] == "update"]
+    assert flag_writes and all("renewal_grace_until" not in w[2] for w in flag_writes)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # §7's ⚠ — a renewal row must survive the open-checkout sweep
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1919,7 +2327,7 @@ def test_a_renewal_row_survives_a_new_checkout(flag_on):
     renewal window and _expire_open_checkouts supersedes the renewal row, the
     charge lands on an `expired` row, the period key is spent, and the
     subscription lapses despite a working card."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     renewal = {
         "payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "pro",
         "amount_sar": "89.90", "status": "initiated", "provider": "moyasar",
@@ -1945,7 +2353,7 @@ def test_the_supersede_falls_back_when_132_is_unapplied(flag_off):
     """Zero behaviour change on a flag-off deploy that lands ahead of the
     migration: no initiated_by column means no renewal rows exist, so the
     pre-132 unfiltered sweep is exactly right."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     db.missing_columns = {"initiated_by", "renewal_attempt", "period_start",
                           "payment_method_id"}
     stale = {
@@ -1968,10 +2376,10 @@ def test_the_supersede_falls_back_when_132_is_unapplied(flag_off):
 
 
 def test_one_bad_subscription_never_stops_the_sweep(flag_on, charges, no_smtp, monkeypatch):
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     store_method(db)
     db.tables["user_subscriptions"].append(
-        sub("pro", hours_left=5, user_id=OTHER_USER)
+        sub("pro", hours_left=DUE_HOURS, user_id=OTHER_USER)
     )
     fund(db, user_id=OTHER_USER)
     store_method(db, user_id=OTHER_USER, token="token_other")
@@ -1995,7 +2403,7 @@ def test_one_bad_subscription_never_stops_the_sweep(flag_on, charges, no_smtp, m
 def test_a_broken_selection_query_returns_cleanly(flag_on, charges, no_smtp):
     """42703 when the backend runs ahead of 132: log and return, never crash the
     scheduler tick."""
-    db = FakeSupabase(sub("pro", hours_left=6))
+    db = FakeSupabase(sub("pro", hours_left=DUE_HOURS))
     db.missing_columns = {"renewal_failed_count"}
     assert sweep(db) == {"scanned": 0, "error": 1}
     assert charges == []
@@ -2005,14 +2413,15 @@ def test_a_broken_selection_query_returns_cleanly(flag_on, charges, no_smtp):
 # 182 — the seat is tested at the START of the period being charged
 # (profession_intro_offer.md §2.1)
 #
-# The job charges up to 24h BEFORE expiry. Testing the seat at now() billed the
-# period that BEGINS on day 90 at the promo price: four promo charges for every
-# seat holder instead of the three §1.3 promises.
+# The job charged up to 24h BEFORE expiry (up to 15 min since 196, and a retry
+# runs AFTER it). Testing the seat at now() billed the period that BEGINS on day
+# 90 at the promo price: four promo charges for every seat holder instead of the
+# three §1.3 promises.
 # ═══════════════════════════════════════════════════════════════════════════
 
 
 def _seat_db(promo_ends_at):
-    db = FakeSupabase(sub("pro"))                  # expires in 6h — due now
+    db = FakeSupabase(sub("pro"))                  # expires in 6 min — due now
     store_method(db)
     db.campaign_enabled = True
     db.early_adopter_seats.append({
@@ -2066,8 +2475,8 @@ def test_a_seat_holder_gets_exactly_three_promo_charges(
 
 def test_the_seat_is_still_live_at_charge_time_but_the_period_is_not(flag_on, charges, no_smtp):
     """The exact pre-182 bug, stated directly: the seat is LIVE right now (ends
-    in 3h) but the period being bought starts in 6h, after it. List price."""
-    db = _seat_db(_now() + timedelta(hours=3))
+    in 3 min) but the period being bought starts in 6 min, after it. List price."""
+    db = _seat_db(_now() + timedelta(minutes=3))
 
     sweep(db)
 
@@ -2245,7 +2654,7 @@ def test_v4_a_max_batch_checkout_discloses_its_months_too(flag_on):
     session = run(ps.create_checkout(db, USER, "max"))
     assert session["recurring_disclosure_ar"].endswith(
         "يُخصم 149.90 ر.س اليوم، ثم 149.90 ر.س لكلٍّ من الأشهر 3 التالية، "
-        "ثم 289.90 ر.س كل 30 يوماً."
+        "ثم 219.90 ر.س كل 30 يوماً."
     )
 
 
@@ -2320,3 +2729,1202 @@ def test_v4_a_two_month_batch_gets_exactly_two_promo_charges(
     asked = [p for n, p in db.rpc_params if n == "effective_plan_price"]
     assert asked[0]["p_context"] == "current"
     assert ps._parse_ts(asked[0]["p_at"]) == expires
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# تغيير الباقة — THE SCHEDULED DOWNGRADE (migration 226,
+# `.claude/plans/pro_plus_tier_and_downgrade.md` §4 + §8)
+#
+# A paying user picks a LOWER renewable plan; the current term runs out
+# untouched; the renewal charges the target's FRESH-PURCHASE price (D7), grants
+# it, seats a batch offer, releases the left plan's seat 'downgraded', and
+# clears the column. This suite's catalog says recurring_30d, so the renewable
+# rule is live here (the payments suite's predates 132).
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _running(plan_id="max", *, days=10, card=True, **kw):
+    """A paid term with `days` left (not due) — and, unless `card=False`, the
+    chargeable stored card a scheduled change needs."""
+    db = FakeSupabase(sub(plan_id, hours_left=24 * days, **kw))
+    if card:
+        store_method(db)
+    return db
+
+
+def _schedule(db, plan_id, expected=None, months=None):
+    """POST /subscription/downgrade as the dialog sends it: the plan and the
+    price + months it SHOWED (the list price and null unless told otherwise)."""
+    return ss.schedule_downgrade(
+        db, USER, plan_id, expected or _LIST.get(plan_id, "1.00"), months
+    )
+
+
+_LIST = {"pro": "94.90", "pro_plus": "149.90", "max": "219.90"}
+_PENDING = ("renewal_plan_id", "renewal_plan_set_at", "renewal_plan_price_sar",
+            "renewal_plan_batch_id", "renewal_plan_promo_months")
+
+
+def _with_pending(db, plan_id, *, set_days_ago=1, price=None, batch_id=None, months=None):
+    """A change scheduled `set_days_ago` days ago (sub() started the term 30
+    days ago, so the default is a CURRENT change, not a stale one), with the
+    PROMISE stored as schedule_downgrade stores it — the target's list price
+    unless told otherwise."""
+    row = the_sub(db)
+    row["renewal_plan_id"] = plan_id
+    row["renewal_plan_set_at"] = _iso(_now() - timedelta(days=set_days_ago))
+    row["renewal_plan_price_sar"] = price or _LIST[plan_id]
+    row["renewal_plan_batch_id"] = batch_id
+    row["renewal_plan_promo_months"] = months
+    return row
+
+
+def _pending_cleared(db) -> bool:
+    return all(the_sub(db).get(col) is None for col in _PENDING)
+
+
+def _ladder_on(db, profession="individual"):
+    db.campaign_enabled = True
+    db.intro_offer_enabled = True
+    db.ladder_v2 = True
+    db.tables["users"][0]["profession_first_group"] = profession
+    return db
+
+
+def _held_seat(db, batch_id, *, claimed_days_ago=30, days_left=30):
+    b = db._batch(batch_id)
+    seat = {
+        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": str(uuid.uuid4()),
+        "claimed_at": _iso(_now() - timedelta(days=claimed_days_ago)),
+        "promo_ends_at": _iso(_now() + timedelta(days=days_left)),
+        "released_at": None, "release_reason": None, "over_capacity": False,
+        "batch_id": batch_id, "plan_id": b["plan_id"],
+        "price_tier": b["price_tier"], "price_sar": b["price_sar"],
+    }
+    db.early_adopter_seats.append(seat)
+    return seat
+
+
+def _set_price(db, plan_id, price):
+    next(p for p in db.tables["plans"] if p["plan_id"] == plan_id)["price_sar"] = price
+
+
+def _sub_writes(db):
+    return [w[2] for w in db.writes if w[0] == "user_subscriptions" and w[1] == "update"]
+
+
+def _audit(db, event):
+    return [r["metadata"] for r in db.tables["audit_logs"]
+            if (r.get("metadata") or {}).get("event") == event]
+
+
+PRO_PLUS_OPTION = {"plan_id": "pro_plus", "name_ar": "الاحترافية بلس", "price_sar": "149.90",
+                   "promo_price_sar": None, "promo_months": None}
+PRO_OPTION = {"plan_id": "pro", "name_ar": "الاحترافية", "price_sar": "94.90",
+              "promo_price_sar": None, "promo_months": None}
+
+
+# ── GET /subscription: what may be scheduled, and what is ────────────────────
+
+
+def test_a_max_subscriber_is_offered_pro_plus_then_pro(flag_on):
+    state = run(ss.get_subscription(_running("max"), USER))
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+    assert (state["pending_plan_id"], state["pending_plan_name_ar"],
+            state["pending_price_sar"], state["pending_promo_months"]) == (None,) * 4
+
+
+@pytest.mark.parametrize("plan_id, expected", [("pro_plus", [PRO_OPTION]), ("pro", []),
+                                               ("basic", [])])
+def test_only_lower_renewable_plans_are_offered(flag_on, plan_id, expected):
+    """D8: basic / free are never targets — and basic is never a source."""
+    state = run(ss.get_subscription(_running(plan_id), USER))
+    assert state["downgrade_options"] == expected
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"source": "code"}, {"source": "manual"},
+     {"renewal_cancelled_at": _iso(_now() - timedelta(days=1))},
+     {"expires_at": _iso(_now() - timedelta(days=1))}],
+    ids=["code", "manual", "cancelled", "expired"],
+)
+def test_no_options_without_a_changeable_paid_term(flag_on, overrides):
+    db = FakeSupabase({**sub("max", hours_left=240), **overrides})
+    state = run(ss.get_subscription(db, USER))
+    assert state["downgrade_options"] == [] and state["pending_plan_id"] is None
+
+
+def test_a_dark_pro_plus_is_never_offered(flag_on):
+    """225 ships price_sar NULL: not purchasable, so not a target."""
+    db = _running("max")
+    _set_price(db, "pro_plus", None)
+    assert run(ss.get_subscription(db, USER))["downgrade_options"] == [PRO_OPTION]
+
+
+def test_options_quote_the_offer_a_fresh_buyer_would_get(flag_on):
+    """D7: each option is quoted as if the user had no plan — Pro Plus's 99.90 × 2
+    and Pro's Tier 2 59.90 × 2 for an individual who never used either."""
+    db = _ladder_on(_running("max"))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    state = run(ss.get_subscription(db, USER))
+    assert state["downgrade_options"] == [
+        {**PRO_PLUS_OPTION, "promo_price_sar": "99.90", "promo_months": 2},
+        {**PRO_OPTION, "promo_price_sar": "59.90", "promo_months": 2},
+    ]
+    asked = [p for n, p in db.rpc_params if n == "promo_checkout_price"]
+    assert asked and all(p.get("p_as_new") is True for p in asked)
+
+
+def test_an_unreadable_quote_shows_the_list_price(flag_on, monkeypatch):
+    db = _running("max")
+
+    def _boom(*_a, **_k):
+        raise ps.PricingUnavailable("rpc down")
+
+    monkeypatch.setattr(ps, "fresh_purchase_quote", _boom)
+    assert run(ss.get_subscription(db, USER))["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+
+
+# ── schedule / undo ─────────────────────────────────────────────────────────
+
+
+def test_scheduling_a_downgrade(flag_on):
+    db = _running("max")
+    before = dict(the_sub(db))
+    state = run(_schedule(db, "pro_plus"))
+
+    row = the_sub(db)
+    assert row["renewal_plan_id"] == "pro_plus" and row["renewal_plan_set_at"]
+    # The current term is untouched (D6), and the write named neither column
+    # the assignment trigger or grant_plan own.
+    assert (row["plan_id"], row["expires_at"]) == (before["plan_id"], before["expires_at"])
+    writes = _sub_writes(db)
+    assert len(writes) == 1
+    assert set(writes[0]) == {*_PENDING, "updated_at"}
+    # THE PROMISE, stored with the change: the list price here (no offer).
+    assert row["renewal_plan_price_sar"] == "149.90"
+    assert row["renewal_plan_batch_id"] is None and row["renewal_plan_promo_months"] is None
+
+    assert state["plan_id"] == "max"
+    assert state["pending_plan_id"] == "pro_plus"
+    assert state["pending_plan_name_ar"] == "الاحترافية بلس"
+    assert state["pending_price_sar"] == "149.90" and state["pending_promo_months"] is None
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+    audit = _audit(db, "downgrade_scheduled")[0]
+    assert audit["renewal_plan_id"] == "pro_plus" and audit["promised_price_sar"] == "149.90"
+
+
+def test_the_pending_price_is_the_offer_when_one_applies(flag_on):
+    db = _ladder_on(_running("max"))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    state = run(_schedule(db, "pro_plus", "99.90", 2))
+    assert (state["pending_price_sar"], state["pending_promo_months"]) == ("99.90", 2)
+    row = the_sub(db)
+    assert (row["renewal_plan_price_sar"], row["renewal_plan_batch_id"],
+            row["renewal_plan_promo_months"]) == ("99.90", "pro_plus_t1_a", 2)
+
+
+def test_scheduling_refuses_when_the_promise_cannot_be_priced(flag_on, monkeypatch):
+    """No promise that cannot be stated: 503, nothing written."""
+    db = _running("max")
+
+    def _boom(*_a, **_k):
+        raise ps.PricingUnavailable("rpc down")
+
+    monkeypatch.setattr(ps, "fresh_purchase_quote", _boom)
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro_plus"))
+    assert exc.value.status_code == 503
+    assert _sub_writes(db) == []
+
+
+def test_get_returns_the_stored_promise_not_a_fresh_quote(flag_on):
+    """pending_* come from the row, never re-quoted on read — even when today's
+    quote differs and even when the target has since lost its list price."""
+    db = _ladder_on(_running("max"))
+    db._batch("pro_plus_t1_a")["enabled"] = True          # today: 99.90 × 2
+    _with_pending(db, "pro_plus", price="123.45", batch_id="pro_plus_t1_a", months=3)
+    state = run(ss.get_subscription(db, USER))
+    assert (state["pending_plan_id"], state["pending_price_sar"],
+            state["pending_promo_months"]) == ("pro_plus", "123.45", 3)
+
+    _set_price(db, "pro_plus", None)                      # rolled back to dark
+    state = run(ss.get_subscription(db, USER))
+    assert (state["pending_plan_name_ar"], state["pending_price_sar"],
+            state["pending_promo_months"]) == ("الاحترافية بلس", "123.45", 3)
+    assert [o["plan_id"] for o in state["downgrade_options"]] == ["pro"]
+
+
+def test_scheduling_the_same_plan_twice_is_a_noop(flag_on):
+    db = _running("max")
+    run(_schedule(db, "pro"))
+    first = the_sub(db)["renewal_plan_set_at"]
+    state = run(_schedule(db, "pro"))
+    assert the_sub(db)["renewal_plan_set_at"] == first
+    assert len(_sub_writes(db)) == 1 and state["pending_plan_id"] == "pro"
+
+
+def test_scheduling_another_lower_plan_replaces_the_first(flag_on):
+    db = _running("max")
+    run(_schedule(db, "pro_plus"))
+    state = run(_schedule(db, "pro"))
+    assert the_sub(db)["renewal_plan_id"] == "pro" and state["pending_plan_id"] == "pro"
+
+
+@pytest.mark.parametrize(
+    "current, target",
+    [("max", "max"), ("max", "basic"), ("max", "free"), ("max", "dev"), ("max", "platinum"),
+     ("max", ""), ("pro_plus", "pro_plus"), ("pro_plus", "max"), ("pro", "pro_plus"),
+     ("pro", "basic"), ("basic", "pro")],
+)
+def test_an_invalid_target_is_refused_in_arabic(flag_on, current, target):
+    db = _running(current)
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, target))
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID
+    assert exc.value.detail == ss.DOWNGRADE_INVALID_AR
+    assert _sub_writes(db) == []
+
+
+def test_a_dark_pro_plus_cannot_be_scheduled(flag_on):
+    db = _running("max")
+    _set_price(db, "pro_plus", None)
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro_plus"))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"source": "code"}, {"source": "manual"}, {"plan_id": None},
+     {"expires_at": _iso(_now() - timedelta(days=1))}],
+    ids=["code", "manual", "locked", "expired"],
+)
+def test_no_running_paid_term_is_refused(flag_on, overrides):
+    db = FakeSupabase({**sub("max", hours_left=240), **overrides})
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro"))
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_NOT_CANCELLABLE
+    assert exc.value.detail == ss.NO_PAID_SUBSCRIPTION_TO_CHANGE_AR
+
+
+def test_no_subscription_row_at_all_is_refused(flag_on):
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(FakeSupabase(), "pro"))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_NOT_CANCELLABLE
+
+
+def test_a_cancelled_renewal_must_be_undone_first(flag_on):
+    db = FakeSupabase(sub("max", hours_left=240, cancelled_at=_iso(_now() - timedelta(days=1))))
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro"))
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_ALREADY_CANCELLED
+    assert exc.value.detail == ss.CHANGE_AFTER_CANCEL_AR
+
+
+def test_every_new_message_is_arabic():
+    arabic = re.compile(r"[؀-ۿ]")
+    for text in (ss.DOWNGRADE_INVALID_AR, ss.NO_PAID_SUBSCRIPTION_TO_CHANGE_AR,
+                 ss.CHANGE_AFTER_CANCEL_AR, ps.DOWNGRADE_BLOCKED_AR):
+        assert arabic.search(text) and not re.search(r"[A-Za-z]", text)
+    assert ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID.value == "SUBSCRIPTION_DOWNGRADE_INVALID"
+
+
+def test_a_downgrade_can_be_scheduled_inside_the_grace(flag_on):
+    """The grace counts as a running term (196): a declined Max card can be
+    retried at the lower price."""
+    db = FakeSupabase(sub("max", hours_left=-1, failed_count=1,
+                          attempt_at=_iso(_now() - timedelta(hours=1)),
+                          grace_until=_iso(_now() + timedelta(hours=23))))
+    store_method(db)
+    assert run(_schedule(db, "pro_plus"))["pending_plan_id"] == "pro_plus"
+
+
+def test_undoing_a_downgrade(flag_on):
+    db = _running("max")
+    run(_schedule(db, "pro_plus"))
+    state = run(ss.cancel_scheduled_downgrade(db, USER))
+    assert _pending_cleared(db)                        # all five, promise included
+    assert set(_sub_writes(db)[-1]) == {*_PENDING, "updated_at"}
+    assert state["pending_plan_id"] is None and state["pending_price_sar"] is None
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+    assert _audit(db, "downgrade_cancelled")[0]["renewal_plan_id"] == "pro_plus"
+
+
+def test_undoing_with_nothing_pending_is_a_noop(flag_on):
+    db = _running("max")
+    state = run(ss.cancel_scheduled_downgrade(db, USER))
+    assert _sub_writes(db) == [] and state["pending_plan_id"] is None
+    assert run(ss.cancel_scheduled_downgrade(FakeSupabase(), USER))["plan_id"] is None
+
+
+def test_a_stale_pending_change_is_not_shown(flag_on):
+    """Set before the current plan started → scheduled from a plan they left."""
+    db = _running("max")
+    _with_pending(db, "pro", set_days_ago=40)
+    assert run(ss.get_subscription(db, USER))["pending_plan_id"] is None
+
+
+# ── interactions: cancel wins, undo does not restore, purchases clear ───────
+
+
+def test_cancel_drops_the_pending_change_and_undo_does_not_bring_it_back(flag_on):
+    db = _running("max")
+    run(_schedule(db, "pro_plus"))
+
+    state = run(ss.cancel_renewal(db, USER, reason="expensive"))
+    assert _pending_cleared(db)
+    flag = [w for w in _sub_writes(db) if "renewal_cancelled_at" in w][0]
+    assert all(col in flag and flag[col] is None for col in _PENDING)   # the SAME write
+    assert "plan_id" not in flag
+    assert state["pending_plan_id"] is None and state["downgrade_options"] == []
+    assert _audit(db, "renewal_cancelled")[0]["scheduled_downgrade_cleared"] == "pro_plus"
+
+    state = run(ss.reactivate_renewal(db, USER))
+    assert _pending_cleared(db)
+    assert state["pending_plan_id"] is None
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+
+
+def test_reactivate_clears_a_stray_pending_change(flag_on):
+    """Cancel already dropped it; a hand-made row that still carries one is
+    cleared by the undo too — all five columns."""
+    db = FakeSupabase(sub("max", hours_left=240, cancelled_at=_iso(_now() - timedelta(days=1))))
+    _with_pending(db, "pro_plus")
+    state = run(ss.reactivate_renewal(db, USER))
+    assert _pending_cleared(db) and state["pending_plan_id"] is None
+
+
+def test_a_cancel_with_nothing_pending_writes_no_226_column(flag_on):
+    db = _running("max")
+    run(ss.cancel_renewal(db, USER, reason="other"))
+    flag = [w for w in _sub_writes(db) if "renewal_cancelled_at" in w][0]
+    assert "renewal_plan_id" not in flag
+
+
+def _buy(db, plan_id):
+    """Checkout + settle through the ONE fulfilment path."""
+    quote = run(ps.create_checkout(db, USER, plan_id))
+    row = next(r for r in db.tables["payment_transactions"]
+               if r["payment_id"] == quote["payment_id"])
+    fetched = {"id": str(uuid.uuid4()), "status": "paid", "amount": quote["amount_halalas"],
+               "currency": "SAR", "live": False,
+               "metadata": {"payment_id": quote["payment_id"]}}
+    return run(ps._mark_paid_and_grant(db, row, fetched))
+
+
+def test_an_upgrade_clears_the_pending_change(flag_off):
+    db = _running("pro_plus")
+    _with_pending(db, "pro")
+    assert _buy(db, "max")["granted"] is True
+    assert the_sub(db)["plan_id"] == "max"
+    assert _pending_cleared(db)
+    assert "release_early_adopter_seat" not in db.calls     # not a downgrade
+
+
+def test_a_same_plan_repurchase_clears_it_too(flag_off):
+    db = _running("max")
+    _with_pending(db, "pro_plus")
+    assert _buy(db, "max")["granted"] is True
+    assert _pending_cleared(db)
+
+
+def test_a_purchase_with_nothing_pending_writes_nothing_new(flag_off):
+    db = _running("pro")
+    _buy(db, "max")
+    assert not [w for w in _sub_writes(db) if "renewal_plan_id" in w]
+
+
+def test_an_ordinary_renewal_keeps_a_change_scheduled_mid_flight(
+    flag_on, charges, no_smtp, monkeypatch
+):
+    """A change scheduled while a same-plan renewal is in flight is for the
+    NEXT renewal — the renewal's fulfilment must not wipe it."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    original = ps.charge_saved_card
+
+    async def _charge_then_schedule(**kwargs):
+        result = await original(**kwargs)
+        _with_pending(db, "pro_plus", set_days_ago=0)
+        return result
+
+    monkeypatch.setattr(ps, "charge_saved_card", _charge_then_schedule)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 21990
+    assert the_sub(db)["plan_id"] == "max"
+    assert the_sub(db)["renewal_plan_id"] == "pro_plus"
+
+
+# ── the renewal itself ───────────────────────────────────────────────────────
+
+
+def test_a_scheduled_downgrade_renews_into_the_target_at_its_price(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    old_expiry = _parse(the_sub(db)["expires_at"])
+
+    assert sweep(db) == {"scanned": 1, "renewed": 1}   # never "held"
+    assert charges[0]["amount"] == 14990
+    assert "الاحترافية بلس" in charges[0]["description"]
+
+    row = renewal_rows(db)[0]
+    assert row["plan_id"] == "pro_plus" and row["amount_sar"] == "149.90"
+    assert row["status"] == "paid" and row["fulfilled_at"]
+    assert "promo_batch_id" not in row and "intro_offer_group" not in row
+
+    s = the_sub(db)
+    assert s["plan_id"] == "pro_plus"
+    assert _pending_cleared(db)
+    # grant_plan opened the new plan from now(); the period bought starts at
+    # the OLD expiry, so the billing date is kept.
+    assert _parse(s["expires_at"]) == old_expiry + timedelta(days=30)
+    audit = _audit(db, "renewal_charged")[0]
+    # Promised 149.90 (list) and quoted 149.90 today: a TIE keeps the promise.
+    assert audit["downgraded_from"] == "max" and audit["pricing"] == "promise"
+
+
+def test_the_selection_renews_pro_plus_terms(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("pro_plus"))
+    store_method(db)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 14990
+    assert the_sub(db)["plan_id"] == "pro_plus"
+
+
+def test_a_downgrade_to_an_offer_stamps_the_batch_and_seats_it(flag_on, charges, no_smtp):
+    """The quote came from a batch: the row carries it and the quoted terms, the
+    shared fulfilment claims the Pro Plus seat (a renewal that IS a decision),
+    and the Max seat being left is released 'downgraded' (D12: used)."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    store_method(db)
+    max_seat = _held_seat(db, "max_t2_c")
+    _with_pending(db, "pro_plus")
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+    row = renewal_rows(db)[0]
+    assert row["promo_batch_id"] == "pro_plus_t1_a"
+    assert row["intro_offer_terms"]["offer_sar"] == "99.90"
+    assert row["intro_offer_terms"]["offer_months"] == 2
+    # 226 (S1): the CLAIM supersedes the Max seat — 'downgraded', carrying this
+    # payment's id, so refunding the downgrade gives the Max seat back (V5).
+    assert max_seat["release_reason"] == "downgraded"
+    assert max_seat["released_by_payment_id"] == row["payment_id"]
+    live = [s for s in db.early_adopter_seats if not s.get("released_at")]
+    assert len(live) == 1 and live[0]["batch_id"] == "pro_plus_t1_a"
+    assert live[0]["payment_id"] == row["payment_id"]
+    # …and the post-claim release leaves the new term's own seat alone (S2).
+    assert [p.get("p_reason") for n, p in db.rpc_params
+            if n == "release_early_adopter_seat"] == []
+
+
+def test_a_list_priced_downgrade_still_releases_the_seat_it_leaves(flag_on, charges, no_smtp):
+    db = _ladder_on(FakeSupabase(sub("max")))
+    store_method(db)
+    max_seat = _held_seat(db, "max_t2_c")
+    _with_pending(db, "pro_plus")                   # pro_plus_t1_a still dark
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 14990
+    # No claim to supersede it, so the release RPC ends it — after grant_plan,
+    # and (review fix) with the downgrade payment's id, so a refund of that
+    # payment can give it back exactly as for a promo-priced switch.
+    payment_id = renewal_rows(db)[0]["payment_id"]
+    assert max_seat["release_reason"] == "downgraded"
+    assert max_seat["released_by_payment_id"] == payment_id
+    asked = [p for n, p in db.rpc_params if n == "release_early_adopter_seat"]
+    assert asked == [{"p_user_id": USER, "p_reason": "downgraded", "p_payment_id": payment_id}]
+    assert not [s for s in db.early_adopter_seats if not s.get("released_at")]
+    assert "claim_early_adopter_seat" not in db.calls      # no batch → no claim
+    assert db.calls.index("release_early_adopter_seat") > db.calls.index("grant_plan")
+
+
+def test_a_seat_on_the_target_plan_keeps_pricing_it(flag_on, charges, no_smtp):
+    """A live Pro batch seat while on Pro Plus (an upgrade at list left it
+    standing): moving back to Pro is priced by that seat, as a fresh Pro
+    purchase would be, and the seat is NOT released."""
+    db = _ladder_on(FakeSupabase(sub("pro_plus")))
+    store_method(db)
+    pro_seat = _held_seat(db, "pro_t2_a", claimed_days_ago=20, days_left=40)
+    _with_pending(db, "pro")
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 5990
+    assert pro_seat["released_at"] is None
+    assert the_sub(db)["plan_id"] == "pro"
+
+
+def test_the_grace_ladder_retries_the_target_price(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+
+    assert sweep(db)["declined"] == 1
+    assert charges[0]["amount"] == 14990
+    assert renewal_rows(db)[0]["plan_id"] == "pro_plus"
+    assert the_sub(db)["plan_id"] == "max"                  # nothing moved yet
+    assert the_sub(db)["renewal_plan_id"] == "pro_plus"     # a decline clears nothing
+    assert the_sub(db)["renewal_grace_until"]
+
+    travel(db, hours=12)
+    old_expiry = _parse(the_sub(db)["expires_at"])
+    charges.script["status"] = "paid"            # type: ignore[attr-defined]
+    assert sweep(db)["renewed"] == 1
+    assert charges[1]["amount"] == 14990
+    s = the_sub(db)
+    assert s["plan_id"] == "pro_plus" and s["renewal_plan_id"] is None
+    assert _parse(s["expires_at"]) == old_expiry + timedelta(days=30)
+
+
+def test_the_dunning_email_names_the_target_plan(flag_on, charges, monkeypatch):
+    notices: list[dict] = []
+
+    async def _notice(_db, *, payment_row, plan_name_ar, expires_at=None, final=False):
+        notices.append({"plan": plan_name_ar, "amount": payment_row.get("amount_sar")})
+
+    monkeypatch.setattr(rs, "send_renewal_failed_notice", _notice)
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    sweep(db)
+    assert notices == [{"plan": "الاحترافية بلس", "amount": "149.90"}]
+    assert _audit(db, "renewal_declined")[0]["charged_plan_id"] == "pro_plus"
+
+
+def test_an_undo_after_a_decline_retries_the_current_plan_once(flag_on, charges, no_smtp):
+    """The ladder continues across the undo: rung 1 charges Max, never a second
+    rung-0 row, and the declined Pro Plus row keeps nothing open."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    sweep(db)
+    run(ss.cancel_scheduled_downgrade(db, USER))
+
+    travel(db, hours=12)
+    charges.script["status"] = "paid"            # type: ignore[attr-defined]
+    assert sweep(db)["renewed"] == 1
+    assert [c["amount"] for c in charges] == [14990, 21990]
+    assert [(r["plan_id"], r["renewal_attempt"]) for r in renewal_rows(db)] == [
+        ("pro_plus", 0), ("max", 1)]
+    assert the_sub(db)["plan_id"] == "max"
+
+
+def test_an_ambiguous_row_under_either_plan_blocks_the_period(flag_on, charges, no_smtp):
+    """The unique index is per (user, PLAN, period): an unresolved Max charge
+    must still block the period after a downgrade to Pro Plus is scheduled, or
+    the card is charged twice for one month."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    charges.script["exc"] = ps.MoyasarUnavailable("timeout")  # type: ignore[attr-defined]
+    assert sweep(db)["ambiguous"] == 1
+
+    run(_schedule(db, "pro_plus"))
+    charges.script["exc"] = None                 # type: ignore[attr-defined]
+    assert sweep(db)["ambiguous"] == 1
+    assert len(charges) == 1
+    assert [r["plan_id"] for r in renewal_rows(db)] == ["max"]
+
+
+def test_plan_changed_mid_charge_still_holds_against_the_original_plan(
+    flag_on, charges, no_smtp, monkeypatch
+):
+    """The guard compares with the plan the term was ON at selection (max), not
+    the target (pro_plus): a downgrade renewal is NOT held for its own target —
+    see the test above — but a real mid-flight change still is."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    original = ps.charge_saved_card
+
+    async def _charge_then_move(**kwargs):
+        result = await original(**kwargs)
+        the_sub(db)["plan_id"] = "pro"            # something else moved the row
+        return result
+
+    monkeypatch.setattr(ps, "charge_saved_card", _charge_then_move)
+    assert sweep(db)["held"] == 1
+    assert the_sub(db)["plan_id"] == "pro"
+    assert "grant_plan" not in db.calls
+    assert renewal_rows(db)[0]["status"] == "paid"
+
+
+def test_an_undo_mid_charge_grants_what_was_paid_for(flag_on, charges, no_smtp, monkeypatch, caplog):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    original = ps.charge_saved_card
+
+    async def _charge_then_undo(**kwargs):
+        result = await original(**kwargs)
+        the_sub(db)["renewal_plan_id"] = None
+        return result
+
+    monkeypatch.setattr(ps, "charge_saved_card", _charge_then_undo)
+    with caplog.at_level(logging.ERROR, logger=rs.logger.name):
+        assert sweep(db)["renewed"] == 1
+    assert the_sub(db)["plan_id"] == "pro_plus"
+    assert any("changed mid-flight" in r.getMessage() for r in caplog.records)
+
+
+def test_a_stale_pending_change_never_moves_the_renewal(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus", set_days_ago=40)          # before started_at
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 21990
+    assert the_sub(db)["plan_id"] == "max"
+
+
+def test_the_promise_is_honoured_when_the_target_lost_its_list_price(flag_on, charges, no_smtp):
+    """Owner 2026-11-20: pro_plus rolled back to price_sar NULL after the change
+    was scheduled at 99.90 × 2 — the renewal still charges the PROMISE, stamps
+    the promised batch (so the seat is claimed) and grants pro_plus. Never
+    skipped, never swapped for the current plan's price."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    store_method(db)
+    max_seat = _held_seat(db, "max_t2_c")
+    _with_pending(db, "pro_plus", price="99.90", batch_id="pro_plus_t1_a", months=2)
+    _set_price(db, "pro_plus", None)
+
+    assert sweep(db) == {"scanned": 1, "renewed": 1}
+    # 226: with pro_plus off sale the claim ranks by points_weekly (max 500 >
+    # pro_plus 250), so the Max seat it supersedes is 'downgraded', not
+    # 'upgraded' — carrying this payment's id (a refund gives it back).
+    assert max_seat["release_reason"] == "downgraded"
+    assert charges[0]["amount"] == 9990
+    row = renewal_rows(db)[0]
+    assert row["plan_id"] == "pro_plus" and row["promo_batch_id"] == "pro_plus_t1_a"
+    assert row["intro_offer_terms"]["offer_sar"] == "99.90"
+    assert row["intro_offer_terms"]["offer_months"] == 2
+    assert row["intro_offer_terms"]["list_sar"] is None      # no list price today
+    assert the_sub(db)["plan_id"] == "pro_plus" and _pending_cleared(db)
+    seat = next(s for s in db.early_adopter_seats if not s.get("released_at"))
+    assert seat["batch_id"] == "pro_plus_t1_a" and seat["payment_id"] == row["payment_id"]
+    assert _audit(db, "renewal_charged")[0]["pricing"] == "promise"
+
+
+def test_a_list_price_promise_is_honoured_with_no_batch(flag_on, charges, no_smtp):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")                       # promised 149.90, no batch
+    _set_price(db, "pro_plus", None)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 14990
+    assert "promo_batch_id" not in renewal_rows(db)[0]
+    assert the_sub(db)["plan_id"] == "pro_plus"
+
+
+@pytest.mark.parametrize("closed", ["full", "disabled"])
+def test_the_promised_batch_is_seated_even_if_it_filled_or_closed(
+    flag_on, charges, no_smtp, closed
+):
+    """Today's fresh quote is the list price (the batch is gone), which is above
+    the 99.90 promise — so the promise is charged, stamped with the promised
+    batch, and the claim seats it anyway (over capacity when full)."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    store_method(db)
+    batch = db._batch("pro_plus_t1_a")
+    batch["enabled"] = closed == "full"
+    if closed == "full":
+        batch["seat_limit"] = 1
+        db.early_adopter_seats.append({
+            "seat_id": "other", "user_id": str(uuid.uuid4()), "payment_id": "p-other",
+            "claimed_at": _iso(_now()), "promo_ends_at": _iso(_now() + timedelta(days=60)),
+            "released_at": None, "release_reason": None, "over_capacity": False,
+            "batch_id": "pro_plus_t1_a", "plan_id": "pro_plus", "price_tier": 1,
+            "price_sar": "99.90",
+        })
+    _with_pending(db, "pro_plus", price="99.90", batch_id="pro_plus_t1_a", months=2)
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+    row = renewal_rows(db)[0]
+    assert row["promo_batch_id"] == "pro_plus_t1_a"
+    mine = next(s for s in db.early_adopter_seats
+                if s.get("user_id") == USER and not s.get("released_at"))
+    assert mine["batch_id"] == "pro_plus_t1_a" and mine["payment_id"] == row["payment_id"]
+    assert mine["over_capacity"] is (closed == "full")
+
+
+def test_a_lower_fresh_price_beats_the_promise(flag_on, charges, no_smtp):
+    """Promised the 149.90 list price; by the renewal Pro Plus has a 99.90 × 2
+    offer the user can take as a fresh buyer — the lower price wins, with ITS
+    batch."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    store_method(db)
+    _with_pending(db, "pro_plus")                        # promised 149.90
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+    assert renewal_rows(db)[0]["promo_batch_id"] == "pro_plus_t1_a"
+    assert _audit(db, "renewal_charged")[0]["pricing"] == "fresh"
+
+
+def test_a_higher_fresh_price_never_beats_the_promise(flag_on, charges, no_smtp):
+    """Promised 99.90 from a batch that has since been switched off; today's
+    fresh quote (149.90 list) is higher, so the promise holds."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    store_method(db)
+    _with_pending(db, "pro_plus", price="99.90", batch_id="pro_plus_t1_a", months=2)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+
+
+def test_a_failed_fresh_quote_charges_the_promise(flag_on, charges, no_smtp, monkeypatch):
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+
+    def _boom(*_a, **_k):
+        raise ps.PricingUnavailable("rpc down")
+
+    monkeypatch.setattr(ps, "fresh_purchase_quote", _boom)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 14990
+
+
+def test_no_promise_and_no_fresh_quote_burns_no_rung(flag_on, charges, no_smtp):
+    """Defensive only (226's CHECK makes a promise-less pending row impossible):
+    nothing to charge → skip before the ledger row, the next tick re-asks."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    the_sub(db)["renewal_plan_price_sar"] = None
+    _set_price(db, "pro_plus", None)
+    assert sweep(db) == {"scanned": 1, "skipped_pricing_unavailable": 1}
+    assert charges == [] and renewal_rows(db) == []
+    assert the_sub(db)["renewal_failed_count"] == 0
+
+
+def test_a_retry_rung_charges_what_rung_zero_chose(flag_on, charges, no_smtp):
+    """Rung 0 took the lower fresh offer (99.90, batch) and was declined; the
+    offer then closed. Rung 1 charges 99.90 with the same batch — the price the
+    first dunning email named — never the 149.90 a re-decision would give."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    store_method(db)
+    _with_pending(db, "pro_plus")                        # promised 149.90
+    charges.script["status"] = "failed"          # type: ignore[attr-defined]
+    assert sweep(db)["declined"] == 1
+    assert charges[0]["amount"] == 9990
+
+    db._batch("pro_plus_t1_a")["enabled"] = False
+    travel(db, hours=12)
+    charges.script["status"] = "paid"            # type: ignore[attr-defined]
+    assert sweep(db)["renewed"] == 1
+    assert charges[1]["amount"] == 9990
+    rows = renewal_rows(db)
+    assert [r["renewal_attempt"] for r in rows] == [0, 1]
+    assert rows[1]["promo_batch_id"] == "pro_plus_t1_a"
+    assert rows[1]["intro_offer_terms"] == rows[0]["intro_offer_terms"]
+    assert _audit(db, "renewal_charged")[0]["pricing"] == "first_rung"
+
+
+def test_month_two_of_a_promised_offer_renews_at_the_seat_price_off_sale(flag_on, charges, no_smtp):
+    """After the promised switch, the NEW plan renews by the ordinary rule
+    ('current' price). 226 redefines effective_plan_price so a live batch seat
+    keeps its frozen price inside its window even with price_sar NULL: month 2
+    of a promised 99.90 × 2 is charged 99.90 although pro_plus is off sale."""
+    db = _ladder_on(FakeSupabase(sub("pro_plus")))
+    store_method(db)
+    _held_seat(db, "pro_plus_t1_a", claimed_days_ago=30, days_left=30)
+    _set_price(db, "pro_plus", None)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+
+
+def test_the_next_renewal_of_an_unpriced_plan_follows_the_normal_rule(flag_on, charges, no_smtp):
+    """…and past the seat window (or with no seat) a NULL list price still
+    answers NULL. Existing behaviour, pinned: the job reads 0.00 and skips the
+    term (`skipped_bad_price`, ERROR, once per period) — it lapses into the
+    free fallback with no charge."""
+    db = FakeSupabase(sub("pro_plus"))
+    store_method(db)
+    _set_price(db, "pro_plus", None)
+    assert sweep(db) == {"scanned": 1, "skipped_bad_price": 1}
+    assert charges == []
+
+
+# ── the routes ───────────────────────────────────────────────────────────────
+
+
+def test_the_downgrade_routes_answer_the_subscription_shape_uncached(flag_on, monkeypatch):
+    from backend.app.api import payments as api
+    from backend.app.models.requests import DowngradeSubscriptionRequest
+
+    db = _running("max")
+    monkeypatch.setattr(api, "get_user_id", lambda _sb, _auth: USER)
+
+    class _Resp:
+        def __init__(self):
+            self.headers: dict = {}
+
+    user = type("U", (), {"auth_id": "auth-1"})()
+    resp = _Resp()
+    scheduled = run(api.schedule_subscription_downgrade(
+        DowngradeSubscriptionRequest(plan_id="pro", expected_price_sar="94.90",
+                                     expected_promo_months=None), resp, current_user=user, supabase=db))
+    assert resp.headers["Cache-Control"] == "private, no-store"
+    assert scheduled["pending_plan_id"] == "pro"
+    assert set(scheduled) == set(run(ss.get_subscription(db, USER)))
+    assert {"pending_plan_id", "pending_plan_name_ar", "pending_price_sar",
+            "pending_promo_months", "downgrade_options"} <= set(scheduled)
+
+    resp = _Resp()
+    undone = run(api.cancel_subscription_downgrade(resp, current_user=user, supabase=db))
+    assert resp.headers["Cache-Control"] == "private, no-store"
+    assert undone["pending_plan_id"] is None
+
+
+# ── independent review fixes (2026-11-20) ────────────────────────────────────
+
+
+def test_every_pending_column_is_selected_where_it_is_read():
+    """Review #1 (CRITICAL): the renewal job's select did not name the promise
+    columns, so promise_of() always read None there. The fakes now project
+    select() lists like PostgREST; this pins the lists themselves too."""
+    for col in ss._PENDING_COLUMNS:
+        assert col in rs._SUBSCRIPTION_COLUMNS
+        assert col in ss._SUBSCRIPTION_COLUMNS
+
+
+def test_the_fake_returns_only_the_selected_columns():
+    """The projection the review asked for: a column a production select does
+    not name is simply absent from what the code receives."""
+    db = FakeSupabase(sub("max"))
+    _with_pending(db, "pro_plus")
+    rows = db.table("user_subscriptions").select("plan_id, expires_at").execute().data
+    assert set(rows[0]) == {"plan_id", "expires_at"}
+
+
+def test_the_job_honours_a_promise_it_has_to_read_from_the_row(flag_on, charges, no_smtp):
+    """End to end through the projected select: the promise (99.90, a batch that
+    has since been switched off) is read by the JOB and beats today's 149.90."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    store_method(db)
+    _with_pending(db, "pro_plus", price="99.90", batch_id="pro_plus_t1_a", months=2)
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+
+
+@pytest.mark.parametrize(
+    "fresh, promise, fresh_wins",
+    [
+        # (price, months) — list 94.90 for pro
+        (("19.90", 1), ("19.90", 2), False),    # same first charge, a month fewer
+        (("19.90", 2), ("19.90", 1), True),     # a month MORE at the offer
+        (("59.90", 2), ("19.90", 2), False),    # dearer offer
+        (("19.90", 2), ("59.90", 2), True),     # cheaper offer
+        (("19.90", 2), ("19.90", 2), False),    # a tie keeps the promise
+        (("94.90", None), ("94.90", None), False),
+        (("59.90", 2), ("94.90", None), True),  # an offer beats a list promise
+    ],
+)
+def test_the_promise_and_the_fresh_quote_are_compared_over_the_horizon(fresh, promise, fresh_wins):
+    """Review #2: total = price × months + list × (H − months) over the longer
+    offer; the fresh quote wins only when STRICTLY cheaper."""
+    plan = {"plan_id": "pro", "price_sar": "94.90"}
+    f = {"price_sar": ps.q2(fresh[0]),
+         "batch": {"batch_id": "x", "months": fresh[1]} if fresh[1] else None}
+    p = {"price_sar": ps.q2(promise[0]), "batch_id": "y" if promise[1] else None,
+         "months": promise[1]}
+    assert rs._fresh_beats_promise(f, p, plan) is fresh_wins
+    assert rs._fresh_beats_promise(f, p, {**plan, "price_sar": None}) is False
+
+
+def test_a_promised_two_month_offer_beats_a_one_month_fresh_one(flag_on, charges, no_smtp):
+    """Review #2 end to end: promised pro_plus_t1_a 99.90 × 2; at the renewal only
+    a one-month 99.90 batch is open. Same first charge — but the promise is 50.00
+    cheaper over two months, so the PROMISED batch is charged and seated for two
+    months."""
+    db = _ladder_on(FakeSupabase(sub("max")))
+    db._batch("pro_plus_t1_a")["enabled"] = False
+    db.promo_batches.append({
+        "batch_id": "pro_plus_t1_b", "plan_id": "pro_plus", "price_tier": 1,
+        "batch_order": 2, "price_sar": "99.90", "months": 1, "seat_limit": 500,
+        "profession_only": False, "enabled": True,
+    })
+    store_method(db)
+    _with_pending(db, "pro_plus", price="99.90", batch_id="pro_plus_t1_a", months=2)
+
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 9990
+    row = renewal_rows(db)[0]
+    assert row["promo_batch_id"] == "pro_plus_t1_a"
+    assert row["intro_offer_terms"]["offer_months"] == 2
+    assert "intro_offer_group" not in row
+    seat = next(s for s in db.early_adopter_seats if not s.get("released_at"))
+    assert seat["batch_id"] == "pro_plus_t1_a"
+    # 226: a renewal-claimed seat's window is anchored on the period it pays for.
+    assert seat["claimed_at"] == _iso(_parse(row["period_start"]))
+    assert _parse(seat["promo_ends_at"]) == _parse(row["period_start"]) + timedelta(days=60)
+    assert _audit(db, "renewal_charged")[0]["pricing"] == "promise"
+
+
+def test_the_as_new_pro_quote_never_includes_tier_1():
+    """225 (owner 2026-11-20, review #7 option b), model level: a lawyer buying
+    Pro at checkout is quoted Tier 1 (19.90 × 2); the SAME lawyer quoted as a
+    fresh buyer for a scheduled downgrade gets Tier 2 (59.90 × 2)."""
+    db = _ladder_on(FakeSupabase(sub("free", source="signup", hours_left=None)), "legal")
+    assert db._quote(USER, "pro")["batch_id"] == "pro_t1_a"
+    assert db._quote(USER, "pro", as_new=True)["batch_id"] == "pro_t2_a"
+
+
+def test_a_downgrade_to_pro_never_gets_the_profession_offer(flag_on, charges, no_smtp):
+    """A lawyer on Max schedules a downgrade to Pro: the dialog offers 59.90 × 2,
+    the stored promise is 59.90 × 2 (pro_t2_a), 19.90 is refused as a changed
+    price, and the renewal charges exactly the promise — an ordinary, refundable
+    Tier 2 sale (no profession group on the row)."""
+    db = _ladder_on(FakeSupabase(sub("max", hours_left=240)), "legal")
+    store_method(db)
+
+    pro = next(o for o in run(ss.get_subscription(db, USER))["downgrade_options"]
+               if o["plan_id"] == "pro")
+    assert (pro["promo_price_sar"], pro["promo_months"]) == ("59.90", 2)
+
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro", "19.90"))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED
+
+    state = run(_schedule(db, "pro", "59.90", 2))
+    assert (state["pending_price_sar"], state["pending_promo_months"]) == ("59.90", 2)
+    s = the_sub(db)
+    assert (s["renewal_plan_price_sar"], s["renewal_plan_batch_id"],
+            s["renewal_plan_promo_months"]) == ("59.90", "pro_t2_a", 2)
+
+    s["expires_at"] = _iso(_now() + timedelta(hours=DUE_HOURS))     # the term comes due
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 5990                            # the promise, exactly
+    row = renewal_rows(db)[0]
+    assert row["promo_batch_id"] == "pro_t2_a"
+    assert row["intro_offer_terms"]["offer_sar"] == "59.90"
+    assert not row.get("intro_offer_group")
+    assert ps.transaction_summary(row)["non_refundable"] is False
+    assert the_sub(db)["plan_id"] == "pro"
+
+
+def test_a_downgrade_to_pro_with_tier_2_used_is_promised_the_list_price(flag_on):
+    """…and with Tier 2 already used there is no offer for the downgrade at all
+    (Tier 1 is never an option for it): list price, promised as such."""
+    db = _ladder_on(FakeSupabase(sub("max", hours_left=240)), "legal")
+    store_method(db)
+    _held_seat(db, "pro_t2_a", claimed_days_ago=60, days_left=-1)
+    db.early_adopter_seats[-1].update(released_at=_iso(_now() - timedelta(days=1)),
+                                      release_reason="cancelled")
+    pro = next(o for o in run(ss.get_subscription(db, USER))["downgrade_options"]
+               if o["plan_id"] == "pro")
+    assert pro["promo_price_sar"] is None
+    state = run(_schedule(db, "pro", "94.90"))
+    assert (state["pending_price_sar"], state["pending_promo_months"]) == ("94.90", None)
+    assert the_sub(db)["renewal_plan_batch_id"] is None
+
+
+def test_a_changed_price_is_refused_before_anything_is_promised(flag_on):
+    """Review #3: the dialog showed 149.90, the quote is now 99.90 (an offer
+    opened) — 409, Arabic, nothing written; confirming the new price works."""
+    db = _ladder_on(_running("max"))
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro_plus", "149.90"))
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED
+    assert exc.value.detail == "تغيّر سعر هذه الباقة قبل التأكيد. راجع السعر الجديد ثم أكّد مرة أخرى."
+    assert _sub_writes(db) == [] and the_sub(db).get("renewal_plan_id") is None
+
+    assert run(_schedule(db, "pro_plus", "99.9", 2))["pending_price_sar"] == "99.90"   # 99.9 == 99.90
+
+
+@pytest.mark.parametrize("expected", ["abc", "", "-1", "0"])
+def test_an_unreadable_expected_price_is_a_changed_price(flag_on, expected):
+    db = _running("max")
+    with pytest.raises(LunaHTTPException) as exc:
+        run(ss.schedule_downgrade(db, USER, "pro", expected, None))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED
+
+
+def test_re_picking_the_pending_plan_keeps_the_stored_promise(flag_on):
+    db = _running("max")
+    _with_pending(db, "pro_plus", price="123.45")
+    state = run(_schedule(db, "pro_plus", "149.90"))      # not compared on a re-pick
+    assert state["pending_price_sar"] == "123.45" and _sub_writes(db) == []
+
+
+def test_the_request_requires_and_normalises_the_expected_price():
+    from pydantic import ValidationError
+
+    from backend.app.models.requests import DowngradeSubscriptionRequest
+
+    req = DowngradeSubscriptionRequest(plan_id="pro", expected_price_sar=94.9,
+                                       expected_promo_months=None)
+    assert (req.expected_price_sar, req.expected_promo_months) == ("94.9", None)
+    assert DowngradeSubscriptionRequest(plan_id="pro", expected_price_sar="59.90",
+                                        expected_promo_months=2).expected_promo_months == 2
+    with pytest.raises(ValidationError):
+        DowngradeSubscriptionRequest(plan_id="pro", expected_promo_months=None)
+    with pytest.raises(ValidationError):                  # the key is required (null is fine)
+        DowngradeSubscriptionRequest(plan_id="pro", expected_price_sar="94.90")
+
+
+def test_a_webhook_that_settles_the_downgrade_first_is_not_a_hold(
+    flag_on, charges, no_smtp, monkeypatch
+):
+    """Review #4: Moyasar's payment_paid webhook fulfils the downgrade renewal
+    (granting the TARGET) before the job reads the result. That is the job's
+    own success — no hold, the webhook's paid_at is kept, and the billing date
+    is fixed exactly once."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    _with_pending(db, "pro_plus")
+    old_expiry = _parse(the_sub(db)["expires_at"])
+    original = ps.charge_saved_card
+    seen: dict = {}
+
+    async def _charge_then_webhook(**kwargs):
+        fetched = await original(**kwargs)
+        row = next(r for r in db.tables["payment_transactions"]
+                   if r["payment_id"] == kwargs["payment_id"])
+        await ps._mark_paid_and_grant(db, dict(row), fetched)        # the webhook
+        seen["paid_at"] = row["paid_at"]
+        return fetched
+
+    monkeypatch.setattr(ps, "charge_saved_card", _charge_then_webhook)
+    assert sweep(db) == {"scanned": 1, "renewed": 1}
+    assert the_sub(db)["plan_id"] == "pro_plus"
+    assert _parse(the_sub(db)["expires_at"]) == old_expiry + timedelta(days=30)
+    assert renewal_rows(db)[0]["paid_at"] == seen["paid_at"]       # not overwritten
+    assert _audit(db, "renewal_held") == []
+    restacks = [w for w in _sub_writes(db) if "expires_at" in w and "renewal_attempt_at" not in w]
+    assert len(restacks) == 1
+
+    # …and a second pass over the same state changes nothing (idempotent).
+    kept = run(rs._keep_the_billing_date(
+        db, subscription={**sub("max"), "expires_at": _iso(old_expiry)},
+        plan=db._plan("pro_plus"), granted_expires_at=the_sub(db)["expires_at"],
+        plan_id="pro_plus"))
+    assert _parse(kept) == old_expiry + timedelta(days=30)
+    assert len([w for w in _sub_writes(db) if "expires_at" in w
+                and "renewal_attempt_at" not in w]) == 1
+
+
+def test_no_card_blocks_scheduling_but_keeps_the_options_visible(flag_on):
+    """Review #6: without a chargeable card the renewal that applies the change
+    cannot run (skipped_no_method → the term lapses). GET still lists the
+    options and says why; POST is refused in Arabic."""
+    db = _running("max", card=False)
+    state = run(ss.get_subscription(db, USER))
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+    assert state["downgrade_blocked_reason"] == "no_payment_method"
+
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro"))
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_NO_METHOD
+    assert exc.value.detail == "أضف بطاقة دفع أولاً حتى نتمكن من تحويل باقتك عند التجديد."
+    assert _sub_writes(db) == []
+
+    store_method(db)
+    state = run(ss.get_subscription(db, USER))
+    assert state["downgrade_blocked_reason"] is None
+
+
+@pytest.mark.parametrize("card", [True, False])
+def test_no_block_reason_when_there_is_nothing_to_pick(flag_on, card):
+    state = run(ss.get_subscription(_running("pro", card=card), USER))
+    assert state["downgrade_options"] == [] and state["downgrade_blocked_reason"] is None
+
+
+def test_the_cross_plan_index_stops_a_second_charge_for_one_period(
+    flag_on, charges, no_smtp, monkeypatch
+):
+    """Review #7: 226's (user, period) index. Even if the pre-filter missed the
+    Max row already charging this period, inserting the Pro Plus row loses at
+    the database and the job treats it as "already being charged"."""
+    db = FakeSupabase(sub("max"))
+    store_method(db)
+    period = the_sub(db)["expires_at"]
+    db.tables["payment_transactions"].append({
+        "payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "max",
+        "amount_sar": "219.90", "status": "initiated", "initiated_by": "renewal",
+        "renewal_attempt": 0, "period_start": _iso(_parse(period)),
+        "created_at": _iso(_now()),
+    })
+    _with_pending(db, "pro_plus")
+    monkeypatch.setattr(rs, "_existing_renewal_rows", lambda *_a, **_k: [])
+    assert sweep(db) == {"scanned": 1, "skipped_already_renewed": 1}
+    assert charges == []
+
+
+# ── second review (2026-11-21) ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("months", [None, 1, 3, "2", True])
+def test_changed_offer_months_are_refused_before_anything_is_promised(flag_on, months):
+    """Review B: the dialog showed 99.90 for a number of months; a promise of
+    the same price for different months (or an unreadable months value) is a
+    changed price — 409, nothing written."""
+    db = _ladder_on(_running("max"))
+    db._batch("pro_plus_t1_a")["enabled"] = True            # today: 99.90 × 2
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro_plus", "99.90", months))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED
+    assert _sub_writes(db) == []
+
+    state = run(_schedule(db, "pro_plus", "99.90", 2))
+    assert (state["pending_price_sar"], state["pending_promo_months"]) == ("99.90", 2)
+
+
+def test_a_list_price_confirmed_with_months_is_refused(flag_on):
+    db = _running("max")
+    with pytest.raises(LunaHTTPException) as exc:
+        run(_schedule(db, "pro_plus", "149.90", 2))
+    assert exc.value.code is ErrorCode.SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED
+    assert run(_schedule(db, "pro_plus", "149.90", None))["pending_promo_months"] is None
+
+
+def test_a_batch_priced_at_list_is_promised_as_the_list_price(flag_on):
+    """Shown as no offer (price_sar only, months null), so promised as exactly
+    that — otherwise the months the server would store could never match what
+    the dialog sends, and the confirm would 409 forever."""
+    db = _ladder_on(_running("max"))
+    batch = db._batch("pro_plus_t1_a")
+    batch.update(enabled=True, price_sar="149.90")
+    option = run(ss.get_subscription(db, USER))["downgrade_options"][0]
+    assert (option["promo_price_sar"], option["promo_months"]) == (None, None)
+    state = run(_schedule(db, "pro_plus", "149.90", None))
+    assert (state["pending_price_sar"], state["pending_promo_months"]) == ("149.90", None)
+    assert the_sub(db)["renewal_plan_batch_id"] is None
+
+
+def test_a_fresh_quote_never_charges_more_than_the_promise_up_front():
+    """Review C, the reviewer's case: promise 79.90 × 1, fresh 99.90 × 2 (list
+    149.90). Over two months the offer is cheaper (199.80 vs 229.80), but its
+    first charge is above the promised one — the promise wins."""
+    plan = {"plan_id": "pro_plus", "price_sar": "149.90"}
+    fresh = {"price_sar": ps.q2("99.90"), "batch": {"batch_id": "pro_plus_t1_a", "months": 2}}
+    promise = {"price_sar": ps.q2("79.90"), "batch_id": None, "months": None}
+    assert rs._fresh_beats_promise(fresh, promise, plan) is False
+    # …and with the first charge at or below the promise, the horizon decides.
+    cheaper = {**fresh, "price_sar": ps.q2("79.90")}
+    assert rs._fresh_beats_promise(cheaper, promise, plan) is True
+
+
+def test_the_renewal_never_charges_above_the_promised_price(flag_on, charges, no_smtp):
+    db = _ladder_on(FakeSupabase(sub("max")))
+    db._batch("pro_plus_t1_a")["enabled"] = True            # fresh: 99.90 × 2
+    store_method(db)
+    _with_pending(db, "pro_plus", price="79.90")            # promised 79.90, no batch
+    assert sweep(db)["renewed"] == 1
+    assert charges[0]["amount"] == 7990
+    assert "promo_batch_id" not in renewal_rows(db)[0]
+    assert _audit(db, "renewal_charged")[0]["pricing"] == "promise"

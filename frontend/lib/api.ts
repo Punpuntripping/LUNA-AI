@@ -16,7 +16,6 @@ import type {
   DownloadResponse,
   Memory,
   MemoryListResponse,
-  Reference,
   WorkspaceItem,
   WorkspaceItemListResponse,
   CreateNoteRequest,
@@ -35,6 +34,8 @@ import type {
   TemplateListResponse,
   UsageReport,
   RedeemCodeResponse,
+  FreeTrialState,
+  FreeTrialClaimResponse,
   ShareDraftResponse,
   ShareArtifactResponse,
   PublicBlogListResponse,
@@ -55,14 +56,26 @@ import type {
   PaymentMethodRevokeResponse,
   SubscriptionState,
   CancelSubscriptionReason,
+  ScheduleDowngradeRequest,
   EarlyAdopterCampaign,
   IntroOfferState,
 } from "@/types";
 import type {
+  AngleMap,
+  AngleMapListResponse,
   AnnouncementsResponse,
+  FileMatchRequest,
+  FileMatchResponse,
+  FileRefSectionResponse,
+  FilesStatusResponse,
+  LibraryFileDetail,
+  LibraryFileListResponse,
   OtpRequestResponse,
   PasswordForgotResponse,
   PasswordResetRequest,
+  PlanChoicePayload,
+  WorkspaceItemFileRefsResponse,
+  WorkspaceItemReferencesResponse,
 } from "@/lib/contracts";
 import { supabase } from "@/lib/supabase";
 import { loginHref } from "@/lib/safe-next";
@@ -725,7 +738,11 @@ export const messagesApi = {
     conversationId: string,
     content: string,
     signal?: AbortSignal,
-    options?: { attachment_ids?: string[] }
+    options?: {
+      attachment_ids?: string[];
+      /** «بحث شامل» plan-card button (SendMessagePayload.plan_choice). */
+      plan_choice?: PlanChoicePayload | null;
+    }
   ): Promise<Response> => {
     const url = `${API_BASE}${API_PREFIX}/conversations/${conversationId}/messages`;
     const doFetch = () => {
@@ -737,6 +754,7 @@ export const messagesApi = {
       }
       const body: Record<string, unknown> = { content };
       if (options?.attachment_ids?.length) body.attachment_ids = options.attachment_ids;
+      if (options?.plan_choice) body.plan_choice = options.plan_choice;
       return fetch(url, {
         method: "POST",
         headers,
@@ -929,15 +947,31 @@ export const workspaceApi = {
     ),
 
   /**
+   * «الملفات» Phase 3: put one of the user's library files into this
+   * conversation. Nothing is uploaded, extracted or summarised again; the
+   * returned item rides `attachment_ids` like an upload's. Idempotent per
+   * conversation (the file's item already there comes back).
+   */
+  attachFromFile: (conversationId: string, fileId: string) =>
+    api.post<WorkspaceItem>(
+      `/conversations/${conversationId}/workspace/attachments/from-file`,
+      { file_id: fileId },
+    ),
+
+  /**
    * Migration 049: fetch the per-WI reference list. References used to live
    * on ``metadata.references`` JSONB; they now live in a relational table
    * and are reconstructed by the backend via JOINs to chunks_v2 / cases /
    * services. Response shape matches the pre-049 ``Reference[]`` so the
    * existing ReferencePanel renders identically.
+   *
+   * WI preview lock: on a preview-locked item ``references`` holds only the
+   * sources the visible part cites and ``hidden_count`` counts the rest
+   * (absent on every open item).
    */
   listReferences: (itemId: string, opts?: { usedOnly?: boolean }) => {
     const qs = opts?.usedOnly ? "?used=true" : "";
-    return api.get<{ references: Reference[] }>(
+    return api.get<WorkspaceItemReferencesResponse>(
       `/workspace/${itemId}/references${qs}`,
     );
   },
@@ -968,6 +1002,71 @@ export const workspaceApi = {
       `/workspace/${encodeURIComponent(itemId)}/references/${n}/source`,
       { requireToken: true },
     ),
+
+  /**
+   * «من مستنداتك» (aggregator_file_refs.md §4.6): the report's citations of the
+   * user's own file sections — one row per ``[F1·S7]`` / ``[F1]``, in order of
+   * first mention. Never gated or metered (the user's own file).
+   */
+  listFileRefs: (itemId: string) =>
+    api.get<WorkspaceItemFileRefsResponse>(
+      `/workspace/${encodeURIComponent(itemId)}/file-refs`,
+    ),
+
+  /**
+   * One cited section's text for the popup. 410 = the attachment was deleted
+   * on purpose («لم يعد هذا الملف متاحًا»); every other case still serves the
+   * text (stored positions into the file's text, plan §4.5).
+   */
+  getFileRefSection: (itemId: string, refId: string) =>
+    api.get<FileRefSectionResponse>(
+      `/workspace/${encodeURIComponent(itemId)}/file-refs/${encodeURIComponent(refId)}/section`,
+    ),
+};
+
+// -----------------------------------------------
+// Files API — «الملفات» (.claude/plans/my_files.md §11)
+// -----------------------------------------------
+
+export const filesApi = {
+  /**
+   * Is «الملفات» on for the caller? Always 200 for a signed-in user. Asked once
+   * per session (`useFilesStatus`) before anything else of the feature shows.
+   */
+  status: () => api.get<FilesStatusResponse>("/files/status"),
+
+  /** The library: light rows only (never `content_md`), newest first, ≤ 500. */
+  list: () => api.get<LibraryFileListResponse>("/files"),
+
+  /** One file with its full summary, full text and `sections` (or null). */
+  get: (itemId: string) =>
+    api.get<LibraryFileDetail>(`/files/${encodeURIComponent(itemId)}`),
+
+  /**
+   * «حذف من الملفات» — Phase 1 stamps `metadata.library_hidden_at`; the
+   * conversation's item is untouched. 204.
+   */
+  hide: (itemId: string) =>
+    api.delete<Record<string, never>>(`/files/${encodeURIComponent(itemId)}`),
+
+  /** Phase 1b: does this user already have this file (name + size + type)? */
+  match: (body: FileMatchRequest) =>
+    api.post<FileMatchResponse>("/files/match", body),
+
+  /**
+   * «الأوجه» (.claude/plans/angle_map_ui.md): the user's fresh angle maps, newest
+   * first, as light rows — of one conversation when `conversationId` is given.
+   * FEATURE_OFF 404 when «الأوجه» is off for the user.
+   */
+  angleMapList: (conversationId?: string) =>
+    api.get<AngleMapListResponse>(
+      conversationId
+        ? `/files/angle-maps?conversation_id=${encodeURIComponent(conversationId)}`
+        : "/files/angle-maps",
+    ),
+
+  /** One angle map in full; 404 when it is not the user's or no longer fresh. */
+  angleMap: (mapId: string) => api.get<AngleMap>(`/files/angle-maps/${encodeURIComponent(mapId)}`),
 };
 
 /**
@@ -1132,6 +1231,9 @@ export const announcementsApi = {
 export const plansApi = {
   redeem: (code: string) =>
     api.post<RedeemCodeResponse>("/plans/redeem", { code }),
+  freeTrial: () => api.get<FreeTrialState>("/plans/free-trial"),
+  claimFreeTrial: () =>
+    api.post<FreeTrialClaimResponse>("/plans/free-trial/claim"),
 };
 
 // -----------------------------------------------
@@ -1284,6 +1386,40 @@ export const paymentsApi = {
    */
   reactivateSubscription: () =>
     api.post<SubscriptionState>("/payments/subscription/reactivate"),
+
+  /**
+   * Schedule a move DOWN at the next renewal («تغيير الباقة» —
+   * `.claude/plans/pro_plus_tier_and_downgrade.md` §4/§8). Nothing is charged,
+   * refunded or shortened now: the current term runs out untouched and the
+   * renewal then charges the price quoted in `downgrade_options` at the moment
+   * of scheduling (kept as `pending_price_sar`), or the renewal-day price if
+   * that is lower. Returns the refreshed `SubscriptionState` (with
+   * `pending_plan_id` set).
+   *
+   * `body` comes from `scheduleDowngradeBody()` and is sent as is:
+   * `{plan_id, expected_price_sar, expected_promo_months}` — the renewal price
+   * the confirm sheet showed (the option's `promo_price_sar` when shown, else
+   * `price_sar`, as the exact wire string) and the offer months it showed (null
+   * for a list price). The server stores a promise only for what the user saw:
+   * if its quote has moved — price or months — it refuses rather than silently
+   * storing a different one.
+   *
+   * Errors arrive as `ApiClientError` with the backend's Arabic message:
+   * `SUBSCRIPTION_DOWNGRADE_INVALID` (not lower / not renewable / not allowed),
+   * `SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED` (the quote moved — re-read, show the
+   * new price, confirm again), `SUBSCRIPTION_DOWNGRADE_NO_METHOD` (no stored
+   * card), `SUBSCRIPTION_NOT_CANCELLABLE` (no running paid term),
+   * `SUBSCRIPTION_ALREADY_CANCELLED` (undo the cancel first) — all 409.
+   */
+  scheduleDowngrade: (body: ScheduleDowngradeRequest) =>
+    api.post<SubscriptionState>("/payments/subscription/downgrade", body),
+
+  /**
+   * Undo a scheduled downgrade («تراجع»). A no-op 200 when nothing is pending,
+   * so a double click is harmless. Returns the refreshed `SubscriptionState`.
+   */
+  cancelScheduledDowngrade: () =>
+    api.delete<SubscriptionState>("/payments/subscription/downgrade"),
 };
 
 export const templatesApi = {

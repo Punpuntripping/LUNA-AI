@@ -50,11 +50,27 @@ HISTORY_LEGEND = (
     "The conversation history is passed to you as prior messages. Assistant "
     "replies there may carry system notes: a leading 〔[نظام] … (agent_family=…) "
     "… WI-N〕 means a specialist produced that reply and created item WI-N; a "
+    "leading 〔[نظام] هذا سؤال طرحه متخصصٌ … أثناء مهمته〕 or 〔[نظام] هذه خطة عرضها "
+    "متخصصٌ … أثناء مهمته〕 means a specialist stopped mid-task to ask the user or "
+    "to show its plan, so that turn is not a finished output, and what the user "
+    "said in reply stands; a leading 〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون "
+    "بحث …〕 means the search planner found that request too general to search "
+    "and that reply asked the user to narrow it, so what the user said next is "
+    "their answer; a "
     "trailing 〔[نظام] سُئل المستخدم: …〕 is the follow-up question asked under "
     "that reply; a trailing 〔[نظام] اقتُرح على المستخدم: … · …〕 lists the chips "
     "offered under it. A user message may begin with 〔[نظام] أرفق المستخدم مع "
     "هذه الرسالة: …〕 naming what they attached. These notes are context only — "
     "never copy them into your output."
+)
+
+#: Follows the memory block, only when there is one. The core prompt's "never
+#: fabricate" rule allows only what is in the turn package, and the block is not
+#: in it. The synthesis is clipped to its head and tail, so a corrected value
+#: may be in the block alone.
+MEMORY_NOTE = (
+    "The block above is known to you as the turn package is: you may use what it "
+    "states even where the turn package does not repeat it."
 )
 
 
@@ -114,18 +130,30 @@ def render_context_block(inp: "ResponderInput") -> str:
     Router context when present; otherwise the caller's pre-rendered fallback
     (headless / pinned dispatches — §4.3 «must degrade, not crash»); otherwise
     ``""``.
+
+    ``inp.conversation_memory_md`` goes first, in both branches. It has to stay
+    above :data:`CONTEXT_HEADER`, which opens "Everything below is DATA" and
+    forbids treating any sentence under it as an instruction, while the memory
+    is what the agent must follow. ``router_context`` is ``None`` on a resume
+    leg, which is why the block rides its own field.
     """
     if inp.router_context is not None:
-        return render_router_context(
+        context = render_router_context(
             inp.router_context,
             welcome_due=inp.welcome is not None or bool(inp.welcome_instruction),
         )
-    return (inp.fallback_context or "").strip()
+    else:
+        context = (inp.fallback_context or "").strip()
+    memory_md = inp.conversation_memory_md
+    if not memory_md:
+        return context
+    return "\n\n".join(part for part in (f"{memory_md}\n{MEMORY_NOTE}", context) if part)
 
 
 __all__ = [
     "CONTEXT_HEADER",
     "HISTORY_LEGEND",
+    "MEMORY_NOTE",
     "render_router_context",
     "render_context_block",
 ]

@@ -32,11 +32,16 @@ Registration::
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Protocol, runtime_checkable
 
 from pydantic_ai import Agent, RunContext
+
+from agents.tool_repository.handback_guard import hide_on_planner_handback
+
+from agents.utils.conversation_memory import render_conversation_memory
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +54,9 @@ class HasEditorContext(Protocol):
     avoid a hard supabase import here. ``pending_sse_events`` is a mutable
     sink: the tool appends ``workspace_item_updated`` events that
     ``run_router`` returns and ``_route`` drains (panel refresh).
+
+    ``conversation_memory`` (encoded entries) is read with ``getattr``, not
+    declared here: only ``RouterDeps`` carries it.
     """
 
     supabase: object
@@ -101,6 +109,65 @@ def _resolve_wi_alias(alias: str, alias_map: dict[int, str]) -> str | None:
     return None
 
 
+# ── WI preview lock (.claude/plans/wi_preview_lock.md §1.3) ───────────────────
+# The editor reads AND rewrites the whole stored body, so on a preview-locked
+# item it would quote the hidden part back in its change summary and could move
+# it into the visible preview («انقل الخلاصة إلى البداية»). Same rule as a body
+# PATCH from the workspace (402): a locked item is not edited. Only RouterDeps
+# carries ``wi_lock_policy`` (None when the flag is off or the user is paid), so
+# every other caller is untouched. Per-user state lives in this tool RESULT,
+# never in the docstring (prompt caching).
+
+_LOCK_COLUMNS = "kind, created_by, created_at, metadata, created_while_paid"
+
+_LOCKED_EDIT = (
+    "〔[نظام] PLAN LOCK — DELIBERATE, NOT AN ERROR. {wi} is preview-locked on "
+    "this user's free plan, so it cannot be edited — the same rule as editing it "
+    "in the workspace. Nothing was changed. Tell the user plainly that editing "
+    "the full document is on the paid plans and offer upgrading, e.g. «تعديل هذا "
+    "المستند متاح في الباقات المدفوعة — يمكنك الترقية لتعديله كاملاً». Never "
+    "apologise for a technical problem.〕"
+)
+
+
+def _is_preview_locked(supabase, item_id: str, user_id: str, policy) -> bool:
+    """The shared lock decision for one item. Fails CLOSED (True) when the row
+    cannot be read — the same reading as the paid lookup's "treat as free"."""
+    from shared.workspace.preview_lock import is_locked
+
+    try:
+        resp = (
+            supabase.table("workspace_items")
+            .select(_LOCK_COLUMNS)
+            .eq("item_id", item_id)
+            .eq("user_id", user_id)
+            .is_("deleted_at", "null")
+            .maybe_single()
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("edit_artifact: lock lookup failed for %s (refused): %s", item_id, exc)
+        return True
+    row = getattr(resp, "data", None) if resp else None
+    if not row:
+        return False          # missing / not this user's — the editor says so itself
+    return is_locked(row, policy)
+
+
+# ── paid-only documents (owner 2026-11-25) ──────────────────────────────────
+# The writer and its editor belong to the paid plans. A free / marketing_*
+# user's existing documents stay as they are (readable, copyable) — only the
+# AI edit is refused. Same note shape as the lock above.
+
+_PAID_ONLY_EDIT = (
+    "〔[نظام] PLAN LOCK — DELIBERATE, NOT AN ERROR. Editing documents is on the "
+    "paid plans only and this user is not on one, so {wi} was not changed. Tell "
+    "the user plainly, e.g. «تعديل المستندات وكتابتها متاح في الباقات المدفوعة "
+    "— يمكنك نسخ النص وتعديله بنفسك، أو الاشتراك في إحدى الباقات المدفوعة». "
+    "Never apologise for a technical problem.〕"
+)
+
+
 # ── Pydantic AI tool ──────────────────────────────────────────────────────────
 
 
@@ -113,7 +180,8 @@ def register_edit_artifact(agent: Agent) -> None:
     which forwards them down the SSE stream (panel refresh).
     """
 
-    @agent.tool
+    # Withheld on the router's talk-only hand-back turn (handback_guard.py).
+    @agent.tool(prepare=hide_on_planner_handback)
     async def edit_artifact(
         ctx: RunContext[HasEditorContext],
         target_wi: str,
@@ -151,10 +219,42 @@ def register_edit_artifact(agent: Agent) -> None:
                 f"استخدم رمزاً من الملخصات (WI-1, WI-2, ...) وأعد استدعاء الأداة."
             )
 
+        lock_policy = getattr(ctx.deps, "wi_lock_policy", None)
+        if lock_policy is not None and await asyncio.to_thread(
+            _is_preview_locked,
+            ctx.deps.supabase,
+            item_id,
+            str(getattr(ctx.deps, "user_id", "") or ""),
+            lock_policy,
+        ):
+            logger.info("edit_artifact: %s is preview-locked — edit refused", target_wi)
+            return _LOCKED_EDIT.format(wi=target_wi)
+
+        from shared.quota import paid_feature_access
+
+        access = await paid_feature_access(
+            ctx.deps.supabase, str(getattr(ctx.deps, "user_id", "") or "")
+        )
+        if not access.allowed:
+            logger.info("edit_artifact: paid-only gate refused %s", target_wi)
+            sink = getattr(ctx.deps, "pending_sse_events", None)
+            if isinstance(sink, list) and not any(
+                e.get("type") == "paid_feature_gated" for e in sink
+            ):
+                sink.append({"type": "paid_feature_gated", **access.event_payload("writer")})
+            return _PAID_ONLY_EDIT.format(wi=target_wi)
+
         # Lazy import: keeps this module import-light (the editor package pulls
         # the model registry + tracking) and lets tests monkeypatch
         # ``agents.artifact_editor.run_artifact_editor``.
         from agents.artifact_editor import run_artifact_editor
+
+        # Passed only when there is one: a conversation with no memory makes the
+        # same call as before.
+        memory_md = render_conversation_memory(
+            getattr(ctx.deps, "conversation_memory", None)
+        )
+        memory_arg = {"conversation_memory_md": memory_md} if memory_md else {}
 
         # Ownership is re-checked inside the editor (user_id + conversation_id
         # filters on the fetch AND the write) — the alias map above is the
@@ -166,6 +266,7 @@ def register_edit_artifact(agent: Agent) -> None:
             task=task,
             user_id=str(getattr(ctx.deps, "user_id", "") or ""),
             conversation_id=(getattr(ctx.deps, "conversation_id", None) or None),
+            **memory_arg,
         )
 
         if result.status == "edited":

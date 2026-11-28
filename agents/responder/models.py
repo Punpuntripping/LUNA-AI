@@ -29,8 +29,10 @@ if TYPE_CHECKING:  # pragma: no cover — typing only
     from agents.utils.welcome import WelcomeState
 
 
-ResponderMode = Literal["deep_search", "simple_search", "writing"]
-RESPONDER_MODES: tuple[ResponderMode, ...] = ("deep_search", "simple_search", "writing")
+ResponderMode = Literal["deep_search", "simple_search", "writing", "prior_report"]
+RESPONDER_MODES: tuple[ResponderMode, ...] = (
+    "deep_search", "simple_search", "writing", "prior_report",
+)
 
 #: deep_search planner modes — the chat-summary framing is keyed on these.
 SearchMode = Literal["case_led", "reg_compliance_led", "full"]
@@ -231,8 +233,34 @@ class WritingResponse(ResponderBase):
     mode: Literal["writing"] = "writing"
 
 
+class PriorReportResponse(ResponderBase):
+    """prior_report — the voice over quotes that code prints (artifact_analyzer.md)."""
+
+    mode: Literal["prior_report"] = "prior_report"
+    chat_summary_md: str = Field(
+        description=(
+            "The Arabic message at the top of the chat bubble. Prose, no '##' "
+            "headings. Each sentence that rests on a passage ends with that "
+            "passage's number as the package gives it: [1] or [1] [2]. NEVER the "
+            "follow-up question or any offer («إذا تحب…») — those have their own fields."
+        ),
+    )
+    search_offer: str | None = Field(
+        default=None,
+        description=(
+            "On a partial verdict: one short Arabic question offering to search for "
+            "the missing part, promising nothing about the result. Otherwise null."
+        ),
+    )
+
+    @field_validator("search_offer", mode="before")
+    @classmethod
+    def _coerce_none_offer(cls, v: Any) -> Any:
+        return _coerce_none_string(v)
+
+
 ResponderOutput = Annotated[
-    Union[DeepSearchResponse, SimpleSearchResponse, WritingResponse],
+    Union[DeepSearchResponse, SimpleSearchResponse, WritingResponse, PriorReportResponse],
     Field(discriminator="mode"),
 ]
 
@@ -240,6 +268,7 @@ OUTPUT_TYPES: dict[ResponderMode, type[ResponderBase]] = {
     "deep_search": DeepSearchResponse,
     "simple_search": SimpleSearchResponse,
     "writing": WritingResponse,
+    "prior_report": PriorReportResponse,
 }
 
 
@@ -280,6 +309,8 @@ class DeepSearchArtifact:
     ref_counts: dict[str, int] = field(default_factory=dict)
     prior_searches: list[Any] = field(default_factory=list)
     degraded: bool = False
+    #: ``supersession.RESPONDER_VERSION_RULE`` during a transition, else empty.
+    version_rule: str = ""
 
 
 @dataclass
@@ -344,12 +375,34 @@ class WritingArtifact:
     item_wi: str | None = None
 
 
-ArtifactPackage = Union[DeepSearchArtifact, SimpleSearchArtifact, WritingArtifact]
+@dataclass
+class PriorReportArtifact:
+    """prior_report turn package: what the analyzer verified.
+
+    ``quotes`` are shown to the model for meaning only. Code prints them.
+    """
+
+    question: str
+    verdict: Literal["sufficient", "partial"]
+    quotes: list[Any] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    ask_user: list[str] = field(default_factory=list)
+    #: ``supersession.RESPONDER_VERSION_RULE`` during a transition, else empty.
+    version_rule: str = ""
+    #: Reading corrections (``ReadingCorrection``): a report sentence the full
+    #: text showed wrong. The reply says each one as a correction of our reading.
+    corrections: list[Any] = field(default_factory=list)
+
+
+ArtifactPackage = Union[
+    DeepSearchArtifact, SimpleSearchArtifact, WritingArtifact, PriorReportArtifact,
+]
 
 _ARTIFACT_FOR_MODE: dict[ResponderMode, type] = {
     "deep_search": DeepSearchArtifact,
     "simple_search": SimpleSearchArtifact,
     "writing": WritingArtifact,
+    "prior_report": PriorReportArtifact,
 }
 
 
@@ -377,6 +430,10 @@ class ResponderInput:
         conversation_id / case_id: span identity (``tracking._identity_from_deps``).
         wi_alias_map: ``wi_seq → item_id`` for resolving deep_search
             ``referenced_wi``.
+        conversation_memory_md: the rendered ``<conversation_memory>`` block.
+            A dedicated field rather than a read off ``router_context``, which
+            is ``None`` on resume legs. Already rendered, encoded and escaped:
+            never re-escape it.
     """
 
     mode: ResponderMode
@@ -400,6 +457,7 @@ class ResponderInput:
     conversation_id: str = ""
     case_id: str | None = None
     wi_alias_map: dict[int, str] = field(default_factory=dict)
+    conversation_memory_md: str | None = None
 
     def effective_follow_up_status(self) -> str | None:
         """Explicit ``follow_up_status`` wins; else the router context's."""
@@ -434,6 +492,7 @@ __all__ = [
     "CardVerdict",
     "SimpleSearchResponse",
     "WritingResponse",
+    "PriorReportResponse",
     "ResponderOutput",
     "OUTPUT_TYPES",
     "PriorSearch",
@@ -441,6 +500,7 @@ __all__ = [
     "DocDigest",
     "SimpleSearchArtifact",
     "WritingArtifact",
+    "PriorReportArtifact",
     "ArtifactPackage",
     "ResponderInput",
 ]

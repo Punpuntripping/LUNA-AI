@@ -16,7 +16,9 @@ import {
   Copy,
   Check,
   Loader2,
+  Lock,
   Sparkles,
+  Landmark,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -26,6 +28,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import { QuotaUpgradeDialog } from "@/components/chat/QuotaUpgradeDialog";
+import { PAID_FEATURE_COPY } from "@/lib/paid-features";
 import { ChunkFigure } from "@/components/library/blocks/ChunkFigure";
 import { ChunkTable } from "@/components/library/blocks/ChunkTable";
 import {
@@ -56,6 +60,11 @@ import type {
 } from "@/types";
 import {
   parseWiSeq,
+  principleBodyLine,
+  principleDecisionLine,
+  principleDecisionLines,
+  principlePagesLabel,
+  principleSourceText,
   referenceDefiniteType,
   referenceLabel,
   referenceLibraryExitLabel,
@@ -63,9 +72,25 @@ import {
   sourceViewExternalUrl,
   usableDocType,
 } from "@/lib/contracts/reference-labels";
+import { wiPreviewHiddenRefsLine } from "@/lib/contracts/wi-preview";
+
+/**
+ * «المراجع» as wrapping cards (owner 2026-11-27: one card per line wastes the
+ * page): each card is at least ~190px wide and the row holds as many as fit, AT
+ * MOST four — four on the full-page reading column, one in a narrow pane. Pure
+ * CSS, no measuring: `auto-fill` with a minimum of max(190px, a quarter of the
+ * row), so a wide row can never fit a fifth.
+ */
+const REF_GRID =
+  "grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(min(100%,max(190px,calc((100%_-_1.5rem)/4))),1fr))]";
 
 interface ReferencePanelProps {
   references: Reference[];
+  /**
+   * ``"grid"``: wrapping cards, up to four per row (the workspace viewers).
+   * ``"list"`` (default): one card per line (the public blog / answer pages).
+   */
+  layout?: "list" | "grid";
   /**
    * The workspace item these references belong to — the in-app address for the
    * metered source reveal (access-tiers Phase C, §6.2), scoped to
@@ -127,6 +152,21 @@ interface ReferencePanelProps {
    * gets the plain span, which is the safe half of the failure.
    */
   canOpenSourceWi?: (seq: number) => boolean;
+  /**
+   * WI preview lock (wi_preview_lock.md §9.3): on a free user's preview-locked
+   * item ``references`` holds only the sources the visible part cites, and this
+   * counts the rest (the references endpoint's ``hidden_count``). Rendered as
+   * one line under the list — «و3 مصادر أخرى في الجزء المقفل». Absent / 0 ⇒
+   * nothing changes (every open item, the public blog).
+   */
+  hiddenCount?: number;
+  /**
+   * Paid-only sources (owner 2026-11-25): the server withheld the list for a
+   * free / marketing_* plan and counts the sources here (the references
+   * endpoint's ``paid_locked_count``). Rendered as one locked box with the
+   * plans button instead of the list. Absent / 0 ⇒ nothing changes.
+   */
+  paidLockedCount?: number;
 }
 
 /**
@@ -149,6 +189,11 @@ interface ReferencePanelProps {
  * shade, so it reads as a narrower slice of the same wing rather than a fifth
  * unrelated colour. cases amber / compliance emerald / circulars violet are
  * untouched.
+ *
+ * - `principles`       — an official judicial principle · مبنى (Landmark) ·
+ *                        rose-600/400. Its own hue, not the rulings' amber: a
+ *                        principle is shared by both deep-search executors and
+ *                        reads as official doctrine, not as one more ruling.
  */
 const DOMAIN_META: Record<
   ReferenceDomain,
@@ -180,6 +225,11 @@ const DOMAIN_META: Record<
     label: "نظام",
     icon: BookText,
     tint: "text-sky-600 dark:text-sky-400",
+  },
+  principles: {
+    label: "مبدأ قضائي",
+    icon: Landmark,
+    tint: "text-rose-600 dark:text-rose-400",
   },
 };
 
@@ -219,7 +269,11 @@ export function ReferencePanel({
   isLoading = false,
   onOpenSourceWi,
   canOpenSourceWi,
+  hiddenCount,
+  paidLockedCount,
+  layout = "list",
 }: ReferencePanelProps) {
+  const listClass = layout === "grid" ? REF_GRID : "flex flex-col gap-2";
   // The open reference is tracked by ``n``, not by the object: the dialog now
   // owns a fetch keyed on (itemId, n), and holding a stale Reference across a
   // list refresh would point that fetch at the wrong citation.
@@ -288,7 +342,7 @@ export function ReferencePanel({
     return (
       <div dir="rtl" className="mt-6 border-t pt-4" aria-busy="true">
         <h3 className="mb-3 text-sm font-semibold text-foreground">المراجع</h3>
-        <ul className="flex flex-col gap-2">
+        <ul className={listClass}>
           {[0, 1, 2].map((i) => (
             <li
               key={i}
@@ -300,7 +354,25 @@ export function ReferencePanel({
     );
   }
 
-  if (!references || references.length === 0) return null;
+  if ((paidLockedCount ?? 0) > 0 && (!references || references.length === 0)) {
+    return <PaidLockedReferences count={paidLockedCount!} />;
+  }
+
+  // «وN مصادر أخرى في الجزء المقفل» — "" for 0 / absent, so an open item
+  // renders exactly as before.
+  const hiddenLine = wiPreviewHiddenRefsLine(hiddenCount ?? 0);
+
+  if (!references || references.length === 0) {
+    if (!hiddenLine) return null;
+    // A preview whose visible part cites nothing: the list is empty but the
+    // sources still exist — say so instead of dropping المراجع altogether.
+    return (
+      <div dir="rtl" className="mt-6 border-t pt-4">
+        <h3 className="mb-3 text-sm font-semibold text-foreground">المراجع</h3>
+        <HiddenReferencesLine text={hiddenLine} />
+      </div>
+    );
+  }
 
   const handleAnimationEnd = (n: number) => {
     const el = itemRefs.current.get(n);
@@ -316,7 +388,7 @@ export function ReferencePanel({
         </h3>
         <BalanceChip balance={balance ?? null} />
       </div>
-      <ul className="flex flex-col gap-2">
+      <ul className={listClass}>
         {ordered.map((ref) => (
           <ReferenceCard
             key={`${ref.n}-${ref.ref_id}`}
@@ -336,6 +408,7 @@ export function ReferencePanel({
           />
         ))}
       </ul>
+      {hiddenLine && <HiddenReferencesLine text={hiddenLine} className="mt-2" />}
 
       <Dialog
         // Keyed off the resolved reference, not the raw ``openN``: if the list
@@ -369,6 +442,65 @@ export function ReferencePanel({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** «N مصادر» — Arabic number agreement for the locked box's count. */
+function sourcesCountLabel(n: number): string {
+  if (n === 1) return "مصدر واحد";
+  if (n === 2) return "مصدران";
+  if (n <= 10) return `${n} مصادر`;
+  return `${n} مصدراً`;
+}
+
+/** Paid-only sources: the count, the lock, and the way to the plans. */
+function PaidLockedReferences({ count }: { count: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div dir="rtl" className="mt-6 border-t pt-4" data-testid="paid-locked-refs">
+      <h3 className="mb-3 text-sm font-semibold text-foreground">
+        المراجع <span className="text-muted-foreground">({count})</span>
+      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed bg-muted/40 px-3 py-3">
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Lock aria-hidden="true" className="h-4 w-4 shrink-0" />
+          <span>
+            يستند هذا المستند إلى {sourcesCountLabel(count)}.{" "}
+            {PAID_FEATURE_COPY.sources.title}.
+          </span>
+        </p>
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          عرض الباقات
+        </Button>
+      </div>
+      <QuotaUpgradeDialog
+        open={open}
+        onOpenChange={setOpen}
+        paidFeature={PAID_FEATURE_COPY.sources}
+      />
+    </div>
+  );
+}
+
+/** The preview lock's hidden-sources count, under (or instead of) the list. */
+function HiddenReferencesLine({
+  text,
+  className,
+}: {
+  text: string;
+  className?: string;
+}) {
+  return (
+    <p
+      className={cn(
+        "flex items-center gap-1.5 text-xs text-muted-foreground",
+        className,
+      )}
+      data-testid="wi-preview-hidden-refs"
+    >
+      <Lock aria-hidden="true" className="h-3 w-3 shrink-0" />
+      <span>{text}</span>
+    </p>
   );
 }
 
@@ -444,6 +576,10 @@ function ReferenceCard({
 
   const primaryUrl = referencePrimaryUrl(reference);
   const label = referenceLabel(reference);
+  // Official principle only ("" for every other domain): the issuing body under
+  // the title, then the decision(s) the principle was drawn from.
+  const principleBody = principleBodyLine(reference);
+  const principleDecision = principleDecisionLine(reference);
 
   // «من WI-9» — provenance the panel has always DISPLAYED and never acted on.
   // It becomes a button only when the alias parses AND the host confirms it can
@@ -527,6 +663,13 @@ function ReferenceCard({
           <p className="mt-0.5 text-sm font-medium leading-snug text-foreground">
             {label}
           </p>
+
+          {(principleBody || principleDecision) && (
+            <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              {principleBody && <p>{principleBody}</p>}
+              {principleDecision && <p className="tabular-nums">{principleDecision}</p>}
+            </div>
+          )}
 
           {reference.snippet && (
             <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
@@ -1110,6 +1253,9 @@ function extractSourceContent(view: SourceView): string {
   // A ruling's rendered body is its ملخص — `content` is only ever populated for
   // the few rulings that have no summary at all. Copy what is on screen.
   if (view.source_type === "case") return view.summary || view.content || "";
+  // An official principle's body is `text` (plus its decision lines) — it has
+  // no `content`, so without this branch the copy button would vanish.
+  if (view.source_type === "official_principle") return principleSourceText(view);
   // Everything else keys off ONE field name. This is why §6.1a pins the body of
   // both simple_search views to `content` (article_full = the full مادة,
   // regulation_summary = the نظام's summary): they get the body, the dialog's
@@ -1368,6 +1514,46 @@ function SourceViewContent({
             : `ملخص ${definiteType}`}
         </p>
         {sourceContent && <MarkdownRenderer content={sourceContent} />}
+      </div>
+    );
+  }
+  if (view.source_type === "official_principle") {
+    // An official judicial principle — the rule itself is the point, so it
+    // leads, verbatim (whitespace-pre-line, not markdown: the corpus text is
+    // plain prose and must not be re-parsed). Under it, in the same «المصدر»
+    // box a ruling's provenance uses: one line per decision the principle was
+    // drawn from, then the page in the source book. The PDF itself is the
+    // action bar's «فتح المصدر الرسمي»; there is no «في ريحان» exit — principles
+    // have no library page.
+    //
+    // `sourceContent` (the copy payload) is NOT rendered here — it is the same
+    // text plus these lines flattened, for the clipboard only.
+    const decisions = principleDecisionLines(view);
+    const pages = principlePagesLabel(view.pages);
+    const text = (view.text ?? "").trim();
+    return (
+      <div className="space-y-3">
+        {text && (
+          <p className="whitespace-pre-line font-medium leading-loose text-foreground">
+            {text}
+          </p>
+        )}
+        {(decisions.length > 0 || pages) && (
+          <div className="space-y-1 rounded-lg border border-border/70 bg-muted/30 p-3">
+            <p className="text-xs font-medium text-muted-foreground">المصدر</p>
+            {decisions.map((line, i) => (
+              <p
+                key={`${i}-${line}`}
+                className="text-xs leading-relaxed tabular-nums text-foreground"
+              >
+                {line}
+              </p>
+            ))}
+            {pages && (
+              <p className="text-xs tabular-nums text-muted-foreground">{pages}</p>
+            )}
+          </div>
+        )}
       </div>
     );
   }

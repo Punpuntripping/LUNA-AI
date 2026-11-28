@@ -15,7 +15,8 @@ import {
 
 export const metadata: Metadata = {
   title: "الباقات والأسعار — ريحان",
-  description: "باقات اشتراك ريحان: الأساسية والاحترافية والقصوى.",
+  description:
+    "باقات اشتراك ريحان: الأساسية والاحترافية والاحترافية بلس والقصوى.",
   alternates: {
     canonical: "/pricing",
   },
@@ -59,7 +60,8 @@ export default async function PricingPage() {
 
   return (
     <SitePageShell>
-      <main className="mx-auto max-w-5xl px-4 py-12">
+      {/* max-w-6xl, not 5xl: four cards across at xl need ~260px each. */}
+      <main className="mx-auto max-w-6xl px-4 py-12">
         {/* Page title */}
         <header className="mb-10 flex flex-col items-center gap-4 text-center">
           <h1 className="text-3xl font-bold tracking-tight text-foreground">
@@ -82,12 +84,14 @@ export default async function PricingPage() {
           </p>
         </header>
 
-        {/* Plan cards */}
-        <div className="grid gap-6 md:grid-cols-3">
+        {/* Plan cards — owner 2026-11-21: always side by side, never 2×2.
+            Four across from lg; below lg one swipeable row (each card 17–19rem,
+            snap). pt-4 keeps the «الأكثر شيوعاً» badge inside the scroller. */}
+        <div className="-mx-4 px-4 lg:mx-0 lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-4 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
           {cards.map(({ plan, pricing }) => (
             <div
               key={plan.id}
-              className={`relative flex flex-col rounded-2xl border bg-card p-6 ${
+              className={`relative flex flex-col rounded-2xl border bg-card p-6 lg:p-5 xl:p-6 ${
                 plan.highlighted
                   ? "border-primary shadow-lg"
                   : "border-border"

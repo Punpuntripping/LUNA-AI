@@ -1,14 +1,18 @@
 import { create } from "zustand";
 import type {
   DeepSearchStage,
+  LibraryFilePick,
   LibraryItemRef,
   NextStep,
   NextStepKind,
+  OcrStage,
   PendingBlog,
   PendingFile,
   PendingLibraryItem,
   PendingTemplate,
   SSEAgentProgress,
+  SSEDeepSearchGated,
+  SSEPaidFeatureGated,
   SSEParallelLimit,
   SSEQuotaExceeded,
   TemplateUsed,
@@ -152,6 +156,12 @@ export interface DeepSearchProgressState {
    * («الاستعلام 3») before the authoritative phase-end ``queries`` count lands.
    */
   topicsSeen: number;
+  /**
+   * «بحث شامل» only (``data.searches``): the run's parallel searches — how
+   * many in all and how many have finished. ``null`` on an ordinary deep
+   * search; kept when a later event omits it.
+   */
+  searches: { total: number; done: number } | null;
   /** Client clock at the first progress event — drives the elapsed timer. */
   startedAt: number;
   /** Stage detail lines + ``status`` lines, in arrival order (capped). */
@@ -168,6 +178,32 @@ export interface DeepSearchSummary {
   sources: number;
   elapsedMs: number;
   log: string[];
+  /** «بحث شامل» run (``data.searches`` seen) — the chip then says so. */
+  extended: boolean;
+}
+
+/**
+ * «بحث شامل» ``data.searches`` → progress state: N parallel searches, M
+ * finished. ``done`` is monotonic and never above ``total``; an event without
+ * a valid block keeps the previous value.
+ */
+function mergeSearches(
+  prev: DeepSearchProgressState["searches"],
+  raw: unknown,
+): DeepSearchProgressState["searches"] {
+  if (typeof raw !== "object" || raw === null) return prev;
+  const { total, done } = raw as { total?: unknown; done?: unknown };
+  if (
+    typeof total !== "number" ||
+    typeof done !== "number" ||
+    !Number.isFinite(total) ||
+    !Number.isFinite(done) ||
+    total < 1
+  ) {
+    return prev;
+  }
+  const t = Math.round(total);
+  return { total: t, done: Math.min(t, Math.max(prev?.done ?? 0, Math.round(done), 0)) };
 }
 
 /** Hard cap on the log so a chatty run can't grow the store without bound. */
@@ -215,6 +251,16 @@ interface WorkspaceUiState {
    * cleared via a setTimeout in the same action.
    */
   highlightedItemId: string | null;
+  /**
+   * The pane fills the whole page: the chat is hidden and the sidebar folds
+   * (desktop only — on a phone the pane is already a full-screen overlay). A
+   * pane-wide mode: it stays while the user moves between the list and an
+   * opened item, and ends on «تصغير» / Esc or when the pane closes. Set by the
+   * pane's «توسيع» button (an opened item, or the «الملفات» tab — «الملفات» and
+   * «الخيوط»), and by the pane itself when it opens the «بحث شامل» merged
+   * answer.
+   */
+  expanded: boolean;
 }
 
 /**
@@ -261,15 +307,45 @@ export interface StreamState {
   isAgentRunning: boolean;
   runningAgentFamily: string | null;
   runningAgentSubtype: string | null;
+  /**
+   * A step on this turn's files is running before the answer (``ocr_progress``
+   * → extracting, cleared by → done). The typing indicator then shows that
+   * step's phrase («ريحان يستخرج المستندات»…) instead of «ريحان يفكّر».
+   */
+  extractingDocuments: boolean;
+  /** Which step (``ocr_progress.stage``); null when none runs. MONOTONIC
+   *  (``OCR_STAGE_ORDER``) — a step never walks back. */
+  extractingStage: OcrStage | null;
+  /** Client clock at the first ``ocr_progress`` of this turn — the timer of
+   *  ``FilesProgress``; null when no step runs. */
+  extractingStartedAt: number | null;
+  /** When each step was first seen — the origin of that step's bar creep. */
+  extractingStageStarts: Partial<Record<OcrStage, number>>;
 }
 
 /**
- * Per-conversation refusal banner (``QuotaBanner``): either the quota gate
- * (``quota_exceeded``) or the per-plan parallel-runs cap (``parallel_limit``).
+ * Order of the steps on the user's files before the answer (``ocr_progress``,
+ * orchestrator ``OCR_STAGES``) — keeps ``extractingStage`` monotonic.
+ */
+export const OCR_STAGE_ORDER: Record<OcrStage, number> = {
+  extracting: 0,
+  summarizing: 1,
+  arranging: 2,
+  organizing: 3,
+  threads: 4,
+};
+
+/**
+ * Per-conversation refusal banner (``QuotaBanner``): the quota gate
+ * (``quota_exceeded``), the per-plan parallel-runs cap (``parallel_limit``), or
+ * the deep-search plan gate (``deep_search_gated`` — the turn itself was saved;
+ * the banner only carries the upgrade offer).
  */
 export type ChatNotice =
   | { kind: "quota"; info: SSEQuotaExceeded }
-  | { kind: "parallel_limit"; info: SSEParallelLimit };
+  | { kind: "parallel_limit"; info: SSEParallelLimit }
+  | { kind: "deep_search_gated"; info: SSEDeepSearchGated }
+  | { kind: "paid_feature_gated"; info: SSEPaidFeatureGated };
 
 interface ChatState {
   /**
@@ -299,6 +375,12 @@ interface ChatState {
     nonce: number;
     conversationId?: string;
   } | null;
+  // Asks ONE conversation's mounted ChatInput to send what it holds, through its
+  // own submit path. Set when the free week is claimed: a refused send left its
+  // text and chips in the composer, and this finishes that send. One-shot:
+  // ChatInput clears it whether or not there was anything to send, so it can
+  // never fire later on text the user types.
+  composerSendRequest: { conversationId: string; nonce: number } | null;
   /**
    * next_step_suggestions plan §3.8: the next-step chip whose prompt was last
    * pasted into the composer, so the NEXT send can report `next_step_sent
@@ -323,6 +405,10 @@ interface ChatState {
   // create-then-navigate hop.
   pendingLibraryItems: PendingLibraryItem[];
   pendingLibraryRefs: LibraryItemRef[];
+  // «الملفات» files picked in the composer before a conversation exists (the
+  // ``pendingBlogTokens`` twin); attached by the destination ChatInput. The
+  // live chips are ordinary ``pendingFiles`` entries with ``fromLibrary``.
+  pendingLibraryFilePicks: LibraryFilePick[];
   // قالب chip picked from the composer's «+» menu. Single-slot — the planner
   // drafts from ONE template, so picking another replaces it. Cleared on
   // conversation switch (same discipline as files/blogs); ``pendingTemplateCarry``
@@ -364,6 +450,11 @@ interface ChatState {
   templatesUsedByMessage: Record<string, TemplateUsed[]>;
   // Global layout preference (persisted to localStorage) — NOT per-conversation.
   splitRatio: number;
+  /**
+   * Bumped by ``requestChatShare``: tells an already-open split to resize to
+   * ``splitRatio`` now (a closed pane simply opens at ``splitRatio``).
+   */
+  splitRequestSeq: number;
   /** Per-send SSE reconnect budget (each send counts its own attempts). */
   maxReconnectAttempts: number;
   /**
@@ -428,6 +519,8 @@ interface ChatState {
   setPendingComposerDraft: (text: string | null) => void;
   /** Put ``text`` into the live composer textarea (does NOT send). */
   injectComposerText: (text: string, conversationId?: string) => void;
+  requestComposerSend: (conversationId: string) => void;
+  clearComposerSendRequest: () => void;
   clearComposerInjection: () => void;
   /**
    * Next-step chip click (D4): paste ``step.prompt`` into the live composer —
@@ -445,6 +538,8 @@ interface ChatState {
   updatePendingBlog: (id: string, partial: Partial<PendingBlog>) => void;
   setPendingBlogTokens: (tokens: string[]) => void;
   clearPendingBlogTokens: () => void;
+  setPendingLibraryFilePicks: (picks: LibraryFilePick[]) => void;
+  clearPendingLibraryFilePicks: () => void;
   addPendingLibraryItem: (item: PendingLibraryItem) => void;
   removePendingLibraryItem: (id: string) => void;
   clearPendingLibraryItems: () => void;
@@ -497,13 +592,25 @@ interface ChatState {
   closeWorkspaceItem: (conversationId: string) => void;
   closeWorkspace: (conversationId: string) => void;
   toggleWorkspace: (conversationId: string) => void;
+  /** Full page on/off for the pane (no-op while the pane is closed). */
+  setWorkspaceExpanded: (conversationId: string, expanded: boolean) => void;
   setSplitRatio: (ratio: number) => void;
+  /** Put the chat at ``ratio``% of the split now (saved like a drag) — 25 when
+   *  a legal analysis / «بحث شامل» / writer output opens (lib/workspace-split). */
+  requestChatShare: (ratio: number) => void;
   startAgentRun: (
     conversationId: string,
     agentFamily: string,
     subtype?: string | null,
   ) => void;
   finishAgentRun: (conversationId: string) => void;
+  /** ``ocr_progress``: a step on the files started (true, with its stage —
+   *  OCR when absent) or every step ended (false). */
+  setExtractingDocuments: (
+    conversationId: string,
+    extracting: boolean,
+    stage?: OcrStage,
+  ) => void;
   /** Mirror a reconnect attempt (``attempts`` = this send's count so far). */
   startReconnect: (conversationId: string, attempts: number) => void;
   resetReconnect: (conversationId: string) => void;
@@ -542,6 +649,7 @@ const DEFAULT_WORKSPACE: WorkspaceUiState = {
   openItemId: null,
   focusedReferenceN: null,
   highlightedItemId: null,
+  expanded: false,
 };
 
 // Duration of the WorkspaceCard ring highlight triggered by the Phase E chip.
@@ -566,6 +674,10 @@ function newStreamState(sendId: number): StreamState {
     isAgentRunning: false,
     runningAgentFamily: null,
     runningAgentSubtype: null,
+    extractingDocuments: false,
+    extractingStage: null,
+    extractingStartedAt: null,
+    extractingStageStarts: {},
   };
 }
 
@@ -599,12 +711,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   pendingAttachFiles: [],
   pendingComposerDraft: null,
   composerInjection: null,
+  composerSendRequest: null,
   pastedNextStep: null,
   pendingMessage: null,
   pendingBlogs: [],
   pendingBlogTokens: [],
   pendingLibraryItems: [],
   pendingLibraryRefs: [],
+  pendingLibraryFilePicks: [],
   pendingTemplate: null,
   pendingTemplateCarry: null,
   errorByConversation: {},
@@ -613,6 +727,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   nextStepsByMessage: {},
   templatesUsedByMessage: {},
   splitRatio: loadInitialSplitRatio(),
+  splitRequestSeq: 0,
   maxReconnectAttempts: 5,
   noticeByConversation: {},
   deepSearchSummaries: {},
@@ -797,6 +912,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   clearComposerInjection: () => set({ composerInjection: null }),
 
+  requestComposerSend: (conversationId) =>
+    set((state) => ({
+      composerSendRequest: {
+        conversationId,
+        nonce: (state.composerSendRequest?.nonce ?? 0) + 1,
+      },
+    })),
+
+  clearComposerSendRequest: () => set({ composerSendRequest: null }),
+
   pasteNextStep: (step) => {
     set({ pastedNextStep: { kind: step.kind, text: step.prompt } });
     get().injectComposerText(step.prompt);
@@ -830,6 +955,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingBlogTokens: (tokens) => set({ pendingBlogTokens: tokens }),
 
   clearPendingBlogTokens: () => set({ pendingBlogTokens: [] }),
+
+  setPendingLibraryFilePicks: (picks) => set({ pendingLibraryFilePicks: picks }),
+
+  clearPendingLibraryFilePicks: () => set({ pendingLibraryFilePicks: [] }),
 
   addPendingLibraryItem: (item) =>
     set((state) => ({
@@ -872,6 +1001,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             // Preserve an active highlight so a chip click that targets a
             // card in the list view can keep ringing it after the pane opens.
             highlightedItemId: cur.highlightedItemId,
+            // Full page is pane-wide: an item opened while on it stays on it.
+            expanded: cur.isOpen && cur.expanded,
           },
         },
       };
@@ -888,6 +1019,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             openItemId: itemId,
             focusedReferenceN: n,
             highlightedItemId: cur.highlightedItemId,
+            expanded: cur.isOpen && cur.expanded,
           },
         },
       };
@@ -933,20 +1065,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
 
   highlightWorkspaceItem: (conversationId, itemId) => {
-    set((state) => ({
-      workspaceByConversation: {
-        ...state.workspaceByConversation,
-        [conversationId]: {
-          // Force the pane open + drop back to list mode so the highlighted
-          // card is visible. If the user already had a different item open
-          // in detail mode, navigating to the list lets the ring be seen.
-          isOpen: true,
-          openItemId: null,
-          focusedReferenceN: null,
-          highlightedItemId: itemId,
+    set((state) => {
+      const cur = state.workspaceByConversation[conversationId] ?? DEFAULT_WORKSPACE;
+      return {
+        workspaceByConversation: {
+          ...state.workspaceByConversation,
+          [conversationId]: {
+            // Force the pane open + drop back to list mode so the highlighted
+            // card is visible. If the user already had a different item open
+            // in detail mode, navigating to the list lets the ring be seen.
+            isOpen: true,
+            openItemId: null,
+            focusedReferenceN: null,
+            highlightedItemId: itemId,
+            expanded: cur.isOpen && cur.expanded,
+          },
         },
-      },
-    }));
+      };
+    });
     // Auto-clear after the ring animation budget so re-clicking the same
     // chip re-fires the highlight. Guarded against double-set: if the user
     // clicks a different chip mid-flight, only the matching id is cleared.
@@ -980,7 +1116,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return {
         workspaceByConversation: {
           ...state.workspaceByConversation,
-          [conversationId]: { ...cur, openItemId: null, focusedReferenceN: null },
+          // Full page is pane-wide: back to the list keeps it.
+          [conversationId]: {
+            ...cur,
+            openItemId: null,
+            focusedReferenceN: null,
+          },
         },
       };
     }),
@@ -994,9 +1135,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
           openItemId: null,
           focusedReferenceN: null,
           highlightedItemId: null,
+          expanded: false,
         },
       },
     })),
+
+  setWorkspaceExpanded: (conversationId, expanded) =>
+    set((state) => {
+      const cur = state.workspaceByConversation[conversationId] ?? DEFAULT_WORKSPACE;
+      const next = expanded && cur.isOpen;
+      if (cur.expanded === next) return state;
+      return {
+        workspaceByConversation: {
+          ...state.workspaceByConversation,
+          [conversationId]: { ...cur, expanded: next },
+        },
+      };
+    }),
 
   toggleWorkspace: (conversationId) =>
     set((state) => {
@@ -1009,6 +1164,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             openItemId: cur.isOpen ? null : cur.openItemId,
             focusedReferenceN: null,
             highlightedItemId: cur.isOpen ? null : cur.highlightedItemId,
+            expanded: false,
           },
         },
       };
@@ -1019,6 +1175,45 @@ export const useChatStore = create<ChatState>((set, get) => ({
     persistSplitRatio(clamped);
     set({ splitRatio: clamped });
   },
+
+  requestChatShare: (ratio) => {
+    const clamped = Math.max(0, Math.min(100, ratio));
+    persistSplitRatio(clamped);
+    set((s) => ({ splitRatio: clamped, splitRequestSeq: s.splitRequestSeq + 1 }));
+  },
+
+  setExtractingDocuments: (conversationId, extracting, stage) =>
+    set(
+      (state) =>
+        patchStream(state.streams, conversationId, (cur) => {
+          if (!extracting) {
+            return {
+              extractingDocuments: false,
+              extractingStage: null,
+              extractingStartedAt: null,
+              extractingStageStarts: {},
+            };
+          }
+          const now = Date.now();
+          const incoming: OcrStage = stage ?? "extracting";
+          // Monotonic: the steps run in order, so an out-of-order event (an
+          // older backend repeating the bare phase) never walks the card back.
+          const next =
+            cur.extractingStage !== null &&
+            OCR_STAGE_ORDER[incoming] < OCR_STAGE_ORDER[cur.extractingStage]
+              ? cur.extractingStage
+              : incoming;
+          return {
+            extractingDocuments: true,
+            extractingStage: next,
+            extractingStartedAt: cur.extractingStartedAt ?? now,
+            extractingStageStarts:
+              cur.extractingStageStarts[next] !== undefined
+                ? cur.extractingStageStarts
+                : { ...cur.extractingStageStarts, [next]: now },
+          };
+        }) ?? state,
+    ),
 
   startAgentRun: (conversationId, agentFamily, subtype) =>
     set(
@@ -1083,6 +1278,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         sources: 0,
         queries: 0,
         topicsSeen: 0,
+        searches: null,
         startedAt: Date.now(),
         log: [],
       };
@@ -1098,6 +1294,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         typeof event.data?.queries === "number"
           ? Math.max(base.queries, event.data.queries)
           : base.queries;
+      const nextSearches = mergeSearches(base.searches, event.data?.searches);
 
       // Stage is MONOTONIC. The two executors (reg_compliance/case) run in
       // parallel, so a slow phase can report `searching` (its phase-end counts) after a
@@ -1131,6 +1328,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             text: nextText,
             sources: nextSources,
             queries: nextQueries,
+            searches: nextSearches,
             log,
           },
         })) ?? state
@@ -1180,7 +1378,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const run = stream
         ? (stream.deepSearchProgress ?? stream.deepSearchSealable)
         : null;
-      if (!run || !messageId) return state;
+      // A run that never left "planning" searched nothing: the planner handed
+      // the request back to the router, or the turn went to the prior-report
+      // check. Its reply is not a search result, so it gets no chip.
+      if (!run || !messageId || run.stage === "planning") return state;
       return {
         deepSearchSummaries: {
           ...state.deepSearchSummaries,
@@ -1188,6 +1389,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             sources: run.sources,
             elapsedMs: Math.max(0, Date.now() - run.startedAt),
             log: run.log,
+            extended: run.searches !== null,
           },
         },
       };
@@ -1206,12 +1408,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       pendingAttachFiles: [],
       pendingComposerDraft: null,
       composerInjection: null,
+      composerSendRequest: null,
       pastedNextStep: null,
       pendingMessage: null,
       pendingBlogs: [],
       pendingBlogTokens: [],
       pendingLibraryItems: [],
       pendingLibraryRefs: [],
+      pendingLibraryFilePicks: [],
       pendingTemplate: null,
       pendingTemplateCarry: null,
       errorByConversation: {},

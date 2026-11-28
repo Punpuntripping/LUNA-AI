@@ -34,6 +34,10 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: "test-key"
       SUPABASE_ANON_KEY: "test-key"
       SUPABASE_JWT_SECRET: "test-secret"
+      # Dummies: the agent suites import agents.router.router, and building its
+      # model chain at import needs a key for each provider. Nothing is called.
+      ALIBABA_API_KEY_GLOBAL: "test-key"
+      OPENROUTER_API_KEY: "test-key"
       REDIS_URL: "redis://localhost:6379"
       ENVIRONMENT: "test"
     steps:
@@ -66,6 +70,7 @@ jobs:
           python -m pytest -q \
             shared/library/tests/ \
             shared/privacy/tests/ \
+            shared/files/tests/ \
             backend/tests/test_library_gating.py \
             backend/tests/test_library_enforcement.py \
             backend/tests/test_reference_source.py \
@@ -73,7 +78,56 @@ jobs:
             backend/tests/test_blog_sitemap_subjects.py \
             backend/tests/test_blog_generation_context.py \
             backend/tests/test_push.py \
-            backend/tests/test_announcements.py
+            backend/tests/test_announcements.py \
+            backend/tests/test_subscription_renewal.py \
+            backend/tests/test_deep_search_gate.py \
+            backend/tests/test_free_trial.py \
+            backend/tests/test_wi_preview_lock.py \
+            backend/tests/test_origin_lock.py \
+            backend/tests/test_client_ip_resolution.py \
+            backend/tests/test_audit_request_context.py \
+            backend/tests/test_guard_signals.py \
+            backend/tests/test_rate_limit_library.py \
+            backend/tests/test_library_item_budget.py \
+            backend/tests/test_workspace_item_create.py \
+            backend/tests/test_files_service.py \
+            backend/tests/test_file_angle_maps.py \
+            agents/tests/test_conversation_memory*.py \
+            agents/tests/test_router_full_history.py \
+            agents/tests/test_planner_full_history.py \
+            agents/tests/test_resume_keeps_attachments.py \
+            agents/tests/test_today_context.py \
+            agents/tests/test_search_publish_gaps.py \
+            agents/tests/test_artifact_analyzer.py \
+            agents/tests/test_artifact_analyzer_full_text.py \
+            agents/tests/test_reading_corrections.py \
+            agents/tests/test_reply_guard.py \
+            agents/tests/test_prior_report_reply.py \
+            agents/tests/test_prior_check_flow.py \
+            agents/tests/test_wafer_provider.py \
+            agents/tests/test_helper_frame_orchestrator.py \
+            agents/tests/test_router_helper_waits.py \
+            agents/tool_repository/tests/test_citation_scan.py \
+            agents/completion_search/tests/ \
+            agents/memory/citation_pins/tests/ \
+            shared/workspace/tests/ \
+            agents/helpers/tests/ \
+            agents/memory/attachment_segmenter/tests/ \
+            agents/memory/angle_mapper/tests/ \
+            agents/memory/ocr_extractor/tests/test_page_rows.py \
+            agents/memory/ocr_extractor/tests/test_text_layer_overflow.py \
+            backend/tests/test_ocr_page_budget_gate.py \
+            agents/deep_search_v4/extended/tests/ \
+            backend/tests/test_extended_plan_api.py \
+            agents/deep_search_v4/tests/test_case_documents_segmented.py \
+            agents/deep_search_v4/tests/test_segmented_delivery_wiring.py \
+            agents/deep_search_v4/tests/test_aggregator_file_refs.py \
+            backend/tests/test_file_refs_service.py \
+            agents/tests/test_file_refs_readers.py \
+            agents/deep_search_v4/extended_merger/tests/ \
+            agents/attachment_agent/tests/ \
+            shared/attachments/tests/ \
+            agents/router/tests/test_attachment_agent_router.py
 
   frontend:
     name: Frontend

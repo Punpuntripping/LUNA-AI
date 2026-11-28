@@ -41,6 +41,7 @@ from typing import Any, Optional
 from supabase import Client as SupabaseClient
 
 from backend.app.errors import LunaHTTPException, ErrorCode
+from shared.workspace.file_refs import strip_file_tags
 
 logger = logging.getLogger(__name__)
 
@@ -224,8 +225,7 @@ def derive_default_question(supabase: SupabaseClient, item: dict) -> str:
         2. the artifact title,
         3. "" (empty — the dialog is editable anyway).
 
-    ``query_restatement`` is deliberately NOT used (plan decision: the page
-    shows the verbatim user question, edited at publish time).
+    The page shows the verbatim user question, edited at publish time.
     """
     message_id = item.get("message_id")
     conversation_id = item.get("conversation_id")
@@ -316,7 +316,10 @@ def insert_post(
         "subtype": subtype,
         "question_text": question_text,
         "title": title,
-        "content_md": content_md,
+        # [F1·S7] file tags point into the owner's own files (aggregator_file_refs.md
+        # §4.7): a public snapshot never carries them, so its page, snippet and any
+        # copy imported elsewhere are clean. Unchanged when there are none.
+        "content_md": strip_file_tags(content_md),
         "references_json": references_json,
         "display_mode": display_mode if display_mode in _DISPLAY_MODES else "question",
         "is_published": is_published,

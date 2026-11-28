@@ -4,11 +4,14 @@ import { useEffect, useState } from "react";
 import { FileText, X, Check, AlertCircle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { generatePdfThumbnail } from "@/lib/pdf-thumbnail";
+import { formatRanges, type OcrFilePreview } from "@/lib/ocr-budget";
 import type { PendingFile } from "@/types";
 
 interface AttachmentUploadCardProps {
   file: PendingFile;
   onRemove: (id: string) => void;
+  /** How many of this PDF's pages the reading allowance covers (shown only when not all). */
+  ocrPreview?: OcrFilePreview;
   className?: string;
 }
 
@@ -40,8 +43,11 @@ function formatBytes(bytes: number): string {
 export function AttachmentUploadCard({
   file,
   onRemove,
+  ocrPreview,
   className,
 }: AttachmentUploadCardProps) {
+  const partialRead =
+    ocrPreview && ocrPreview.pages.length < ocrPreview.totalPages ? ocrPreview : null;
   const isUploading =
     file.uploadStatus === "queued" || file.uploadStatus === "uploading";
   const isCompleted = file.uploadStatus === "completed";
@@ -52,8 +58,10 @@ export function AttachmentUploadCard({
   // the card mounts. Runs once per file via the [file.file] dep. Null result
   // (encrypted PDF / render error) falls through to the FileText icon.
   const [pdfThumb, setPdfThumb] = useState<string | null>(null);
+  // A file picked from «الملفات» has no bytes in the browser: no thumbnail.
+  const fromLibrary = !!file.fromLibrary;
   useEffect(() => {
-    if (!isPdfType(file.mimeType)) return;
+    if (fromLibrary || !isPdfType(file.mimeType)) return;
     let cancelled = false;
     generatePdfThumbnail(file.file).then((url) => {
       if (!cancelled) setPdfThumb(url);
@@ -61,7 +69,7 @@ export function AttachmentUploadCard({
     return () => {
       cancelled = true;
     };
-  }, [file.file, file.mimeType]);
+  }, [file.file, file.mimeType, fromLibrary]);
 
   const hasVisualPreview =
     (isImageType(file.mimeType) && !!file.previewUrl) ||
@@ -85,7 +93,9 @@ export function AttachmentUploadCard({
         type="button"
         onClick={() => onRemove(file.id)}
         className="absolute top-1.5 start-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-foreground/80 text-background hover:bg-foreground transition-colors"
-        aria-label={isUploading ? "إلغاء الرفع" : "حذف الملف"}
+        aria-label={
+          fromLibrary ? "إزالة من الرسالة" : isUploading ? "إلغاء الرفع" : "حذف الملف"
+        }
       >
         <X className="h-3 w-3" />
       </button>
@@ -126,7 +136,8 @@ export function AttachmentUploadCard({
         </div>
       ) : (
         <div className="h-20 w-full flex items-center justify-center">
-          {isUploading || (isPdfType(file.mimeType) && pdfThumb === null && !isFailed) ? (
+          {isUploading ||
+          (isPdfType(file.mimeType) && pdfThumb === null && !isFailed && !fromLibrary) ? (
             <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
           ) : (
             <FileText
@@ -144,10 +155,14 @@ export function AttachmentUploadCard({
       {/* Info strip: filename + size + status line. */}
       <div className="px-2.5 py-1.5 border-t bg-background/50 space-y-1">
         <p className="text-xs text-foreground truncate font-medium">
-          {file.name}
+          {file.displayName ?? file.name}
         </p>
 
-        {isUploading && (
+        {isUploading && fromLibrary && (
+          <p className="text-xs text-muted-foreground">جارٍ الإرفاق…</p>
+        )}
+
+        {isUploading && !fromLibrary && (
           <>
             {/* Progress bar — width tracks uploadProgress 0..1. */}
             <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
@@ -164,13 +179,32 @@ export function AttachmentUploadCard({
 
         {isCompleted && (
           <span className="inline-block rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
-            {getFileExtension(file.name)} · {formatBytes(file.size)}
+            {getFileExtension(file.name)} ·{" "}
+            {fromLibrary ? "من الملفات" : formatBytes(file.size)}
           </span>
         )}
 
         {isFailed && (
           <p className="text-xs text-destructive">
             {file.errorMessage ?? "فشل الرفع"}
+          </p>
+        )}
+
+        {/* Previews exist for PDFs only. Pages past the OCR budget are read
+            from the PDF's own text layer, free (OCR_TEXT_LAYER_OVERFLOW_ENABLED,
+            2026-11-23) — so a PDF is never left unread for want of pages. */}
+        {partialRead && !isFailed && (
+          <p
+            className="text-xs text-warning-fg tabular-nums"
+            title={
+              partialRead.pages.length > 0
+                ? `الصفحات التي سنستخرجها بـOCR حسب رصيدك: ${formatRanges(partialRead.pages)}. بقية الصفحات نستخرجها من طبقة النص المخزّنة في الملف دون أن تُحسب من رصيدك، وقد تكون أرقامها وتواريخها غير دقيقة.`
+                : "نفد رصيد استخراج الملفات (OCR)، فسنستخرج النص المخزّن في الملف نفسه دون أن يُحسب من رصيدك. قد تكون الأرقام والتواريخ فيه غير دقيقة، وإن كان الملف صوراً ممسوحة فلن نستخرج منه شيئاً."
+            }
+          >
+            {partialRead.pages.length > 0
+              ? `${partialRead.pages.length} من ${partialRead.totalPages} صفحة بـOCR، والبقية من نص الملف`
+              : "نفد رصيد OCR: سنستخرج نص الملف"}
           </p>
         )}
       </div>

@@ -21,15 +21,23 @@ export * from "./preferences";
 export * from "./push";
 export * from "./announcements";
 export * from "./payments";
+export * from "./wi-preview";
+export * from "./files";
+export * from "./angles";
+export * from "./extended-plan";
+export * from "./extended-synthesis";
+export * from "./file-refs";
 
 // Pure helpers (mobile Phase 2 — see README "What lives here").
 export * from "./citations";
+export * from "./library-links";
 export * from "./library-refusal";
 export * from "./markdown/images";
 export * from "./markdown/plain-text";
 export * from "./markdown/streaming";
 export * from "./next-steps";
 export * from "./placeholder";
+export * from "./quote-refs";
 export * from "./reference-labels";
 export * from "./references-copy";
 export * from "./sse-parser";

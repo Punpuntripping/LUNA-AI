@@ -28,6 +28,13 @@ export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
     }
     case "parallel_limit":
       return notice.info.upgrade_plan === "max" ? { label: "عرض باقة «القصوى»", reason: "parallel_limit" } : null;
+    case "deep_search_gated": {
+      // Web QuotaBanner: the plan gate's refusal offers a plan exactly like a
+      // quota refusal — only when one would clear it.
+      const info = notice.info;
+      if ((info.upgrade_options?.length ?? 0) === 0) return null;
+      return { label: info.plan_id === "free" ? "عرض الباقات" : "ترقية الباقة", reason: "quota" };
+    }
     case "duplicate":
       return null;
   }

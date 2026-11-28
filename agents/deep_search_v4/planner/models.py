@@ -13,7 +13,7 @@ The planner is a **two-phase** agent:
   ``shared/case_documents.py``). The decider may instead pause via the
   ``ask_user`` deferred tool when the query is too vague to plan, when the
   parties / intent are unclear, or to reflect its understanding back for
-  confirmation on a long, multi-aspect question.
+  confirmation on a situation told at length.
   Sectors moved out in Wave B (2026-05-24): the dedicated
   :mod:`~agents.deep_search_v4.sector_picker` agent runs in parallel with the
   executors and emits a 2–5 sector AND-filter. The picker has visibility
@@ -101,26 +101,12 @@ class PlannerDecision(BaseModel):
             "support role."
         ),
     )
-    query_restatement: str = Field(
-        default="",
-        description=(
-            "A faithful, NEUTRAL Arabic restatement of the user's actual "
-            "question and legal posture — what they are really asking and "
-            "their position in any dispute (who is suing whom, and in what "
-            "capacity). This is the canonical query text that flows downstream "
-            "to the sector_picker, the search executors, and the aggregator; "
-            "it replaces the raw (often colloquial / rambling) user message as "
-            "the retrieval query. "
-            "HARD CONSTRAINT — zero bias: do NOT introduce any law, article, "
-            "regulation, court, entity, or legal characterization the user did "
-            "NOT state. Restate only what is in the message — resolve dialect "
-            "and rambling into clear MSA, but invent no fact, party, or basis. "
-            "Leave EMPTY only when the user's message is already a clean, "
-            "unambiguous legal question (the raw query is then used as-is). "
-            "When the parties or intent cannot be identified confidently, do "
-            "NOT guess here — pause via ``ask_user`` instead."
-        ),
-    )
+    # NOTE: there is no ``query_restatement`` field any more (owner decision
+    # 2026-11-05). The planner does not reword the user's message: the search
+    # runs on the message exactly as the user wrote it, and after an
+    # ``ask_user`` pause on the original message plus the question and the
+    # reply, verbatim (``compose_resumed_query``). Ambiguity is the planner's
+    # to ask about, never to resolve by rewording.
     rationale: str = Field(
         ...,
         description="Short Arabic justification for the mode + support choice (logged).",
@@ -128,11 +114,44 @@ class PlannerDecision(BaseModel):
     aborted: bool = Field(
         default=False,
         description=(
-            "Set True when the user's reply after an ask_user deferral is not "
-            "something this run can plan on — either it answers nothing, or it "
-            "is a DIFFERENT request (a lookup, a drafting ask, an app "
-            "question). The orchestrator drops the pause and re-routes the "
-            "reply via the router instead of running phases 2-3."
+            "The hand-back to the router. On a fresh dispatch: the request is "
+            "too general to search (a broad topic or theme with no legal "
+            "question in it) — the router explores it with the user instead; "
+            "write handback_note. After an ask_user deferral: the reply is not "
+            "something this run can plan on — it answers nothing, or it is a "
+            "DIFFERENT request (a lookup, a drafting ask, an app question), and "
+            "the router re-routes it. Either way phases 2-3 do not run."
+        ),
+    )
+    handback_note: str = Field(
+        default="",
+        description=(
+            "With aborted on a fresh dispatch: one or two Arabic sentences for "
+            "the router — what the user is asking for, and what is missing "
+            "before it can be searched (the angle, the facts, the purpose). "
+            "Empty otherwise."
+        ),
+    )
+    request_quotes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Only when the user's latest message cannot be searched on its own "
+            "because its request lives in earlier messages («نعم» to a proposal "
+            "to search, «تفضل», an answer to the router's question, a chip "
+            "accepted by typing): the passages of earlier messages that carry "
+            "the request, each copied character for character — the original "
+            "request, the question or proposal the message answers. They go "
+            "down to the search before the latest message, word for word. "
+            "Empty (the default) when the latest message stands on its own. "
+            "Never your own words: a passage not found verbatim is rejected."
+        ),
+    )
+    already_covered: bool = Field(
+        default=False,
+        description=(
+            "True when <prior_searches> or <attached_items> already answer this "
+            "message, so no search should run. Never true when the user asks to "
+            "search or repeat a search, or when <prior_coverage> is present."
         ),
     )
     planner_brief: str = Field(
@@ -144,7 +163,7 @@ class PlannerDecision(BaseModel):
             "Empty is the EXPECTED default — non-empty only when the "
             "planner has genuinely new context to inject. "
             "Two channels carry text downstream on their own, so never retell "
-            "them here: articles fetched with fetch_article (forwarded "
+            "them here: official texts fetched with your lookup tool (forwarded "
             "verbatim), and the forwarded case documents — attached items "
             "marked forwarded=\"true\" (summary to the executors, full text to "
             "the aggregator). For a forwarded document, the brief adds only "
@@ -195,7 +214,7 @@ class PlannerDecision(BaseModel):
     # Which aliases actually count is decided downstream
     # (``shared/case_documents.parse_wi_aliases``).
 
-    @field_validator("case_full_text_wis", "reg_full_text_wis", mode="before")
+    @field_validator("case_full_text_wis", "reg_full_text_wis", "request_quotes", mode="before")
     @classmethod
     def _coerce_alias_list(cls, v):
         if v is None:
@@ -203,6 +222,11 @@ class PlannerDecision(BaseModel):
         if isinstance(v, str):
             return [v] if v.strip() else []
         return v
+
+    @field_validator("handback_note", mode="before")
+    @classmethod
+    def _coerce_note(cls, v):
+        return "" if v is None else v
 
 
 class PriorSearchSummary(BaseModel):
@@ -436,10 +460,7 @@ class PinnedPlan:
     def decision(self) -> "PlannerDecision | None":
         """The pinned ``PlannerDecision``, or ``None`` when phase 1 must run.
 
-        ⚠ ``query_restatement`` is left empty on this path, which means the raw
-        query flows downstream verbatim — correct here, since marketing's
-        questions are already curated and self-contained. When phase 1 *does*
-        run, a restatement is produced and used normally.
+        The query flows downstream verbatim, as it does on every path.
         """
         if not self.is_fully_pinned:
             return None

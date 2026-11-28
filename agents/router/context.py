@@ -1,6 +1,6 @@
 """Router context loader — assembles eager input context for ``run_router``.
 
-The router needs five pieces of context every turn:
+The router needs six pieces of context every turn:
 
 0. The user's call name — what to address them by (migration 122), so a
    direct reply can be personal rather than anonymous.
@@ -13,9 +13,10 @@ The router needs five pieces of context every turn:
 3. Compaction summary — full ``content_md`` of the latest ``convo_context``
    workspace item, when one exists.
 4. Recent messages — strictly after ``conversations.compacted_through_message_id``
-   (or all messages if the cutoff is NULL), with ``agent_question`` and
-   ``agent_answer`` metadata kinds excluded (they are reserved for Tier-2
-   pause/resume Q&A audit trail; they are not router prompt material).
+   (or all messages if the cutoff is NULL). Every row the chat shows the user is
+   included, a specialist's paused question and the reply to it among them.
+5. Conversation memory — the entries and the rendered block. Empty while the
+   feature is off.
 
 This module is the single source of truth for what the router sees per
 turn. The orchestrator imports ``load_router_context`` and forwards the
@@ -28,14 +29,23 @@ from dataclasses import dataclass, field
 
 from supabase import Client as SupabaseClient
 
-from agents.utils.history import messages_to_history
+from agents.utils.conversation_memory import (
+    MemoryEntry,
+    encode_entries,
+    load_conversation_memory,
+    memory_enabled,
+    render_conversation_memory,
+)
+from agents.utils.history import messages_to_history, provenance_item_ids
+from agents.utils.reading_corrections import KEY as CORRECTIONS_KEY, with_corrections
 from pydantic_ai.messages import ModelMessage
+from shared.attachments.overlay import correct_rows
+from shared.files import store as files_store
 from shared.identity import resolve_call_name
+from shared.workspace.preview_lock import LockPolicy, is_locked, preview_cut
 
 logger = logging.getLogger(__name__)
 
-
-_EXCLUDED_MESSAGE_KINDS = {"agent_question", "agent_answer"}
 
 # --- Summary-less items: fall back to the item's own content -----------------
 #
@@ -103,8 +113,40 @@ def find_pending_follow_up(msg_rows: list[dict]) -> PendingFollowUp | None:
         return PendingFollowUp(
             message_id=(str(row["message_id"]) if row.get("message_id") else None),
             question=q.strip(),
-            item_ids=[str(i) for i in (row.get("artifact_ids") or []) if i],
+            item_ids=[str(i) for i in provenance_item_ids(row) if i],
         )
+    return None
+
+
+def find_pending_handoff(msg_rows: list[dict]) -> dict | None:
+    """What a partial verdict saved on the last non-empty reply, encoded.
+
+    Only the last reply counts: an offer two replies back has lapsed. Stored real,
+    so it is encoded here like everything else bound for an LLM.
+    """
+    from backend.app.services.masking_service import encode_active
+
+    for row in reversed(msg_rows or []):
+        if (row.get("role") or "") != "assistant":
+            continue
+        if not (row.get("content") or "").strip():
+            continue
+        meta = row.get("metadata")
+        handoff = meta.get("analyzer_handoff") if isinstance(meta, dict) else None
+        if not isinstance(handoff, dict):
+            return None
+        return {
+            "restatement": encode_active(str(handoff.get("restatement") or "")),
+            "covered_quotes": [
+                {
+                    "text": encode_active(str(q.get("text") or "")),
+                    "source_name": encode_active(str(q.get("source_name") or "")),
+                }
+                for q in handoff.get("covered_quotes") or []
+                if isinstance(q, dict)
+            ],
+            "missing": [encode_active(str(m)) for m in handoff.get("missing") or []],
+        }
     return None
 
 
@@ -129,7 +171,18 @@ class RouterContext:
     # receives this object verbatim) knows whether the user answered:
     # ``None`` = no pending question · ``"answered"`` · ``"unanswered"``.
     pending_follow_up: PendingFollowUp | None = None
+    # What a partial verdict saved on the last reply, encoded. Used only when the
+    # router says the user accepted the offer to search.
+    pending_handoff: dict | None = None
     follow_up_status: str | None = None
+    # Conversation memory (plan conversation_memory.md §4.7).
+    # ``conversation_memory`` holds the ENCODED entries, for the router's
+    # instruction; ``conversation_memory_md`` is the full block for the other
+    # agents. ``orchestrator._route`` replaces both when the memory agent ends
+    # before a dispatch, so the responder reads what the specialist read.
+    # Both empty while the feature is off for this user.
+    conversation_memory: list[MemoryEntry] = field(default_factory=list)
+    conversation_memory_md: str | None = None
 
 
 def _load_case_block(
@@ -272,7 +325,10 @@ def _load_user_call_name(
 
 
 def _load_workspace_item_summaries(
-    supabase: SupabaseClient, conversation_id: str, user_id: str
+    supabase: SupabaseClient,
+    conversation_id: str,
+    user_id: str,
+    wi_lock_policy: LockPolicy | None = None,
 ) -> tuple[list[dict], str | None]:
     """Return (summaries, compaction_summary_md).
 
@@ -286,14 +342,27 @@ def _load_workspace_item_summaries(
     summaries loaded here are rendered verbatim into the router's dynamic
     instructions, so a row belonging to another user reaching this list is a
     prompt-injection surface — not merely a data leak.
+
+    WI preview lock (wi_preview_lock.md §6): with a ``wi_lock_policy`` the
+    no-summary fallback of a LOCKED item is cut from its preview, never from
+    the full body. The ``summary`` itself is kept in full — the owner accepted
+    that residual leak (§9.5) for better follow-up answers.
     """
+    columns = (
+        "item_id, wi_seq, kind, title, summary, content_md, created_at, "
+        "doc_type:metadata->>doc_type, "
+        f"{CORRECTIONS_KEY}:metadata->{CORRECTIONS_KEY}"
+    )
+    if wi_lock_policy is not None:
+        # What the lock decides on; selected only when it can bite.
+        columns += ", created_by, created_while_paid, metadata"
+    # Files in their own table (my_files_phase2.md §C4): an attachment's title,
+    # summary, text and type come from user_files when the read switch is on.
+    columns = files_store.with_file_id(columns, user_id=user_id, supabase=supabase)
     try:
         resp = (
             supabase.table("workspace_items")
-            .select(
-                "item_id, wi_seq, kind, title, summary, content_md, created_at, "
-                "doc_type:metadata->>doc_type"
-            )
+            .select(columns)
             .eq("conversation_id", conversation_id)
             .eq("user_id", user_id)
             .is_("deleted_at", "null")
@@ -301,12 +370,20 @@ def _load_workspace_item_summaries(
             .execute()
         )
         rows = (resp.data if resp and getattr(resp, "data", None) else []) or []
+        rows = files_store.overlay_files(supabase, rows, user_id=user_id)
     except Exception as e:
         logger.warning(
             "load_router_context: workspace_items load failed for %s: %s",
             conversation_id, e,
         )
         return [], None
+    # The user's text fixes (attachment_agent.md §3.3) on the only attachment text
+    # the router reads here — the no-summary fallback — BEFORE its 1,500 / 6,000 cut.
+    # Read only for attachments with no summary; none / a failed read = the rows as is.
+    rows = correct_rows(
+        supabase, rows, user_id=user_id,
+        where=lambda r: not (r.get("summary") or "").strip(),
+    )
 
     summaries: list[dict] = []
     compaction_summary_md: str | None = None
@@ -333,13 +410,27 @@ def _load_workspace_item_summaries(
             # set by the attachment summarizer. A closed label, so not masked.
             "doc_type": row.get("doc_type") or "",
             # Carried only so the fallback pass below can read it; dropped
-            # again before the dict leaves this function.
-            "_content_md": row.get("content_md") or "",
+            # again before the dict leaves this function. A preview-locked
+            # item carries its preview, so the fallback cannot show more of
+            # it than the user sees.
+            "_content_md": (
+                preview_cut(row.get("content_md")).visible
+                if is_locked(row, wi_lock_policy)
+                else row.get("content_md") or ""
+            ),
+            "_preview_locked": is_locked(row, wi_lock_policy),
+            "_corrections": row.get(CORRECTIONS_KEY),
         })
 
     _apply_summary_fallback(summaries)
     for s in summaries:
         s.pop("_content_md", None)
+        s.pop("_preview_locked", None)
+        # A report's saved reading corrections follow its summary, so the router
+        # does not answer from a sentence a full text showed wrong.
+        corrections = s.pop("_corrections", None)
+        if corrections:
+            s["summary"] = with_corrections(s.get("summary") or "", corrections) or s.get("summary")
     return summaries, compaction_summary_md
 
 
@@ -364,7 +455,9 @@ def _apply_summary_fallback(summaries: list[dict]) -> None:
         if not body or budget <= 0:
             continue
         allowance = min(_SUMMARY_FALLBACK_ITEM_CHARS, budget)
-        truncated = len(body) > allowance
+        # A preview-locked item's body is already only its visible part, so it
+        # is never "the whole text" whatever its length.
+        truncated = len(body) > allowance or bool(item.get("_preview_locked"))
         if truncated:
             body = body[:allowance].rstrip()
         budget -= len(body)
@@ -373,11 +466,13 @@ def _apply_summary_fallback(summaries: list[dict]) -> None:
         item["summary_truncated"] = truncated
 
 
-def _load_filtered_messages(
+def _load_messages_after_cutoff(
     supabase: SupabaseClient, conversation_id: str
 ) -> list[dict]:
-    """Load conversation messages strictly after the compaction cutoff,
-    excluding agent_question / agent_answer kinds."""
+    """Load every conversation message strictly after the compaction cutoff.
+
+    No row is dropped by kind: the router sees what the chat shows the user.
+    """
     cutoff_message_id: str | None = None
     try:
         conv = (
@@ -416,7 +511,7 @@ def _load_filtered_messages(
     try:
         q = (
             supabase.table("messages")
-            .select("message_id, role, content, metadata, artifact_ids, created_at")
+            .select("message_id, role, content, metadata, artifact_ids, referenced_item_ids, created_at")
             .eq("conversation_id", conversation_id)
         )
         if cutoff_created_at:
@@ -426,21 +521,8 @@ def _load_filtered_messages(
         logger.warning("load_router_context: messages load failed: %s", e)
         return []
 
-    # Python-side filter on metadata->>kind. Done here (rather than via
-    # PostgREST) to remain robust whether or not those rows exist yet
-    # (Task 13 introduces the kinds; the filter is forward-compatible).
-    filtered: list[dict] = []
-    for row in msg_rows:
-        metadata = row.get("metadata") or {}
-        kind = None
-        if isinstance(metadata, dict):
-            kind = metadata.get("kind")
-        if kind in _EXCLUDED_MESSAGE_KINDS:
-            continue
-        filtered.append(row)
-
-    _attach_message_attachments(supabase, filtered)
-    return filtered
+    _attach_message_attachments(supabase, msg_rows)
+    return msg_rows
 
 
 def _attach_message_attachments(
@@ -493,11 +575,13 @@ def load_router_context(
     user_id: str,
     conversation_id: str,
     case_id: str | None,
+    wi_lock_policy: LockPolicy | None = None,
 ) -> RouterContext:
     """Eagerly load everything the router needs for one turn.
 
     Pure data assembly — no LLM calls. Safe to call from the orchestrator
-    just before ``run_router``.
+    just before ``run_router``. ``wi_lock_policy`` (resolved in ``_route``)
+    only changes the no-summary fallback of preview-locked items.
     """
     case_metadata: dict | None = None
     case_memory_md: str | None = None
@@ -508,10 +592,10 @@ def load_router_context(
     user_call_name = _load_user_call_name(supabase, user_id)
 
     workspace_item_summaries, compaction_summary_md = _load_workspace_item_summaries(
-        supabase, conversation_id, user_id
+        supabase, conversation_id, user_id, wi_lock_policy
     )
 
-    msg_rows = _load_filtered_messages(supabase, conversation_id)
+    msg_rows = _load_messages_after_cutoff(supabase, conversation_id)
     # Provenance map (item_id → (wi_seq, kind)) so messages_to_history can tag
     # each assistant turn with which agent produced it + which WI it created.
     # Built from the already-loaded summaries — no extra DB hit. Lets the router
@@ -552,6 +636,15 @@ def load_router_context(
         case_memory_md = encode_active(case_memory_md)
         compaction_summary_md = encode_active(compaction_summary_md)
 
+    # Conversation memory (plan §4.7): stored real, encoded here, same as the
+    # surfaces above. Fakes minted here go out with the caller's persist, before
+    # the router reads them. No query while the feature is off for this user.
+    conversation_memory: list[MemoryEntry] = []
+    if memory_enabled(user_id):
+        conversation_memory = encode_entries(
+            load_conversation_memory(supabase, conversation_id, user_id)
+        )
+
     return RouterContext(
         case_memory_md=case_memory_md,
         case_metadata=case_metadata,
@@ -565,6 +658,9 @@ def load_router_context(
         compaction_summary_md=compaction_summary_md,
         message_history=message_history,
         pending_follow_up=find_pending_follow_up(msg_rows),
+        pending_handoff=find_pending_handoff(msg_rows),
+        conversation_memory=conversation_memory,
+        conversation_memory_md=render_conversation_memory(conversation_memory),
     )
 
 
@@ -572,5 +668,6 @@ __all__ = [
     "PendingFollowUp",
     "RouterContext",
     "find_pending_follow_up",
+    "find_pending_handoff",
     "load_router_context",
 ]

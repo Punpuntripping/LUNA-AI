@@ -3,7 +3,7 @@ Pydantic request models for API endpoints.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
@@ -175,10 +175,20 @@ class UpdateConversationRequest(BaseModel):
 
 # ── Messages ──────────────────────────────────────────
 
+class PlanChoice(BaseModel):
+    """A «بحث شامل» plan-card button (frontend/lib/contracts/extended-plan.ts
+    ``PlanChoicePayload``): the card's paused run + the option pressed."""
+    run_id: str = Field(..., min_length=1, max_length=64)
+    option: Literal["plan", "cheaper", "ordinary"]
+
+
 class SendMessageRequest(BaseModel):
     """POST /api/v1/conversations/{conversation_id}/messages"""
     content: str = Field(..., min_length=1, max_length=10_000)
     attachment_ids: Optional[list[str]] = None  # document_ids to attach to the message
+    # Set only by a plan-card button (``content`` is then the button's label);
+    # absent / null for every typed message.
+    plan_choice: Optional[PlanChoice] = None
 
     @field_validator("content", mode="before")
     @classmethod
@@ -354,6 +364,46 @@ class CancelSubscriptionRequest(BaseModel):
         return _reject_null_bytes(v) if isinstance(v, str) else v
 
 
+class DowngradeSubscriptionRequest(BaseModel):
+    """POST /api/v1/payments/subscription/downgrade
+
+    ``plan_id`` — the plan to move to at the next renewal — and what the
+    dialog SHOWED for it: ``expected_price_sar`` (the option's
+    ``promo_price_sar`` when set, else its ``price_sar``; a 2-dp string like
+    every amount on this API, a JSON number is accepted too) and
+    ``expected_promo_months`` (the option's ``promo_months``, null for a list
+    price). The promise itself is still quoted server-side
+    (``payment_service.fresh_purchase_quote``); the expected values only let the
+    server refuse (409 SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED) when that quote
+    moved between the dialog and the tap — price OR months — so no promise is
+    stored that the user did not see.
+
+    Both are plain strings validated in ``subscription_service.schedule_downgrade``
+    so a bad value is refused with the Arabic envelope, not FastAPI's English
+    422 (rule 5).
+    """
+    plan_id: str = Field(..., min_length=1, max_length=64)
+    expected_price_sar: str = Field(..., min_length=1, max_length=16)
+    # The months the dialog showed at that price — the option's
+    # ``promo_months`` (an int), or null for a list price. REQUIRED but
+    # nullable: the key must be sent, ``null`` is a real answer.
+    expected_promo_months: Optional[int] = Field(...)
+
+    @field_validator("plan_id", mode="before")
+    @classmethod
+    def check_null_bytes(cls, v):
+        return _reject_null_bytes(v) if isinstance(v, str) else v
+
+    @field_validator("expected_price_sar", mode="before")
+    @classmethod
+    def price_as_text(cls, v):
+        # A JSON number (99.9) is accepted as its text; the service compares it
+        # as money, so "99.9" and "99.90" are the same price.
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(v)
+        return _reject_null_bytes(v) if isinstance(v, str) else v
+
+
 class RecurringConsentRequest(BaseModel):
     """POST /api/v1/payments/{payment_id}/consent
 
@@ -392,7 +442,10 @@ class UploadInitRequest(BaseModel):
     """
     filename: str = Field(..., min_length=1, max_length=500)
     mime_type: str = Field(..., min_length=1, max_length=100)
-    size_bytes: int = Field(..., gt=0, le=50 * 1024 * 1024)
+    # The outer bound for both routes (chat attachments: 250 MB). Each route's
+    # own cap is enforced in upload_session_service.init_upload — case
+    # documents stay at 50 MB there.
+    size_bytes: int = Field(..., gt=0, le=250 * 1024 * 1024)
     # Client-reported page count (PDF parsed in-browser; images → 1). Feeds the
     # OCR quota gate's upfront projection so a multi-page document is counted
     # before OCR runs. An ESTIMATE only — the post-OCR settle (real Mistral page
@@ -400,6 +453,29 @@ class UploadInitRequest(BaseModel):
     # server-side; None when the client couldn't determine it. Ignored by the
     # case-documents init flow.
     page_count: Optional[int] = Field(None, ge=1, le=10_000)
+
+    @field_validator("filename", mode="before")
+    @classmethod
+    def check_filename_null_bytes(cls, v):
+        return _reject_null_bytes(v) if isinstance(v, str) else v
+
+
+# ── «ملفاتي» (my_files.md §11) ───────────────────────────
+
+class FileMatchRequest(BaseModel):
+    """POST /api/v1/files/match — asked BEFORE the upload session is opened.
+
+    The same three fields the init call sends (``UploadInitRequest``), so the
+    client passes what it is about to upload. No upper bound on ``size_bytes``:
+    a file the upload would refuse simply matches nothing (the match is
+    advisory — it must never be the reason a pick fails).
+    """
+    filename: str = Field(..., min_length=1, max_length=500)
+    # Bounded like any id / size that ends up in a query: the documents bucket
+    # takes 250 MB at most (migration 217), and a conversation id is a uuid.
+    size_bytes: int = Field(..., ge=0, le=250 * 1024 * 1024)
+    mime_type: str = Field(..., min_length=1, max_length=100)
+    conversation_id: Optional[str] = Field(default=None, max_length=36)
 
     @field_validator("filename", mode="before")
     @classmethod

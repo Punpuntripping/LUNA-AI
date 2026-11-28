@@ -28,7 +28,8 @@ import { cn } from "@/lib/utils";
  *
  * The per-plan counts are the caps divided by that 5–10 band, floored on both
  * ends, against `plans.points_session` / `points_weekly` (live values: basic
- * 15/75 · pro 20/100 · max 100/500 — migrations 187 + 188, 2026-10-26).
+ * 15/75 · pro 20/100 · max 100/500 — migrations 187 + 188, 2026-10-26;
+ * pro_plus 50/250 — migration 225, pro_plus_tier_and_downgrade.md §0).
  *
  * `free` is deliberately NOT in that table any more (migration 129): it has no
  * session and no weekly limit at all, just 5 points per rolling 30 days. Its
@@ -85,7 +86,7 @@ const OPERATION_ROWS: readonly OperationRow[] = [
   },
   {
     icon: Search,
-    label: "البحث المعمّق",
+    label: "البحث العميق",
     cost: "5–10 نقاط",
     note: "أثقل عملية في ريحان — عدة وكلاء على المصادر الرسمية",
     emphasis: true,
@@ -133,6 +134,13 @@ const PLAN_ROWS: readonly PlanRow[] = [
     highlighted: true,
   },
   {
+    plan: "الاحترافية بلس",
+    session: "50",
+    sessionRuns: "5–10",
+    weekly: "250",
+    weeklyRuns: "25–50",
+  },
+  {
     plan: "القصوى",
     session: "100",
     sessionRuns: "10–20",
@@ -152,7 +160,8 @@ const WINDOW_POINTS = [
   },
   {
     title: "المجانية — نافذة واحدة 30 يوماً",
-    body: "لا جلسة ولا أسبوع في الباقة المجانية: 5 نقاط تتحرك على آخر 30 يوماً، تكفي لتجربة بحث معمّق قبل أن تقرر.",
+    // Deep-search plan gate (migration 197) + WI preview lock — copy owner-approved 2026-10-30.
+    body: "لا جلسة ولا أسبوع في الباقة المجانية: 5 نقاط تتحرك على آخر 30 يوماً، ومعها بحث عميق واحد كل 30 يوماً لتجربته قبل أن تقرر — يظهر لك منه نحو 40% من التقرير، والباقي في الباقات المدفوعة.",
   },
   {
     title: "النقاط لا تُرحّل",
@@ -163,7 +172,7 @@ const WINDOW_POINTS = [
 const FREE_ITEMS = [
   "قراءة محادثاتك السابقة ومساحة عملك ومكتبتك",
   "تصفّح المدونة والمكتبة القانونية العامة",
-  "حفظ العناصر وتصديرها ومشاركتها",
+  "حفظ العناصر وتصديرها ومشاركتها (عدا معاينات الباقة المجانية)",
   "إنشاء القضايا والقوالب وتنظيمها",
 ] as const;
 
@@ -274,7 +283,7 @@ export function UsageLimitsView() {
           </ul>
 
           <p className="mt-6 text-center text-sm leading-relaxed text-muted-foreground">
-            البحث المعمّق هو أغلى ما تفعله في ريحان — يُشغّل عدة وكلاء متخصصين
+            البحث العميق هو أغلى ما تفعله في ريحان — يُشغّل عدة وكلاء متخصصين
             على الأنظمة واللوائح والأحكام القضائية والتعاميم، ثم يحرّر لك تقريراً
             موثّقاً بالمصادر. وهو أيضاً ما لن تجده في أداة عامة بأي سعر.
           </p>
@@ -289,7 +298,7 @@ export function UsageLimitsView() {
               وكم يكفيك ذلك؟
             </h2>
             <p className="mt-3 text-base leading-relaxed text-muted-foreground">
-              بحساب البحث المعمّق — أثقل العمليات — هذا ما تتيحه كل باقة. أما
+              بحساب البحث العميق — أثقل العمليات — هذا ما تتيحه كل باقة. أما
               الأسئلة والصياغة فتكلفتها جزء بسيط من ذلك:
             </p>
           </div>
@@ -303,13 +312,13 @@ export function UsageLimitsView() {
                     نقاط الجلسة
                   </th>
                   <th className="p-3 font-medium text-muted-foreground">
-                    بحث معمّق / جلسة
+                    بحث عميق / جلسة
                   </th>
                   <th className="p-3 font-medium text-muted-foreground">
                     نقاط الأسبوع
                   </th>
                   <th className="p-3 font-medium text-muted-foreground">
-                    بحث معمّق / أسبوع
+                    بحث عميق / أسبوع
                   </th>
                 </tr>
               </thead>
@@ -350,15 +359,27 @@ export function UsageLimitsView() {
           </div>
 
           <p className="mt-6 text-center text-xs leading-relaxed text-muted-foreground">
-            الأعمدة تفترض أن كل نقطة تذهب إلى البحث المعمّق وحده. الاستخدام
+            الأعمدة تفترض أن كل نقطة تذهب إلى البحث العميق وحده. الاستخدام
             الواقعي يخلط الأسئلة والصياغة، فالعدد الفعلي أعلى من ذلك عادةً.
           </p>
           {/* free is out of the table on purpose — it has neither of the two
               columns the table is built on. Stating its single window here is
-              clearer than a row of «—». */}
+              clearer than a row of «—». The deep-search plan gate (migration
+              197) adds the two floors; the WI preview lock (wi_preview_lock.md §0/§9)
+              adds the ~40% preview sentences. Same text as product_docs.usage_limits.
+              Copy owner-approved 2026-10-30. */}
           <p className="mt-3 text-center text-xs leading-relaxed text-muted-foreground">
-            الباقة المجانية خارج الجدول: نافذة واحدة بـ5 نقاط كل 30 يوماً — بحث
-            معمّق واحد تقريباً، لتجربة ريحان قبل الاشتراك.
+            الباقة المجانية خارج الجدول: نافذة واحدة بـ5 نقاط كل 30 يوماً، وفيها
+            بحث عميق واحد كل 30 يوماً يبدأ متى بقيت في رصيدك نقطتان على الأقل —
+            لتجربة ريحان قبل الاشتراك.
+            تقارير الباحث ومسودات الكاتب التي تُنشأ فيها تظهر معاينةً بنحو 40% من
+            النص، والباقي في الباقات المدفوعة، ولا تُشارَك المعاينة ولا تُحفظ
+            مدونة ولا تُصدَّر. ما أُنشئ أثناء اشتراك مدفوع يبقى كاملاً، والعناصر
+            التي سبقت هذه السياسة لا تتأثر.
+          </p>
+          <p className="mt-2 text-center text-xs leading-relaxed text-muted-foreground">
+            وفي الباقة الأساسية لا يبدأ بحث عميق جديد إذا بقيت لك نقطة واحدة أو
+            أقل في الجلسة أو في الأسبوع.
           </p>
         </div>
       </section>
@@ -427,9 +448,10 @@ export function UsageLimitsView() {
             <p className="rounded-xl border border-border bg-muted/30 p-4 text-sm leading-relaxed text-muted-foreground">
               <b className="text-foreground">حدّان مستقلان</b> — لا يمسّان
               نقاطك: <b className="text-foreground">فتح المصادر</b> من المكتبة
-              (100 للأساسية · 200 للاحترافية · 1000 للقصوى)، و
+              (100 للأساسية · 200 للاحترافية · 500 للاحترافية بلس · 1000
+              للقصوى)، و
               <b className="text-foreground"> استخراج النص</b> من الملفات
-              بالصفحات (15 · 40 · 500 شهرياً).
+              بالصفحات (50 · 150 · 500 · 1000 شهرياً).
             </p>
             {/* The «سقف شهري احتياطي (300 / 1000)» line that stood here was
                 removed with migration 129: those numbers were set to NULL so

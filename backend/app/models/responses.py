@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Literal, Optional
 
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 
 # ── Shared ────────────────────────────────────────────
@@ -88,6 +88,11 @@ class UserProfileResponse(BaseModel):
     # Absent on LoginResponse.user by design: /login does not read the
     # subscription at all, and /me lands moments later with the real answer.
     paid_activated_at: Optional[datetime] = None
+    # Paid-only features (owner 2026-11-25): the writer, sources and PDF / Word
+    # export. False for free and every marketing_* trial (EFFECTIVE plan); None
+    # = not resolved (the /login shape) — clients treat None as allowed, the
+    # server enforces regardless.
+    paid_features: Optional[bool] = None
     created_at: Optional[datetime] = None
     # Account-deletion grace window (migration 090).
     deletion_pending: bool = False
@@ -312,6 +317,23 @@ class MemoryListResponse(BaseModel):
 # ── Workspace items (post-026) ───────────────────────────
 
 
+class WorkspaceItemPreview(BaseModel):
+    """The WI preview lock on one item (``.claude/plans/wi_preview_lock.md`` §4).
+
+    Present only on a LOCKED item — a free user's agent report / draft created
+    after launch. ``content_md`` is then the visible part (~40% of the body,
+    cut at a block / sentence boundary) followed by one fixed Arabic line for
+    clients that predate this field (``LEGACY_WALL_SUFFIX``, which new clients
+    strip). ``shown_chars`` / ``total_chars`` count characters of the visible
+    part (without that line) and of the whole stored body;
+    ``hidden_ref_count`` = used citations that only the hidden part cites.
+    """
+    locked: bool = True
+    shown_chars: int
+    total_chars: int
+    hidden_ref_count: int = 0
+
+
 class WorkspaceItemResponse(BaseModel):
     """Single workspace item.
 
@@ -342,12 +364,265 @@ class WorkspaceItemResponse(BaseModel):
     metadata: dict = {}
     created_at: str
     updated_at: str
+    # WI preview lock — set only on a locked item. See WorkspaceItemPreview.
+    preview: Optional[WorkspaceItemPreview] = None
+    # «ملفاتي» (my_files.md §11): the file card's two summary lines — plain
+    # text, ≤ 280 chars, "" when the summary is not written yet. Set on
+    # ``kind='attachment'`` only; every other kind leaves it None (absent).
+    summary_preview: Optional[str] = None
+    # Attachments only, and only when True (files_service.reattach_advised):
+    # «ننصح بإعادة إرفاق هذا الملف». Absent from the JSON otherwise.
+    reattach_advised: Optional[bool] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_preview(self, handler: SerializerFunctionWrapHandler):
+        # (No return annotation on purpose: with one, the OpenAPI serialization
+        # schema of this model collapses to a bare object.)
+        # An open item serializes WITHOUT the key, so every response is
+        # byte-identical to before the lock existed (always, while
+        # WI_PREVIEW_LOCK_ENABLED is off). Clients read a missing key as open.
+        # ``summary_preview`` follows the same rule: a non-attachment item
+        # serializes exactly as before the field existed.
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("preview", "summary_preview", "reattach_advised"):
+                if data.get(key) is None:
+                    data.pop(key, None)
+        return data
 
 
 class WorkspaceItemListResponse(BaseModel):
     """GET /api/v1/conversations/{id}/workspace or cases/{id}/workspace"""
     items: list[WorkspaceItemResponse]
     total: int
+
+
+# ── «ملفاتي» — the user's files (.claude/plans/my_files.md §11) ──────────
+# Field names are the contract the web client is built against: additive
+# changes only.
+
+#: ``agents/memory/artifact_summarizer/models.py`` ``DocType`` — the summarizer's
+#: ``metadata.doc_type``. A drift test in backend/tests/test_files_service.py
+#: keeps the two lists equal.
+FileDocType = Literal[
+    "judgment", "hearing_minutes", "claim", "memo", "contract", "chat", "letter",
+    "financial", "official_record", "expert_report", "statement", "user_notes",
+    "reference", "other",
+]
+
+
+class LibraryFile(BaseModel):
+    """One row of GET /api/v1/files — light: no text, no full summary."""
+    item_id: str
+    title: str
+    filename: Optional[str] = None           # metadata.filename (the upload's own name)
+    mime_type: Optional[str] = None
+    doc_type: Optional[FileDocType] = None   # None = no type yet
+    summary_preview: str = ""                # plain text, ≤ 280 chars
+    page_count: Optional[int] = None
+    chars: int = 0                           # length of the extracted text
+    has_sections: bool = False               # a map exists and is not stale
+    original_available: bool = False         # the original file can still be opened
+    conversation_id: Optional[str] = None
+    wi_seq: Optional[int] = None
+    copies: int = 1                          # identical files folded into this row
+    created_at: str
+    reattach_advised: bool = False           # «ننصح بإعادة إرفاق هذا الملف» (no reason shown)
+    original_purged: bool = False            # the retention sweep removed the original
+    # Phase 2 (my_files_phase2.md §D): the user_files row behind this item. Set
+    # only while the files read switch is on; absent from the JSON otherwise,
+    # so the response is byte-identical to Phase 1 with the switch off.
+    file_id: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_file_id(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("file_id") is None:
+            data.pop("file_id", None)
+        return data
+
+
+class LibraryFileListResponse(BaseModel):
+    """GET /api/v1/files — newest first, at most 500."""
+    files: list[LibraryFile]
+    total: int
+    type_counts: dict[str, int]              # keys: a FileDocType, or "untyped"
+
+
+class FilePinnedText(BaseModel):
+    """«النصوص المثبّتة» — one official article the file cites, in the library's
+    current wording (FILE_PINNED_TEXTS_UI_*)."""
+    article_id: str
+    title: str                               # «المادة 77 من نظام العمل»
+    text: str
+
+
+class FileSection(BaseModel):
+    """One shown section of an opened file (boilerplate / repeats left out)."""
+    seq: int
+    what: str
+    is_metadata: bool
+    page_from: Optional[int] = None
+    page_to: Optional[int] = None
+    document_index: Optional[int] = None     # index into ``documents``; None = one document
+    content_md: str
+    # seg-v5.2: whose words the section carries. All None on older maps.
+    owner_class: Optional[str] = None        # fixed key (claimant, respondent, court, expert…)
+    owner: Optional[str] = None              # the document's own role words («المدعى عليه الثاني»)
+    brought_by: Optional[str] = None         # the party that filed it, when not the owner
+    # The official articles this section cites. Empty with FILE_PINNED_TEXTS_UI off.
+    pinned_texts: list[FilePinnedText] = []
+
+
+class FileDocument(BaseModel):
+    """One document inside a file that holds several."""
+    name: str
+
+
+class LibraryFileDetail(LibraryFile):
+    """GET /api/v1/files/{item_id} — everything the opened file needs."""
+    summary: Optional[str] = None            # full markdown summary
+    content_md: str = ""                     # full extracted text
+    documents: list[FileDocument] = []       # empty unless 2+ documents
+    sections: Optional[list[FileSection]] = None  # None = no map or a stale map
+    # A file shown as full text (no sections): the articles it cites, each once.
+    # With sections they ride on each section instead.
+    pinned_texts: list[FilePinnedText] = []
+
+
+class FileMatch(BaseModel):
+    """An existing copy of the file the user is about to upload."""
+    item_id: str
+    title: str
+    created_at: str
+    same_conversation: bool
+    wi_seq: Optional[int] = None
+
+
+class FileMatchResponse(BaseModel):
+    """POST /api/v1/files/match"""
+    match: Optional[FileMatch] = None
+
+
+class FilesStatusResponse(BaseModel):
+    """GET /api/v1/files/status — whether «الملفات» is on for the caller."""
+    enabled: bool
+    #: «الأوجه» in an opened file (ANGLE_MAP_UI_*) — only ever true with ``enabled``.
+    angle_maps: bool = False
+    #: «النصوص المثبّتة» on the file and the card under «الملفات»
+    #: (FILE_PINNED_TEXTS_UI_*) — only ever true with ``enabled``.
+    pinned_texts: bool = False
+
+
+# ── «الأوجه» — GET /api/v1/files/angle-maps[/{map_id}] (.claude/plans/angle_map_ui.md)
+
+class AngleSectionRefOut(BaseModel):
+    ref: str
+    side: Optional[Literal["own", "opp", "neutral"]] = None
+
+
+class AngleOut(BaseModel):
+    seq: int
+    kind: Literal["strengthen", "attack", "answer"]
+    strength: Literal["strong", "medium", "weak"]
+    for_side: str = ""
+    for_party: str = ""
+    title: str = ""
+    argument: str = ""
+    legal_question: str = ""
+    weakness: str = ""
+    ocr_suspect: bool = False
+    sections: list[AngleSectionRefOut] = []
+
+
+class AngleGapOut(BaseModel):
+    kind: Literal["missing", "contradiction", "unanswered"]
+    issue: str = ""
+    ocr_suspect: bool = False
+    sections: list[AngleSectionRefOut] = []
+
+
+class AngleMapSectionOut(BaseModel):
+    ref: str
+    document: int
+    seq: int
+    what: str = ""
+    value: str = ""
+    owner_class: Optional[str] = None
+    owner: Optional[str] = None
+    brought_by: Optional[str] = None
+    page_from: Optional[int] = None
+    page_to: Optional[int] = None
+    side: Optional[Literal["own", "opp", "neutral"]] = None
+    content_md: str = ""
+    # The official articles this section cites. Empty with FILE_PINNED_TEXTS_UI off.
+    pinned_texts: list[FilePinnedText] = []
+
+
+class AngleMapDocumentOut(BaseModel):
+    index: int
+    item_id: str
+    title: str = ""
+    doc_type: Optional[str] = None
+    wi_seq: Optional[int] = None
+
+
+class AngleMapByDocumentOut(BaseModel):
+    document: int
+    side: str = ""
+    party: str = ""
+
+
+class AngleMapClientOut(BaseModel):
+    side: str = ""
+    party: str = ""
+    basis: str = ""
+    confidence: Literal["clear", "likely", "unclear"] = "unclear"
+    by_document: list[AngleMapByDocumentOut] = []
+
+
+class AngleMapLeftOutOut(BaseModel):
+    item_id: str
+    title: str = ""
+    reason: str = ""
+
+
+class AngleMapOut(BaseModel):
+    map_id: str
+    conversation_id: Optional[str] = None
+    conversation_title: Optional[str] = None
+    message_id: Optional[str] = None
+    created_at: str = ""
+    prompt_version: str = ""
+    client: AngleMapClientOut
+    documents: list[AngleMapDocumentOut] = []
+    left_out: list[AngleMapLeftOutOut] = []
+    sections: list[AngleMapSectionOut] = []
+    angles: list[AngleOut] = []
+    gaps: list[AngleGapOut] = []
+
+
+class AngleKindCountsOut(BaseModel):
+    strengthen: int = 0
+    attack: int = 0
+    answer: int = 0
+
+
+class AngleMapSummaryOut(BaseModel):
+    """One row of GET /api/v1/files/angle-maps — a map without its sections or angles."""
+    map_id: str
+    conversation_id: Optional[str] = None
+    conversation_title: Optional[str] = None
+    message_id: Optional[str] = None
+    created_at: str = ""
+    documents: list[AngleMapDocumentOut] = []
+    angle_count: int = 0
+    kinds: AngleKindCountsOut = AngleKindCountsOut()
+
+
+class AngleMapListResponse(BaseModel):
+    """GET /api/v1/files/angle-maps — the caller's fresh maps, newest first."""
+    maps: list[AngleMapSummaryOut] = []
 
 
 # ── Preferences ──────────────────────────────────────────

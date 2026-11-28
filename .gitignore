@@ -75,6 +75,51 @@ agents/deep_search_v4/case_search/tests/*
 # test_loop.py's fixtures (`case_search_deps` et al.) live here — without it a
 # clean clone cannot run the one test that holds the clamp wiring.
 !agents/deep_search_v4/case_search/tests/conftest.py
+# the conversation-memory suites are durable: a memory fact outranks documents
+# for every agent, and what holds that safe is invisible at runtime (the owner
+# filter on a service-role client, real text in the DB, the disclaimer coming
+# only from the flag). Glob on purpose: the router, deep-search and writer steps
+# each add a test_conversation_memory_*.py here. The rest of agents/tests/ stays
+# ignored.
+!agents/tests/
+agents/tests/*
+!agents/tests/test_conversation_memory*.py
+# the date line is durable: nothing at runtime notices an agent that stopped
+# receiving it. The model just guesses the date again.
+!agents/tests/test_today_context.py
+# attachment segmentation + helper frame (2026-11-12) are durable: the frame's
+# matrix and lease rules, the segmenter's repair / slicing / bundles / masking,
+# OCR page offsets and the 100k / 300k delivery maths. Every one of them fails
+# silently in production — a lost or doubled section, a run started twice, a
+# document read unmasked — so a clean clone must keep its guards.
+!agents/tests/test_helper_frame_orchestrator.py
+!agents/tests/test_resume_keeps_attachments.py
+# report readers never see a raw [F3·S7] tag (aggregator_file_refs.md §4.7)
+!agents/tests/test_file_refs_readers.py
+!agents/helpers/tests/
+!agents/memory/attachment_segmenter/tests/
+# the angle map (relationship_map.md §4, 2026-11-21): masking round trip, section-id
+# drops, coverage repair, contract-party labels and the store's rollback all fail
+# silently in production — same reason as the segmenter's suite
+!agents/memory/angle_mapper/tests/
+# a local CI-like test run moves .env aside under this name — never commit it
+.env.ci_hidden
+# the attachment agent (attachment_agent.md, 2026-11-27): quote checks, the
+# evidence guard on edits, the text-correction overlay and its offset map, the
+# router's flag-off byte identity — all fail silently in production
+!agents/attachment_agent/tests/
+!shared/attachments/tests/
+!agents/router/tests/
+agents/router/tests/*
+!agents/router/tests/test_wi_preview_lock.py
+!agents/router/tests/test_attachment_agent_router.py
+!agents/memory/ocr_extractor/tests/
+!agents/deep_search_v4/tests/
+agents/deep_search_v4/tests/*
+!agents/deep_search_v4/tests/test_case_documents_segmented.py
+!agents/deep_search_v4/tests/test_segmented_delivery_wiring.py
+# aggregator file refs (aggregator_file_refs.md §7): numbering, flagged prompt, tag resolution
+!agents/deep_search_v4/tests/test_aggregator_file_refs.py
 # access-tiers / library-gating suites are durable — they pin revenue and
 # entitlement invariants (unlock idempotency, the frozen-library predicate, the
 # شرح exclusion, the ISR cache-leak guard). Losing them loses the contract.
@@ -115,6 +160,14 @@ agents/deep_search_v4/case_search/tests/*
 # and that a read receipt can only be written for a message the caller can see.
 # It runs in CI, so it must be in the clone.
 !backend/tests/test_announcements.py
+# Renewal ladder (196), deep-search plan gate (197) and WI preview lock (198) —
+# durable for the same reason as the library suites: they pin money and
+# entitlement invariants that are silent at runtime (a retry charged a month
+# early, a free user's second deep search, a locked body leaking through a
+# list / PATCH / share route). All three run in CI.
+!backend/tests/test_subscription_renewal.py
+!backend/tests/test_deep_search_gate.py
+!backend/tests/test_wi_preview_lock.py
 # المشتركون الأوائل — the early-adopter promo suite is durable for the same
 # reason: it pins that a seat holder is precisely someone charged the promo
 # price, that cancelling forfeits it and a refund does not, and that a renewal
@@ -146,6 +199,10 @@ agents/deep_search_v4/case_search/tests/*
 # identity under forged CF-Connecting-IP / X-Forwarded-For headers.
 !backend/tests/test_origin_lock.py
 !backend/tests/test_client_ip_resolution.py
+# the guard-signal suite is durable: three limiters answer an identical 429, so the
+# `limiter` label is the only way to tell them apart, and the per-user alerts depend
+# on an id the Logfire scrubber would otherwise mangle for about 1 user in 6.
+!backend/tests/test_guard_signals.py
 # navigation-hardening suites are durable — anon must NEVER be metered per-user
 # (an IP key here would meter the ISR renderer and take the public library down),
 # the 429 must stay a single shared contract, and the filter vocabularies pin the
@@ -326,3 +383,54 @@ supabase/.temp/
 !backend/tests/test_blog_related_topics.py
 # parallel conversations (171) — per-user cap + points reserve
 !backend/tests/test_parallel_runs.py
+# OCR page budget — the gate refuses only when no page is left (a 606-page file
+# was refused 9× and its owner paid for nothing, 2026-11-15; ocr_page_budget.md)
+!backend/tests/test_ocr_page_budget_gate.py
+# a describe_query over the DB CHECK (4000) lost a whole deep-search report and
+# was mislabelled as the 15-item cap (convo a6f68263, 2026-11-06). Durable because
+# the failure is silent: the chat reply still arrives, only the card is missing.
+!backend/tests/test_workspace_item_create.py
+# workspace_item_file_refs: write, list, section popup (D7), routes, publisher
+!backend/tests/test_file_refs_service.py
+# supersession: which version of a replaced law a title or number opens. Durable
+# because the failure is silent: an old number returning an unrelated article of
+# the new law reads exactly like a right answer. They also pin that a law with no
+# pair stays byte-identical.
+!agents/tool_repository/tests/
+agents/tool_repository/tests/*
+!agents/tool_repository/tests/test_regulation_versions.py
+# completion search (.claude/plans/completion_search.md): the model-free citation scan
+# decides which official article is pinned under an attachment's segment. A wrong article
+# number, a law tied to the wrong mention or a heading taken for a citation all read like a
+# right answer, so its rules stay guarded.
+!agents/tool_repository/tests/test_citation_scan.py
+# … and the helper itself: the three-attempt limit, confidence decided by code, no search
+# fee, no similarity call, no legal text typed by the model, a ruling opened with no unlock.
+!agents/completion_search/tests/
+# … and the attachment side: which citation is pinned (only a checkable link), that a
+# contract is never scanned, and that the official article lands under the segment that
+# cites it without moving the 100k / 300k caps.
+!agents/memory/citation_pins/tests/
+# … and the «النصوص المثبّتة» card: one per conversation under two writers at once, its
+# summary re-set after every merge (a card with none would go to the LLM summariser), and
+# rulings shown as a lead only.
+!shared/workspace/tests/
+!agents/simple_search/tests/
+agents/simple_search/tests/*
+!agents/simple_search/tests/test_searcher_versions.py
+# «الملفات» (.claude/plans/my_files.md): the library list / detail / match rules are durable —
+# ownership, the never-return-text rule of the list, hidden and folded files.
+!backend/tests/test_files_service.py
+# «الأوجه» in an opened file (.claude/plans/angle_map_ui.md): the angle-maps route — which maps a
+# file shows, labels, ownership, the switch.
+!backend/tests/test_file_angle_maps.py
+# files-in-their-own-table (.claude/plans/my_files_phase2.md): the loader / writer and the
+# both-switch reader tests are durable; backend/tests/test_files_service.py imports their fake.
+!shared/files/tests/
+# «بحث موسّع» (.claude/plans/extended_search_build.md): the budget modes, eligibility, the planner's
+# validator, the plan card, the parallel searches' whole-file hook, the merger's citation remapping and
+# the pause / button / typed-text wiring — all in CI's durable list.
+!agents/deep_search_v4/extended/tests/
+!backend/tests/test_extended_plan_api.py
+# the extended-search merger (angle scoreboard + merged «بحث موسّع» item): prompt, runner, publisher.
+!agents/deep_search_v4/extended_merger/tests/

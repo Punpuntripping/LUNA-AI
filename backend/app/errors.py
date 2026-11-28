@@ -35,6 +35,10 @@ class ErrorCode(str, Enum):
 
     # Documents
     DOC_NOT_FOUND = "DOC_NOT_FOUND"
+    # A feature that is off for this user (e.g. «الملفات» behind MY_FILES_USERS):
+    # the client must hide it, not show "not found".
+    FEATURE_OFF = "FEATURE_OFF"
+    PAID_PLAN_REQUIRED = "PAID_PLAN_REQUIRED"  # 403 — a paid-only feature on a free / marketing plan
     DOC_TOO_LARGE = "DOC_TOO_LARGE"
     DOC_INVALID_TYPE = "DOC_INVALID_TYPE"
     DOC_EMPTY = "DOC_EMPTY"
@@ -76,6 +80,7 @@ class ErrorCode(str, Enum):
     CODE_INVALID = "CODE_INVALID"                # unknown / used / expired / capacity-full code
     CODE_ALREADY_REDEEMED = "CODE_ALREADY_REDEEMED"  # caller already redeemed THIS code
     PLAN_ALREADY_ACTIVE = "PLAN_ALREADY_ACTIVE"  # active paid plan can't be overwritten
+    FREE_TRIAL_UNAVAILABLE = "FREE_TRIAL_UNAVAILABLE"  # the free week can't be claimed
     REDEEM_LOCKED = "REDEEM_LOCKED"              # too many failed attempts (24h wall)
 
     # Payments (Moyasar one-time checkout — moyasar_payments.md Phase C)
@@ -91,6 +96,9 @@ class ErrorCode(str, Enum):
     # Subscription lifecycle (إلغاء الاشتراك — subscription_cancellation.md)
     SUBSCRIPTION_NOT_CANCELLABLE = "SUBSCRIPTION_NOT_CANCELLABLE"  # 409 — no paid running term to cancel, or nothing to undo
     SUBSCRIPTION_ALREADY_CANCELLED = "SUBSCRIPTION_ALREADY_CANCELLED"  # 409 — renewal already opted out (never a second survey row)
+    SUBSCRIPTION_DOWNGRADE_INVALID = "SUBSCRIPTION_DOWNGRADE_INVALID"  # 409 — scheduled downgrade target not lower / not renewable / not purchasable (pro_plus_tier_and_downgrade.md §4)
+    SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED = "SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED"  # 409 — the price that would be promised differs from the expected_price_sar the user confirmed; nothing written
+    SUBSCRIPTION_DOWNGRADE_NO_METHOD = "SUBSCRIPTION_DOWNGRADE_NO_METHOD"  # 409 — no chargeable stored card, so the renewal that applies the change could not run
 
     # In-app purchases (mobile Phase 4b — .claude/plans/mobile/08_phase4b_build_spec.md §3)
     SUBSCRIPTION_MANAGED_BY_STORE = "SUBSCRIPTION_MANAGED_BY_STORE"  # 409 — web checkout / cancel / reactivate refused while App Store / Google Play bills the running plan
@@ -102,6 +110,10 @@ class ErrorCode(str, Enum):
     LIBRARY_ANONYMOUS = "LIBRARY_ANONYMOUS"            # no account → 402, never 401
     LIBRARY_UNRESOLVABLE = "LIBRARY_UNRESOLVABLE"      # ref_id/item could not be resolved
 
+    # WI preview lock (wi_preview_lock.md) — 402: a free user's preview-locked
+    # workspace item cannot have its body edited, or be shared / saved as a blog.
+    WI_PREVIEW_LOCKED = "WI_PREVIEW_LOCKED"
+
     # Validation
     VALIDATION_ERROR = "VALIDATION_ERROR"
     NO_UPDATE_DATA = "NO_UPDATE_DATA"
@@ -109,6 +121,8 @@ class ErrorCode(str, Enum):
 
     # Rate limiting
     RATE_LIMITED = "RATE_LIMITED"
+    # A daily cap, not a burst: waiting a moment will not help.
+    DAILY_LIMIT_REACHED = "DAILY_LIMIT_REACHED"
 
     # Service availability (dependency failure ≠ user error)
     SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"

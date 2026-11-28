@@ -7,13 +7,15 @@ import { cn } from "@/lib/utils";
 import { ApiClientError } from "@/lib/api";
 import { useSendMessage } from "@/hooks/use-chat";
 import { useChatStore } from "@/stores/chat-store";
+import { useSidebarStore } from "@/stores/sidebar-store";
 import { useConversationDetail } from "@/hooks/use-conversations";
 import { isDemoConversation } from "@/hooks/use-demo-conversation";
 import { MessageList } from "@/components/chat/MessageList";
 import { ConversationNotFound } from "@/components/chat/ConversationNotFound";
 import { ChatInput } from "@/components/chat/ChatInput";
-import { QuotaBanner } from "@/components/chat/QuotaBanner";
+import { QuotaBanner, type FreeTrialBlock } from "@/components/chat/QuotaBanner";
 import { ConversationHeaderMenu } from "@/components/chat/ConversationHeaderMenu";
+import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
 
 interface ChatContainerProps {
   conversationId: string;
@@ -21,7 +23,14 @@ interface ChatContainerProps {
 }
 
 export function ChatContainer({ conversationId, className }: ChatContainerProps) {
-  const { sendMessage, stopStreaming, regenerateMessage, editAndResend, retryMessage } = useSendMessage();
+  const {
+    sendMessage,
+    stopStreaming,
+    regenerateMessage,
+    editAndResend,
+    retryMessage,
+    resendLastUserMessage,
+  } = useSendMessage();
   // Per-conversation: an error from a stream running in another conversation
   // must not surface here.
   const error = useChatStore(
@@ -32,6 +41,10 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
     (s) => s.workspaceByConversation[conversationId]?.isOpen ?? false,
   );
   const toggleWorkspace = useChatStore((s) => s.toggleWorkspace);
+  // Desktop, sidebar folded: ChatLayoutClient's floating «فتح الشريط الجانبي»
+  // sits at `top-3 start-3`, over this header's start. It folds by itself now
+  // when a turn's first item opens the pane, so keep the title + menu clear.
+  const isSidebarOpen = useSidebarStore((s) => s.isOpen);
 
   const { data: convData, error: convError } = useConversationDetail(conversationId);
   const conversation = convData?.conversation;
@@ -51,6 +64,15 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
     (content: string) => {
       void sendMessage({ conversationId, content, caseId });
     },
+    [sendMessage, conversationId, caseId]
+  );
+
+  // «بحث شامل» plan card: a button is a normal send whose text is the
+  // button's label, plus the choice the backend resumes the paused run with.
+  // Resolves when the send ends, so the card can release its local lock.
+  const handlePlanChoice = useCallback(
+    (choice: PlanChoicePayload, label: string) =>
+      sendMessage({ conversationId, content: label, caseId, planChoice: choice }),
     [sendMessage, conversationId, caseId]
   );
 
@@ -83,6 +105,20 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
     [retryMessage, conversationId, caseId]
   );
 
+  // The free week was claimed at a limit: carry on with what was refused. A
+  // points block saved nothing, so the message is still in the composer. A
+  // deep-search refusal saved the turn, so the message is in the thread.
+  const handleFreeTrialClaimed = useCallback(
+    (block: FreeTrialBlock) => {
+      if (block === "quota") {
+        useChatStore.getState().requestComposerSend(conversationId);
+        return;
+      }
+      void resendLastUserMessage({ conversationId, caseId });
+    },
+    [resendLastUserMessage, conversationId, caseId]
+  );
+
   // A «المحادثة غير موجودة» left over from a send that 404'd is redundant
   // with the panel below, which says it better.
   useEffect(() => {
@@ -104,7 +140,10 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
         // `max-md:ps-12` clears the fixed hamburger the sidebar parks at
         // `top-3 start-3` on a phone — without it «المحادثة» and its ⋯ menu
         // render underneath the button and are unreachable.
-        className="flex items-center justify-between border-b px-4 py-2 shrink-0 max-md:ps-12"
+        className={cn(
+          "flex items-center justify-between border-b px-4 py-2 shrink-0 max-md:ps-12",
+          !isSidebarOpen && "md:ps-14",
+        )}
       >
         <div className="flex items-center gap-1">
           <h2 className="text-sm font-medium text-muted-foreground">المحادثة</h2>
@@ -129,7 +168,10 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
         </Button>
       </div>
 
-      <QuotaBanner conversationId={conversationId} />
+      <QuotaBanner
+        conversationId={conversationId}
+        onFreeTrialClaimed={handleFreeTrialClaimed}
+      />
 
       {error && (
         <div
@@ -156,6 +198,7 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
         onRegenerate={handleRegenerate}
         onEditResend={handleEditResend}
         onRetry={handleRetry}
+        onPlanChoice={handlePlanChoice}
       />
 
       <ChatInput

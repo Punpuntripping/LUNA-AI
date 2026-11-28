@@ -2,6 +2,9 @@
 // re-exports them from `@/types`).
 
 import type { AgentFamily, WorkspaceItemKind } from "./agents";
+import type { ExtendedPlanCard, PlanChoicePayload } from "./extended-plan";
+import type { LibraryLink } from "./library-links";
+import type { QuoteRef } from "./quote-refs";
 
 // ==========================================
 // MESSAGES
@@ -42,6 +45,37 @@ export interface MessageMetadata {
    * nothing. Validate with ``parseTemplatesUsed`` (lib/templates-used.ts).
    */
   templates_used?: TemplateUsed[];
+  /**
+   * OCR page-budget notices for this turn's attachments (plan
+   * ocr_page_budget.md): «استخرجنا 100 صفحة من أصل 606 من «…» حسب رصيدك …»,
+   * «لم نستخرج «…» لأن رصيد استخراج الملفات نفد», or that extraction failed.
+   * Absent when every file was extracted in full.
+   */
+  ocr_notices?: string[];
+  /**
+   * «اقرأ الحكم كاملًا»: pages in our library this reply's text comes from
+   * (a ruling it quotes or corrects). Validate with ``parseLibraryLinks``
+   * (lib/contracts/library-links.ts).
+   */
+  library_links?: LibraryLink[];
+  /**
+   * The quotes a prior-report reply's `[n]` markers open, word for word with
+   * their source. Validate with ``parseQuoteRefs`` (lib/contracts/quote-refs.ts).
+   */
+  quote_refs?: QuoteRef[];
+  /**
+   * Why an ``agent_question`` row paused: ``"clarify"`` (the planner asked) or
+   * ``"extended_plan"`` (the «بحث شامل» plan card below). Absent on older rows.
+   */
+  pause_reason?: string;
+  /**
+   * «بحث شامل» plan card (extended_search.md §4.4) on an ``agent_question``
+   * row with ``pause_reason = "extended_plan"``. Validate with
+   * ``parseExtendedPlan`` (lib/contracts/extended-plan.ts).
+   */
+  extended_plan?: ExtendedPlanCard;
+  /** On a user row that answered a plan card with a button: the option pressed. */
+  plan_choice?: PlanChoicePayload["option"];
   [key: string]: unknown;
 }
 
@@ -145,4 +179,9 @@ export interface MessageListResponse {
 export interface SendMessagePayload {
   content: string;
   attachment_ids?: string[] | null;
+  /**
+   * A «بحث شامل» plan-card button (extended-plan.ts). ``content`` is then the
+   * button's label. Omit for a typed message.
+   */
+  plan_choice?: PlanChoicePayload | null;
 }

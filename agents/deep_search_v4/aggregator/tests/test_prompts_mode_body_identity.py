@@ -47,8 +47,30 @@ def _sha(text: str) -> str:
 
 # ---------------------------------------------------------------------------
 # The pin — captured from the pre-extraction prompts.py; re-captured for the
-# deliberate «سنة القضية» ruling-age rule added to _SHARED_ROLE_AR, and again
-# for the `case_document` rule (case_documents_forwarding.md §5.4).
+# deliberate «سنة القضية» ruling-age rule added to _SHARED_ROLE_AR, again for
+# the `case_document` rule (case_documents_forwarding.md §5.4), and again for
+# the `<conversation_memory>` exception bullet (conversation_memory.md §5): that
+# one bullet, 362 characters, is the only change, and each length below grew by
+# exactly that. Re-captured 2026-11-05 for the «focus follows what the user
+# asked» bullet in _SHARED_ROLE_AR (substance vs procedure, owner rule): 393
+# characters, and each length below grew by exactly that.
+#
+# Re-captured 2026-11-07, deliberately, for official judicial principles
+# (.claude/plans/official_principles_refs.md §3.5): _SHARED_ROLE_AR gained the
+# `official_principle` type bullet, the principle rule (cite with body + date;
+# a contradicting statute governs) and the Article 40 objection rule — +2,671
+# characters in every mode prompt. Each mode body gained its own sentence on top:
+# case +478 (a principle leads the rulings), reg +330 (principles are allowed
+# despite «no court rulings»), full +291 (the bridge between statute and
+# precedent). Old → new: case 16957 → 20106, reg 19791 → 22792, full 17959 → 20921.
+#
+# Re-captured 2026-11-11, deliberately, for the quoting rules
+# (.claude/plans/attachment_segmentation.md §4.8, owner D17): the `case_document`
+# bullet in _SHARED_ROLE_AR now covers selected / left-out text and gained the
+# quote rules (critical finding must be quoted, quote to make the result land,
+# ground every quote — تأصيل, quote exactly). +1,339 characters in every mode
+# prompt, nothing else. Old → new: case 20106 → 21445, reg 22792 → 24131,
+# full 20921 → 22260.
 # ---------------------------------------------------------------------------
 
 # (constant, expected length in characters, expected sha256 of the UTF-8 bytes)
@@ -56,20 +78,20 @@ PRE_REFACTOR: list[tuple[str, str, int, str]] = [
     (
         "PROMPT_MODE_CASE",
         PROMPT_MODE_CASE,
-        16202,
-        "32b480216aeb0f93920ab2b5a92fd9c6453f4873a3036c6251d23acffceb9813",
+        21445,
+        "d5359da3bb441481862141b384bf086f82fefdddf8940e3411d75b785a616b47",
     ),
     (
         "PROMPT_MODE_REG",
         PROMPT_MODE_REG,
-        19036,
-        "ce9841ae4523b9cc82f2a3e60ca63137d0b3663bcef61ea6f75196ed603b4849",
+        24131,
+        "9d881332fe1fb3fe7112ba333e07be2e79fea04a09f0bf20b19ca3bb9970abb2",
     ),
     (
         "PROMPT_MODE_FULL",
         PROMPT_MODE_FULL,
-        17204,
-        "6a8f9e6d7d6924822d5aa2e63a0e45f2e0ac95d3be09582257bb019c55e5817b",
+        22260,
+        "6745f67744b902c5aa23a7b6e22d537d8c1db15401f40949dbef44b82a92e88a",
     ),
 ]
 

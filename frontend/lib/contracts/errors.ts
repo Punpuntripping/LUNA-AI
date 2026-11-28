@@ -29,6 +29,7 @@ export type ErrorCode =
   | "CONV_ACCESS_DENIED"
   // Documents
   | "DOC_NOT_FOUND"
+  | "FEATURE_OFF"
   | "DOC_TOO_LARGE"
   | "DOC_INVALID_TYPE"
   | "DOC_EMPTY"
@@ -61,6 +62,7 @@ export type ErrorCode =
   | "CODE_INVALID"
   | "CODE_ALREADY_REDEEMED"
   | "PLAN_ALREADY_ACTIVE"
+  | "FREE_TRIAL_UNAVAILABLE"
   | "REDEEM_LOCKED"
   // Payments (web checkout only — never surfaced by the native app)
   | "PAYMENT_PLAN_NOT_PURCHASABLE"
@@ -78,17 +80,25 @@ export type ErrorCode =
   // while App Store / Google Play bills the plan. The app never sees it.
   | "SUBSCRIPTION_MANAGED_BY_STORE"
   | "APP_PURCHASES_DISABLED"
+  // Scheduled downgrade («تغيير الباقة» — pro_plus_tier_and_downgrade.md §4/§8), all 409
+  | "SUBSCRIPTION_DOWNGRADE_INVALID" // target not lower / not renewable / not allowed
+  | "SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED" // `expected_price_sar` no longer matches the quote — re-read and re-confirm
+  | "SUBSCRIPTION_DOWNGRADE_NO_METHOD" // no stored card, so the renewal could not charge the new plan
   // Library entitlement (HTTP 402)
   | "LIBRARY_QUOTA_EXCEEDED"
   | "LIBRARY_FROZEN"
   | "LIBRARY_ANONYMOUS"
   | "LIBRARY_UNRESOLVABLE"
+  // WI preview lock (HTTP 402) — a preview-locked item's body cannot be
+  // edited, shared or saved as a blog (wi_preview_lock.md)
+  | "WI_PREVIEW_LOCKED"
   // Validation
   | "VALIDATION_ERROR"
   | "NO_UPDATE_DATA"
   | "INVALID_UUID"
   // Rate limiting
   | "RATE_LIMITED"
+  | "DAILY_LIMIT_REACHED"
   // Service availability
   | "SERVICE_UNAVAILABLE"
   // Native app below the minimum supported version — HTTP 426. Only ever sent

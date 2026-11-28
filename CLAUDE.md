@@ -100,8 +100,9 @@ If you find an older plan or report using "Tier 1–4" for the architectural con
 |----------|-------|
 | Supabase project | `dwgghvxogtwyaxmbgjod` (ap-south-1) |
 | Supabase URL | https://dwgghvxogtwyaxmbgjod.supabase.co |
-| Backend URL | https://luna-backend-production-35ba.up.railway.app |
-| Frontend URL | https://luna-frontend-production-1124.up.railway.app |
+| Backend URL | https://api.rayhanai.com |
+| Frontend URL | https://rayhanai.com |
+| Railway hosts | Locked since 2026-11-04 (origin lock): `*.up.railway.app` backend → 403, frontend → 308 to rayhanai.com. Only `/api/v1/health` answers there. Scripts must send a browser User-Agent to the domains |
 | Redis (internal) | redis.railway.internal:6379 |
 | Redis (public) | hopper.proxy.rlwy.net:11864 |
 
@@ -158,6 +159,7 @@ Agents MUST read existing reports before starting work to stay aligned on known 
 - `wave_7a_sse_hardening.md` — Heartbeat + disconnect + CancelledError (3 files modified)
 - `wave_7b_security_deployment.md` — Security headers, Docker, healthcheck, rate limiting (7 files)
 - `wave_7c_operational_maturity.md` — Error codes, audit, CI, reconnect, optimistic updates (16 files)
+- `conversation_memory.md` — Hidden per-conversation memory: router writes, all agents except rerankers and Layer 4 read; flag `CONVERSATION_MEMORY_ENABLED`
 
 **Grand plans** (Obsidian): Only `@plan-reviewer` reads them directly for detailed specs.
 All other agents work exclusively within `C:\Programming\LUNA_AI\`.

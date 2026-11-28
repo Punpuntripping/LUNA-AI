@@ -50,6 +50,8 @@ export function TypingIndicator({
   const runningAgentFamily = useChatStore(
     (s) => s.streams[conversationId]?.runningAgentFamily ?? null,
   );
+  // The steps on this turn's files have their own card (FilesProgress,
+  // picked by MessageList's ThinkingRow), so this line only names the family.
   const phrases = getPhrases(runningAgentFamily);
 
   const [index, setIndex] = useState(0);

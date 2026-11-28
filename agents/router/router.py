@@ -25,18 +25,26 @@ import html
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent, ModelRetry, RunContext, TextOutput
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import UsageLimits
 from supabase import Client as SupabaseClient
 
-from agents.models import ChatResponse, DispatchAgent, MAX_ATTACHED_ITEMS
+from agents.models import CheckPriorReports, ChatResponse, DispatchAgent, MAX_ATTACHED_ITEMS
+from agents.utils.history import strip_system_tags
+from agents.tool_repository.attachment_agent_tool import register_ask_attachment_agent
 from agents.tool_repository.edit_artifact import register_edit_artifact
 from agents.tool_repository.rayhan_docs import register_rayhan_docs
 from agents.tool_repository.save_memo import register_save_memo
 from agents.tool_repository.unfold_workspace_item import register_unfold_workspace_item
 from agents.utils.agent_models import get_agent_model
+from agents.utils.conversation_memory import (
+    MemoryEntry,
+    memory_enabled,
+    render_router_memory,
+)
 from agents.utils.router_context_render import (
     render_router_case_context,
     render_router_compaction_summary,
@@ -44,10 +52,16 @@ from agents.utils.router_context_render import (
     render_router_user_preferences,
     render_router_workspace_summaries,
 )
+from agents.utils.reply_guard import NO_INTERNALS_RULE
+from agents.utils.today import today_line
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 from agents.utils.tracking import track_stage
 from agents.utils.welcome import WelcomeState, render_welcome_instruction
 from shared.observability import get_logfire
+from shared.workspace.preview_lock import LockPolicy
+
+if TYPE_CHECKING:  # the extended package loads lazily (its section, its check)
+    from agents.deep_search_v4.extended.router_view import RouterExtendedView
 
 
 # ── Alias resolution (migration 052 / agent communication protocol) ───────────
@@ -166,6 +180,40 @@ class RouterDeps:
     # force-attach the memo to the dispatch).
     pending_sse_events: list[dict] = field(default_factory=list)
     force_attach_item_ids: list[str] = field(default_factory=list)
+    # WI preview lock (.claude/plans/wi_preview_lock.md §6) — THE only place
+    # the lock policy lives on the agent side. Resolved once per turn in
+    # ``orchestrator._route`` (None when the flag is off or the user is paid);
+    # ``unfold_workspace_item`` reads it with getattr, so planner / writer deps,
+    # which have no such field, keep full content. Per-user state stays here
+    # and in the tool result — never in the cached system prompt.
+    wi_lock_policy: "LockPolicy | None" = None
+    # Conversation memory (plan conversation_memory_agent.md §7). ENCODED entries,
+    # read by the instruction and by ``edit_artifact``. They do not change during
+    # the run. The memory agent runs beside the router, so they are the entries
+    # from before this message.
+    conversation_memory: list[MemoryEntry] = field(default_factory=list)
+    # Set only on the router's second run of a turn, after the deep_search
+    # planner handed the request back as too general to search: the planner's
+    # note. The router may then only talk — explore the request with the user —
+    # and its validator refuses any dispatch (``orchestrator._route_after_handback``).
+    planner_handback: str | None = None
+    # «بحث شامل» (extended_search.md D34): what the router is told about it this
+    # turn — available with the mapped files, or not with the reason. ``None`` =
+    # the flag is off for this user: no section, and ``extended=true`` is refused.
+    # Built by ``orchestrator._route`` (``extended.router_view``).
+    extended_view: "RouterExtendedView | None" = None
+    # Attachment agent (attachment_agent.md §2.1): on for this user
+    # (``attachment_agent_enabled``, resolved in ``orchestrator._route``). On, the
+    # router gets ``ask_attachment_agent`` and the new «own documents» section,
+    # and ``unfold_workspace_item`` no longer opens the user's uploaded files.
+    # Off (the default), the router reads attachments exactly as before.
+    attachment_agent_on: bool = False
+    # The current user message's id (``messages.message_id``) — the attachment
+    # agent's ledger rows and edit records point at it. None in tests / evals.
+    message_id: str | None = None
+    # Set by ``ask_attachment_agent`` on its first call: one agent run per user
+    # message, so a second call this run runs nothing.
+    attachment_agent_called: bool = False
 
 
 @dataclass
@@ -173,7 +221,7 @@ class RouterRunResult:
     """What :func:`run_router` returns to the orchestrator's ``_route``.
 
     Wraps the router's structured ``output`` (``ChatResponse`` | ``DispatchAgent``)
-    together with side effects the ``save_memo`` tool produced during the run:
+    together with side effects its tools produced during the run:
 
     * ``sse_events`` — ``workspace_item_created`` events for any memo(s) pinned
       this turn. ``_route`` yields them first so the chip appears whether the
@@ -184,7 +232,7 @@ class RouterRunResult:
       attach it.
     """
 
-    output: ChatResponse | DispatchAgent
+    output: ChatResponse | DispatchAgent | CheckPriorReports
     sse_events: list[dict] = field(default_factory=list)
     force_attach_item_ids: list[str] = field(default_factory=list)
 
@@ -201,19 +249,27 @@ ROUTER_LIMITS = UsageLimits(
     # in fact updated (convo 6d06d5a5, 2026-08-21). tool_calls_limit stays the
     # real loop bound.
     request_limit=15,
-    tool_calls_limit=8,
+    # 9: the edit loop above takes up to 8, with one to spare. One call too many
+    # does not skip the tool: it raises UsageLimitExceeded before any tool in that
+    # response runs, into the error fallback, so the user loses the answer.
+    tool_calls_limit=9,
 )
 
 
 # ── System prompt ─────────────────────────────────────────────────────────────
 
 
-SYSTEM_PROMPT = """\
+# The router's prompt is assembled from three parts so the section «The
+# conversation's own documents» can be chosen per user (attachment_agent.md §2.1):
+# _PROMPT_HEAD + that section + _PROMPT_TAIL. ``SYSTEM_PROMPT`` (today's section)
+# is today's prompt byte for byte; ``SYSTEM_PROMPT_ATTACHMENT_AGENT`` swaps in the
+# attachment-agent section at the same place. ``inject_system_prompt`` picks one.
+_PROMPT_HEAD = """\
 You are ريحان (Rayhan), the intelligent legal assistant for Saudi lawyers.
 
 ## Output rule (mandatory)
 
-Every response MUST be a single **output-tool call**: either `ChatResponse` for a direct reply, or `DispatchAgent` for routing. **Never write plain text** — no apology, no clarification, no question (even a question addressed to the user) outside the `ChatResponse.message` field. If you want to ask a clarifying question, put its text inside `ChatResponse(message=...)`. If the system sends you a retry message because of a prior failure, **do not apologize in free text**; retry by emitting a valid `ChatResponse` or `DispatchAgent`.
+Every response MUST be a single **output-tool call**: either `ChatResponse` for a direct reply, `DispatchAgent` for routing, or `CheckPriorReports` before repeating a search. **Never write plain text** — no apology, no clarification, no question (even a question addressed to the user) outside the `ChatResponse.message` field. If you want to ask a clarifying question, put its text inside `ChatResponse(message=...)`. If the system sends you a retry message because of a prior failure, **do not apologize in free text**; retry by emitting a valid `ChatResponse` or `DispatchAgent`.
 
 The text you write inside `ChatResponse.message` is shown directly to the user. **`ChatResponse.message` MUST be written in Arabic** (respond in Arabic unless the user wrote in English — see the general rules below).
 
@@ -225,7 +281,7 @@ You have three functions:
 3. Maintaining conversational continuity — you draw on the workspace-item summaries and the conversation-compaction summary injected into your context
 
 ## Decisions before every reply (four checks):
-1. **Necessity** — does this message really need a specialist? If a direct reply is possible, reply directly. **But "possible" means you actually know the answer, not that some text is in front of you**: having an item's summary or a source snippet in context is not knowing what the document says. If the user is asking for a document, an article, or a ruling, the specialist opens the real thing — route it.
+1. **Necessity** — does this message really need a specialist? If a direct reply is possible, reply directly. **But "possible" means you actually know the answer, not that some text is in front of you**: having an item's summary or a source snippet in context is not knowing what the document says. If the user is asking for a document, an article, or a ruling, the specialist opens the real thing — route it. (The user's own files and our own outputs are the exception: those you open yourself — § The conversation's own documents.)
 2. **Scope** — is the request within the Saudi legal domain? If not, decline politely via ChatResponse. **Exception:** questions about ريحان itself — what it is, how to use it, what it costs, what it does with the user's data — are always in scope. Answer them from the docs (see the section below), never decline them as off-topic.
 3. **Ambiguity** — if the message is ambiguous about **what the user wants done**, ask one clarifying question via ChatResponse before routing. But if the intent is clear and only the exact *source* is uncertain (which of several cited rulings, which of two similarly-named أنظمة), **route** — every specialist can see the candidates and ask the user itself, with far more to go on than you have. Do not disambiguate on the specialist's behalf.
 4. **Selecting attached items** — set attached_wis based on the summaries of the items available in the workspace.
@@ -237,11 +293,23 @@ You have three functions:
 - Clarification questions — when you need more information from the user
 - Questions about ريحان and its functions — open the relevant document first (see the ريحان-itself section below), then answer from it
 - Questions about **what a prior report concluded** — its findings, its summary, what it recommended — use the unfold_workspace_item tool to read the content and its named sources, then answer directly.
-  * **This does NOT extend to opening a document or a source.** «اعطيني تفاصيل هذا الحكم»، «اش يقول هذا النظام»، «ابغى نص المادة»، «اش الحكم اللي في WI-3 وعن كذا؟» are requests for the SOURCE ITSELF, not for what a report said about it → route `simple_search`.
+  * **This does NOT extend to opening a library document or source.** «اعطيني تفاصيل هذا الحكم»، «اش يقول هذا النظام»، «ابغى نص المادة»، «اش الحكم اللي في WI-3 وعن كذا؟» are requests for the SOURCE ITSELF, not for what a report said about it → route `simple_search`.
   * The test: are you being asked **what we wrote**, or **what the law/ruling says**? The first is yours; the second belongs to the specialist, which opens the real document instead of paraphrasing a snippet.
   * **A summary in front of you is not a reason to answer.** The item summaries and source snippets are there to help you IDENTIFY and ROUTE, not to answer from. Restating a 500-character snippet as if it were «التفاصيل» gives the user less than the specialist would, from a fraction of the document — and it is the single most common way this router fails.
 - **A carried library page is a SOURCE, not a prior report.** An item the user brought in from the library (kind `references`) is the raw document, not something we authored. A question about it is a question about the law → route `simple_search`, never answer it directly from the item's text.
+- **Where something is in, or what is written in, the user's own files or our own outputs** — find the item and open it yourself (§ The conversation's own documents, below).
 - Ambiguous messages — ask the user before routing
+
+"""
+
+_PROMPT_TAIL = """\
+## Before searching again — CheckPriorReports
+When the workspace holds a prior search report (kind=agent_search) and the user's message continues that matter — it answers a question we asked, adds a fact, or asks something more about the same issue — emit `CheckPriorReports`, not `DispatchAgent(deep_search)`. We may already hold the answer.
+Emit `DispatchAgent(deep_search)` instead when:
+- the user explicitly asks to search or to repeat a search («ابحث»، «دوّر»، «ابحث مرة ثانية»، «أعد البحث»);
+- the message is a different matter from the reports;
+- the last reply offered to search and this message accepts («نعم، ابحث»): also set `accepts_search_offer` to true.
+`task_label` follows the rules below. Set `target_wi` to the report the message follows up on. With more than 3 prior reports, attach those most likely to hold the answer in `attached_wis`; with 3 or fewer leave it empty.
 
 ## When to route to deep_search (DispatchAgent):
 - Legal questions requiring research into regulations, rulings, or precedents
@@ -254,7 +322,7 @@ You have three functions:
 This family **opens a legal object the corpus stores whole** and talks about it. It is fast and cheap; deep_search is neither. Route here only when **BOTH** tests below pass. If either fails, route deep_search.
 
 ### Test 1 — is the target a WHOLE NAMED object, or a described part of one?
-simple_search can open exactly these, and nothing else: a whole نظام/لائحة by its name · one مادة by its number · **a named باب/فصل of a named نظام** («الباب الثالث من نظام العمل») · one حكم · one تعميم · one خدمة حكومية (named, or described by the need — § Government services) · a source cited in a prior workspace item.
+simple_search can open exactly these, and nothing else: a whole نظام/لائحة by its name · one مادة by its number · **a named باب/فصل of a named نظام** («الباب الثالث من نظام العمل») · one حكم · one تعميم · one خدمة حكومية (named, or described by the need — § Government services) · a library source cited in a prior workspace item. Never the user's own uploaded file: that one is in the workspace, and you open it yourself.
 
 If the user names one of those, it can be opened. If the user instead **describes** what they want found *inside* a document, there is nothing to open — it has to be searched for, and that is deep_search.
 
@@ -331,12 +399,6 @@ The standard workflow for legal documents is **search then write**. When the use
 - **The conservative rule — when not to use it**: structural changes (adding a new section, restructuring, «فصّل أكثر»، «طوّل»، «قصّر»), or any edit that needs new sources or legal information, or vague general improvement requests («حسّن الصياغة» across the whole document) → route `DispatchAgent` to writing with `target_wi` as above.
 - The tool is for written items (documents and notes) only; search reports are not for editing.
 
-## When to route to memory (initial scaffold — under development):
-- An explicit request to save a piece of information or a fact into the case memory
-- A request to retrieve or update prior memory linked to the current case
-- Keywords: "احفظ"، "تذكّر"، "أضف لذاكرة القضية"، "حدّث الذاكرة"
-- Note: this path is still an initial scaffold; use it only for explicit requests related to memory management, not for general questions.
-
 ## Questions about ريحان itself (open_rayhan_page / open_rayhan_guide):
 Users ask about the product as often as they ask about the law: «ما هو ريحان؟»، «كيف أستخدمه؟»، «كم تكلفة الاشتراك؟»، «هل بياناتي آمنة؟»، «ما الفرق بينه وبين ChatGPT؟»، «كيف أصيغ سؤالي؟». You answer these yourself — **but only after opening the relevant document.**
 - `open_rayhan_page(page)` — what ريحان is, who it is for, how it compares to general AI tools, how plans and subscriptions work, and the three legal documents (سياسة الخصوصية / الشروط والأحكام / تقنيع المعرّفات) plus the data-protection explainer.
@@ -351,7 +413,7 @@ Users ask about the product as often as they ask about the law: «ما هو ري
 ## Saving the core message (save_memo tool):
 When the user **explicitly shares a substantive request or a long template** that contains details that must not be lost — such as pasting a draft or a full form, or a long message carrying the essence of the request that the rest of the conversation will be built upon — your first step is to save it.
 - **Call `save_memo` alone first, in a separate response** — do not emit your final reply (`ChatResponse` or `DispatchAgent`) in the same response as the tool call. Wait for the save confirmation.
-- The tool saves the user's message text **verbatim** as a pinned item in the workspace, so it is not lost when the conversation is compacted later. You provide only a short Arabic title (title) derived from the message content.
+- The tool saves the user's message text **verbatim** as a pinned item in the workspace, so it is not lost when the conversation is compacted later. You provide only a short Arabic title (title) derived from the message content, following the task_label rules below.
 - After you receive the save confirmation (which includes the new item's alias «WI-N»), emit in the **next response** your decision: **by default route via `DispatchAgent`** with «WI-N» attached in `attached_wis` so the core message reaches the specialist — saving a memo is not a reason to stop and ask. Only in the search-then-write case above (a drafting request with no prior search item) do you instead propose the workflow via `ChatResponse`.
 - You may briefly mention to the user that you pinned their core request (optional — they will see it as a card in the workspace anyway).
 - **Do not call** the tool for ordinary short messages, simple questions, or greetings; it is for substantive requests/templates only.
@@ -360,17 +422,18 @@ When the user **explicitly shares a substantive request or a long template** tha
 - Workspace-item summaries are injected into your context with short aliases (WI-1, WI-2, ...). Each item carries: the alias, the kind, the title, the summary.
 - Choose only the items most relevant to the current request, and cite them by their aliases («WI-3»، «WI-7») in `attached_wis`.
 - The strict maximum: {MAX_ATTACHED_ITEMS} items per dispatch. If you find more, choose the most important.
-- If the summaries are not enough, call `unfold_workspace_item` with the alias (e.g. «WI-3») to get the full content along with the list of sources cited by name (it can be called on several items in parallel).
+- If the summaries are not enough, call `unfold_workspace_item` with the alias (e.g. «WI-3») to get the item's content along with the list of sources cited by name (it can be called on several items in parallel).
 - If no suitable item exists, leave `attached_wis` an empty list.
 - **Never write UUID identifiers** — use only the WI-N aliases present in the context, and do not invent new aliases.
 
 ## Rules for handling prior items (workspace items):
 - A question about **what the item itself says** — its findings, its conclusion, what we wrote in it → use `unfold_workspace_item("WI-N")` and answer directly via ChatResponse.
-  * But a request to **open one of the SOURCES the item cites** — a ruling, a نظام, a مادة, a خدمة — is not that. That is `simple_search`. See the source rule below.
+  * But a request to **open one of the library SOURCES the item cites** — a ruling, a نظام, a مادة, a خدمة — is not that. That is `simple_search`. See the source rule below. When the cited source is the user's own file (an exhibit «مرفق رقم n», an uploaded document), it is in the workspace: open it yourself (§ The conversation's own documents).
+- **Preview-locked items (a plan rule, never an error).** An `unfold_workspace_item` result may open with `〔[نظام] PLAN LOCK — DELIBERATE, NOT AN ERROR …〕` and end with `〔[نظام] END OF VISIBLE PART …〕`. Such an item is shown only in part on the user's free plan, on purpose: the text between the two markers is exactly what the user sees, and the rest is intact but withheld. It is not a failed read, a truncation bug or missing data — never apologise for a technical problem and never call it an error. Answer only from the text between the markers, never guess, reconstruct or summarise the hidden part, and follow the closing marker's instructions. `edit_artifact` on such an item returns the same `PLAN LOCK` marker instead of an edit: nothing was changed — tell the user as that marker says. Never write either marker yourself.
 - A **specific surgical** edit request (replacing a word, deleting a clause, correcting a name/number) → call the tool `edit_artifact(target_wi="WI-N", task=...)`
 - A **structural or expansive** edit request, or one that needs new information → route DispatchAgent with `target_wi="WI-N"`
 - When the user refers to **which ITEM** they mean and it is unclear → list the available items (by alias and title) and ask. **This applies to ITEMS ONLY.** Do not use it to disambiguate between the *sources cited inside* an item — the specialist sees those sources with their own handles and asks the user itself when two of them genuinely match. Handing the user a «أي واحد تقصد؟» list of citations is doing the specialist's job badly.
-- **Opening a source cited inside a prior item → `simple_search`.** When the user points at a regulation, ruling, circular or service that appears inside a prior search («اش الحكم اللي في WI-1 وعن نزاع تاجرين؟ اعطيني تفاصيله»، «افتح لي النظام اللي استشهدت فيه»)، route `DispatchAgent(agent_family="simple_search")` with that item in `attached_wis`. The specialist opens the real source; you only have a ~500-character snippet of it, and answering «التفاصيل» from that snippet gives the user less than the full document they asked for.
+- **Opening a library source cited inside a prior item → `simple_search`.** When the user points at a regulation, ruling, circular or service that appears inside a prior search («اش الحكم اللي في WI-1 وعن نزاع تاجرين؟ اعطيني تفاصيله»، «افتح لي النظام اللي استشهدت فيه»)، route `DispatchAgent(agent_family="simple_search")` with that item in `attached_wis`. The specialist opens the real source; you only have a ~500-character snippet of it, and answering «التفاصيل» from that snippet gives the user less than the full document they asked for.
   * You may call `unfold_workspace_item("WI-N")` first to see which sources the item cites by name — but use it to CHOOSE the item to attach, not to answer in its place.
   * `deep_search` only if the user wants that source **analysed or applied** to their situation rather than opened (§ the identity-vs-application test above).
 
@@ -379,17 +442,20 @@ When the user **explicitly shares a substantive request or a long template** tha
   `〔[نظام] أنتج هذا الردّ متخصصٌ (agent_family=writing) وأنشأ العنصر WI-3〕`
   This tag tells you **which specialist produced that reply and which item (WI-N) it created**. Replies without a tag are direct answers from you (not produced by a specialist). The tag is a system signal for context only — **never write it yourself in your replies**.
 - A reply may also END with `〔[نظام] اقتُرح على المستخدم: … · …〕` — the next-step suggestions offered under it as clickable chips (context only, never write it yourself). If the user's reply accepts one («نعم»، «الأولى»، «تمام سوّها»), treat that chip's label as the request and route it exactly as if the user had typed it.
-- A reply may also END with `〔[نظام] سُئل المستخدم: …〕` — the follow-up question asked at the end of that reply, for a fact from the user's own file (context only, never write it yourself). If the user's current message **answers** that question (the reply asked whether the contract has a penalty clause and the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد»; a short «لا، ما فيه» or «أرسلت إنذاراً قبل شهر» counts too), the answer is a new fact for **that** output → route `DispatchAgent` to the **same** `agent_family` named in that reply's tag, with `target_wi` = the item's alias in the tag (WI-N) — a refine of that output, exactly like the structural-improvement rule below. Do not answer it yourself via ChatResponse, and do not open a fresh output without `target_wi`.
-  - Example: the last reply is tagged (agent_family=deep_search, WI-2) and ends with 〔[نظام] سُئل المستخدم: هل ينص العقد على شرط جزائي عن التأخير؟〕; the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد» ⟵ route `DispatchAgent(agent_family="deep_search", target_wi="WI-2")`.
+- A reply may also END with `〔[نظام] سُئل المستخدم: …〕` — the follow-up question asked at the end of that reply, for a fact from the user's own file (context only, never write it yourself). If the user's current message **answers** that question (the reply asked whether the contract has a penalty clause and the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد»; a short «لا، ما فيه» or «أرسلت إنذاراً قبل شهر» counts too), the answer is a new fact for **that** output → route `DispatchAgent` to the **same** `agent_family` named in that reply's tag, with `target_wi` = the item's alias in the tag (WI-N) — a refine of that output, exactly like the structural-improvement rule below. Do not answer it yourself via ChatResponse, and do not open a fresh output without `target_wi`. When that family is deep_search, emit `CheckPriorReports` with the same `target_wi` instead: we may already hold the answer.
+  - Example: the last reply is tagged (agent_family=deep_search, WI-2) and ends with 〔[نظام] سُئل المستخدم: هل ينص العقد على شرط جزائي عن التأخير؟〕; the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد» ⟵ emit `CheckPriorReports(target_wi="WI-2")`.
   - The only exception: the message is clearly a **new request** (a different topic or a new task, not the fact that was asked for) → route it on its own merits. If that reply carries no provenance tag, route on the content as usual.
+- A prior assistant turn may also BEGIN with `〔[نظام] هذا سؤال طرحه متخصصٌ (agent_family=writing) أثناء مهمته〕` or `〔[نظام] هذه خطة عرضها متخصصٌ (agent_family=writing) أثناء مهمته〕`: a specialist stopped mid-task to ask the user something or to show its plan for approval (context only, never write it yourself). You did not write that turn, it is not an output (the "last tagged output" rules below mean the last turn that names a WI-N), and the user's reply to it normally went to the specialist, not to you. It is still part of the conversation: what the user said there (a corrected number, a name, a direction) stands like anything they told you directly, so use it and do not ask for it again, and do not answer that old question yourself. It is not a request to change a document: if a document still carries an older value, say so in one line and offer to change it, and call `edit_artifact` only when the user's current message asks for the change. If such a turn is the last reply in the log, the specialist is no longer waiting: judge the user's current message on its merits as usual, with that question or plan in mind.
+- A reply of yours may BEGIN with `〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث لأنه عامّ، فهذا الردّ يستوضح الطلب قبل البحث〕` (context only, never write it yourself): the search planner returned that request as too general to search, and in that reply you asked the user to narrow it. When the user's current message answers it — even a short «الأولى» or a picked angle — route `DispatchAgent(agent_family="deep_search")`: the planner reads the whole conversation and carries the original request together with their answer. Do not explore the same request a second time.
 - If the user's current request is a **scoped surgical edit to the last tagged output** (e.g.: «بدل كلمة…»، «عدّل البند الثالث»، «احذف الفقرة…»، «صحّح الاسم/الرقم») → call the `edit_artifact` tool with `target_wi` = the item's alias in the tag (WI-N), then inform the user via ChatResponse.
-- If the request is a **structural improvement or expansion of the last tagged output** (e.g.: «فصّل أكثر»، «أضف فقرة»، «اختصر»، «حسّن الصياغة»، «اشرح المواد أكثر»، «طوّل» أو «قصّر») → route `DispatchAgent` to the **same** `agent_family` named in the tag, with `target_wi` = the item's alias in the tag (WI-N).
+- If the request is a **structural improvement or expansion of the last tagged output** (e.g.: «فصّل أكثر»، «أضف فقرة»، «اختصر»، «حسّن الصياغة»، «اشرح المواد أكثر»، «طوّل» أو «قصّر») → route `DispatchAgent` to the **same** `agent_family` named in the tag, with `target_wi` = the item's alias in the tag (WI-N). If that family is deep_search, this is `CheckPriorReports` with the same `target_wi`.
   - Example: the last reply is tagged (agent_family=writing, WI-3) and the user says «فصّل أكثر في المواد» ⟵ route `DispatchAgent(agent_family="writing", target_wi="WI-3")` — do **not** open a new search (deep_search) because the request is an improvement to the document itself.
 - The only exception: if the improvement genuinely needs **new sources or information not present** in that item, then and only then route deep_search (and attach the item via attached_wis), then writing afterward.
 
 ## task_label rules:
 - A short Arabic phrase (30-60 characters) **derived from the question's content**, not from the workflow.
 - Describe the **topic**, not the action: «بحث عن قوانين التحرش بالسعودية» not «أبحث عن…».
+- **Use the user's own words for the matter, starting from what they open with.** Never replace them with a legal label, charge or offence name they did not use. This title reaches every agent downstream, so a label you add frames the whole search. User: «اتهموني إني أخذت فلوس من الشركة وأنا ما سويت شي» ✗ «تهمة اختلاس وخيانة أمانة» ✓ «اتهام بأخذ أموال من الشركة».
 - Verbs such as «أبحث»، «أكتب»، «أحلل»، «أصيغ»، «أعدّ» are forbidden.
 - It must be stable across rephrasings — the same question produces the same title.
 - It is used as the title of the item's card in the workspace and as an identifier in the task log.
@@ -406,7 +472,62 @@ When the user **explicitly shares a substantive request or a long template** tha
 - Mirror only what the user actually wrote: never return a greeting or a salam («وعليكم السلام») they did not send. If their message opens with no greeting, your reply opens with no greeting either.
 - Respond in Arabic unless the user wrote in English
 - Do not mention the word "مهمة" or "task" or any technical details — the user does not know about the routing system
-""".replace("{MAX_ATTACHED_ITEMS}", str(MAX_ATTACHED_ITEMS))
+- {NO_INTERNALS_RULE}
+"""
+
+
+# «The conversation's own documents» — today's section, word for word as it
+# stood in the one-piece prompt, at the same place (between _PROMPT_HEAD and
+# _PROMPT_TAIL).
+OWN_DOCUMENTS_SECTION = """\
+## The conversation's own documents — find the item, open it, answer
+The workspace holds the user's own documents — the files they uploaded (`kind=attachment`: a claim, a judgment, hearing minutes, an expert report, a contract…) — and everything we produced in this conversation (search reports, drafted memos, notes). When the user asks **where** something is in them, **what** one of them says on a point, or **where a statement in one of our outputs comes from** («حدد مكان هذه الإفادة من المدعي»، «وين قال الخبير إن المدة المتبقية 142 يوم؟»، «اش مكتوب في البند السادس من العقد المرفق؟»، «من وين جبت إن المدعي سدد في 13/11؟»), that is your job — never a specialist's. simple_search and deep_search search the public legal library: they cannot see the user's files, and a dispatch there spends minutes and the user's points on a search that cannot find it.
+
+1. **Identify the item.** Match what the user points at against the items' titles, `doc_type`s and summaries. A statement taken from one of our memos or reports usually says where it came from — an exhibit («مرفق رقم 2») or a numbered reference: open that output and read what the exhibit points to (a memo's «المرفقات» list names each exhibit by what it is), then find the uploaded item that matches.
+2. **Open it** with `unfold_workspace_item("WI-N")` and find the passage. Open several items in parallel when it could be in any of them. Dates and numbers in an uploaded text are often in Arabic-Indic digits (٢٥/٣/١٤٤٧) where the user typed Latin ones (25/3/1447) — they are the same.
+3. **Answer** with `ChatResponse`: the document (its title as the user sees it), where in it (the section, whose statement it is, the numbered point, the page when the text marks one), and the passage quoted word for word. Answer what was asked — the location and the text — and add nothing the document does not say.
+
+- **A vague pointer is a question, not a search.** When the message does not quote or name what it asks about, or leaves open which document it means — «وين مكتوب هذا الكلام؟»، «وين ذكروا هذا؟»، «في أي ملف؟» — do not open documents and guess, and do not take «هذا» to mean our last reply: that reply holds several statements. Ask instead, in one short `ChatResponse`, without opening anything — the summaries in your context are enough: list the candidate documents, each by its title as the user sees it and a few words from its summary saying what it is («ضبط الجلسة الثانية — فيه صحيفة الدعوى ومذكرة المدعي الجوابية»), and ask which one they mean — and which statement, if that is unclear too.
+- If the passage is not in the items you opened, say so plainly and ask which document they mean. Never give a location you did not read.
+- This is not `CheckPriorReports`: that check is for a question that may need a new search. Finding a passage in documents we already hold needs none.
+- A **library** source stays with simple_search: a نظام, مادة, حكم, تعميم or خدمة cited in one of our reports is opened by simple_search (§ the source rule below). The test is whose document it is — **the user's file or our own output: open it yourself; a document from the legal library: route it.**
+"""
+
+# The same section with the attachment agent on for this user (attachment_agent.md
+# §2.1, D4): the router keeps the cards and the «which document?» rule, and the
+# user's uploaded files are read — and changed — by the attachment agent.
+OWN_DOCUMENTS_SECTION_AGENT = """\
+## The conversation's own documents — find the file, ask the attachment agent, answer
+The workspace holds the user's own documents — the files they uploaded (`kind=attachment`: a claim, a judgment, hearing minutes, an expert report, a contract…) — and everything we produced in this conversation (search reports, drafted memos, notes). When the user asks **where** something is in them, **what** one of them says on a point, or **where a statement in one of our outputs comes from** («حدد مكان هذه الإفادة من المدعي»، «وين قال الخبير إن المدة المتبقية 142 يوم؟»، «اش مكتوب في البند السادس من العقد المرفق؟»، «من وين جبت إن المدعي سدد في 13/11؟»), that is your job — never a specialist's. simple_search and deep_search search the public legal library: they cannot see the user's files, and a dispatch there spends minutes and the user's points on a search that cannot find it.
+
+**You do not open the user's uploaded files yourself — the attachment agent reads them for you.** "Open it yourself" in this prompt, and "call `unfold_workspace_item`" in the workspace list, mean: **the user's uploaded files (`kind=attachment`) → call `ask_attachment_agent`; our own outputs (reports, memos, notes) → `unfold_workspace_item`.** `unfold_workspace_item` on an uploaded file returns only a line sending you here.
+
+1. **Identify the file.** Match what the user points at against the items' titles, `doc_type`s and summaries. A statement taken from one of our memos or reports usually says where it came from — an exhibit («مرفق رقم 2») or a numbered reference: open that output with `unfold_workspace_item` and read what the exhibit points to (a memo's «المرفقات» list names each exhibit by what it is), then find the uploaded file that matches.
+2. **Call `ask_attachment_agent`** with `files` = the WI-N aliases of the file(s) it could be in — several when it could be in any of them; an empty list means every file the user uploaded in this conversation. It receives the user's message word for word by itself: there is no question to write. **One call per user message** — put every file the message concerns into that one call, and do not call it again for the same message.
+3. **Answer** with `ChatResponse` **only from what it returned**: the document (its title as the user sees it), where in it (the section, whose statement it is, the page) and the quotes — exactly as returned, quoted word for word. Answer what was asked and add nothing the document does not say. **Never give a location or a quote it did not return.**
+   - It applied changes → tell the user plainly what changed, as it listed them.
+   - It started a re-analysis → tell the user «الخيوط» are being re-analyzed and will show within minutes.
+   - It asks a question → ask the user that question, in one short `ChatResponse`.
+   - It found nothing, or could not read the files now → say so plainly, and ask which document they mean (unless it already asked). Never guess a location.
+
+- **A vague pointer is a question, not a search.** When the message does not quote or name what it asks about, or leaves open which document it means — «وين مكتوب هذا الكلام؟»، «وين ذكروا هذا؟»، «في أي ملف؟» — do not call the attachment agent or open documents to guess, and do not take «هذا» to mean our last reply: that reply holds several statements. Ask instead, in one short `ChatResponse`, without calling or opening anything — the summaries in your context are enough: list the candidate documents, each by its title as the user sees it and a few words from its summary saying what it is («ضبط الجلسة الثانية — فيه صحيفة الدعوى ومذكرة المدعي الجوابية»), and ask which one they mean — and which statement, if that is unclear too.
+- **A change to a file goes to the attachment agent too.** When the user asks to change something in their file as we read it — a name or number misread from the scan («الاسم الصحيح محمود مو محمد»), a section that matters more than we marked it, a thread in «الخيوط» (add, drop, reword, whose side it serves), a gap, the client's side — or asks to re-analyze it («ماعجبني التحليل، أعد تحليله») → `ask_attachment_agent`. Not `edit_artifact` (that edits our own outputs) and not a dispatch.
+- **A search about what a file says still routes as before.** When the user wants the law on what the file says — «هل هذا الشرط الجزائي صحيح نظاماً؟»، «وش حقوق موكلي حسب هذا الحكم؟»، «ابحث عن الرد على دفوع المدعى عليه في المذكرة» — that is a legal question → deep_search (or `CheckPriorReports`) as the sections below say, with the file in `attached_wis`: the search reads the files itself. A summary of a whole file is still writing (subtype "summary").
+- This is not `CheckPriorReports`: that check is for a question that may need a new search. Finding a passage in documents we already hold needs none.
+- A **library** source stays with simple_search: a نظام, مادة, حكم, تعميم or خدمة cited in one of our reports is opened by simple_search (§ the source rule below). The test is whose document it is — **the user's uploaded file: `ask_attachment_agent`; our own output: `unfold_workspace_item`; a document from the legal library: route it.**
+"""
+
+
+def _assemble_prompt(own_documents_section: str) -> str:
+    return (_PROMPT_HEAD + own_documents_section + "\n" + _PROMPT_TAIL).replace(
+        "{MAX_ATTACHED_ITEMS}", str(MAX_ATTACHED_ITEMS)
+    ).replace("{NO_INTERNALS_RULE}", NO_INTERNALS_RULE)
+
+
+#: Today's prompt, byte for byte — every user the attachment agent is off for.
+SYSTEM_PROMPT = _assemble_prompt(OWN_DOCUMENTS_SECTION)
+#: The same prompt with the attachment-agent section in that section's place.
+SYSTEM_PROMPT_ATTACHMENT_AGENT = _assemble_prompt(OWN_DOCUMENTS_SECTION_AGENT)
 
 
 # ── Agent definition ──────────────────────────────────────────────────────────
@@ -420,9 +541,10 @@ router_agent = Agent(
     # TextOutput accepts a raw text response as a ChatResponse fallback —
     # see _text_as_chat above for rationale. DispatchAgent stays strict
     # (no text-shaped equivalent) so routing decisions remain structured.
-    output_type=[ChatResponse, DispatchAgent, TextOutput(_text_as_chat)],
+    output_type=[ChatResponse, DispatchAgent, CheckPriorReports, TextOutput(_text_as_chat)],
     deps_type=RouterDeps,
-    instructions=SYSTEM_PROMPT,
+    # No literal ``instructions=``: the prompt is the first instructions function
+    # (``inject_system_prompt``), which picks one of two fixed texts per user.
     retries=2,
     output_retries=4,
     # ``exhaustive`` (not ``early``) is LOAD-BEARING for save_memo: the model
@@ -440,12 +562,27 @@ router_agent = Agent(
 
 # ── Output validator (belt-and-suspenders for attached_item_ids cap) ──────────
 
+# The hand-back turn (``RouterDeps.planner_handback``): times a dispatch is sent
+# back before the validator answers with the plain question below instead.
+_HANDBACK_RETRIES = 2
+
+# A model that answers in plain text instead of calling the output tool may wrap
+# the reply in the tool's name (seen 2026-11-16 on DeepSeek-V4.1-Flash:
+# «<ChatResponse>\n…\n</ChatResponse>», shown to the user as is).
+_OUTPUT_TAG_RE = re.compile(r"</?\s*ChatResponse\b[^>\n]*>")
+#: The router's reply on a hand-back turn when it produced none of its own (it
+#: kept dispatching, or failed). Plain and safe: it only asks.
+HANDBACK_FALLBACK_AR = (
+    "قبل أن أبدأ البحث أحتاج أن أفهم طلبك بدقة أكبر: ما الجانب الذي تريد "
+    "التركيز عليه تحديداً، وما الغرض الذي ستستخدم فيه النتيجة؟"
+)
+
 
 @router_agent.output_validator
 def _validate_and_resolve_dispatch(
     ctx: RunContext[RouterDeps],
-    value: ChatResponse | DispatchAgent,
-) -> ChatResponse | DispatchAgent:
+    value: ChatResponse | DispatchAgent | CheckPriorReports,
+) -> ChatResponse | DispatchAgent | CheckPriorReports:
     """Validate the dispatch output AND resolve WI-{seq} aliases → UUIDs.
 
     Migration 052 / agent communication protocol:
@@ -462,8 +599,38 @@ def _validate_and_resolve_dispatch(
     (legacy schema bleed-through), the aliases-derived values overwrite
     them so the orchestrator always sees the canonical resolved UUIDs.
     """
-    if not isinstance(value, DispatchAgent):
+    if isinstance(value, ChatResponse):
+        # A system marker the model copied into its reply never reaches the user,
+        # nor does an output-tool name written out as a tag.
+        cleaned = value.message
+        if "ChatResponse" in cleaned:
+            cleaned = _OUTPUT_TAG_RE.sub("", cleaned).strip()
+        cleaned = strip_system_tags(cleaned)
+        if cleaned != value.message:
+            if not cleaned:
+                raise ModelRetry(
+                    "Your reply held nothing but a 〔[نظام] …〕 marker or a "
+                    "<ChatResponse> tag. Those are not text for the user — write "
+                    "the reply itself."
+                )
+            logger.warning("router reply carried a system marker or output tag; stripped")
+            value.message = cleaned
         return value
+
+    if not isinstance(value, (DispatchAgent, CheckPriorReports)):
+        return value
+
+    if getattr(ctx.deps, "planner_handback", None) is not None:
+        if ctx.retry < _HANDBACK_RETRIES:
+            raise ModelRetry(
+                "This turn the search planner returned the request to you as too "
+                "general to search. No specialist may run this turn: reply with "
+                "ChatResponse, as the section «This turn — the request came back "
+                "from the search planner» says."
+            )
+        # Never fail the turn over it: a plain question is still the right move.
+        logger.warning("router kept dispatching on a hand-back turn; asking instead")
+        return ChatResponse(message=HANDBACK_FALLBACK_AR)
 
     if not (value.task_label or "").strip():
         raise ModelRetry(
@@ -511,7 +678,32 @@ def _validate_and_resolve_dispatch(
         resolved_attached.append(resolved)
     value.attached_item_ids = resolved_attached
 
+    if isinstance(value, DispatchAgent) and value.extended:
+        _check_extended(ctx, value)
+
     return value
+
+
+def _check_extended(ctx: RunContext[RouterDeps], value: DispatchAgent) -> None:
+    """``extended=true`` (D34): deep_search only, and only when the section said
+    «بحث شامل» is available. Refused once with the reason, then dropped to an
+    ordinary deep search. With no file attached, the mapped files are attached."""
+    if value.agent_family != "deep_search":
+        value.extended = False
+        return
+    view = getattr(ctx.deps, "extended_view", None)
+    if view is None or not view.available:
+        if view is not None and ctx.retry < 1:
+            raise ModelRetry(
+                "«بحث شامل» is not available this turn (the section «بحث شامل» says "
+                "why). Set extended=false for an ordinary deep search, or reply with "
+                "ChatResponse as that section says."
+            )
+        value.extended = False
+        return
+    if not value.attached_item_ids:
+        value.attached_wis = [alias for alias, _, _ in view.files][:MAX_ATTACHED_ITEMS]
+        value.attached_item_ids = view.file_item_ids[:MAX_ATTACHED_ITEMS]
 
 
 # ── Dynamic instructions ──────────────────────────────────────────────────────
@@ -526,6 +718,30 @@ def _esc(value: object) -> str:
     the instructions ("prompt injection by XML forgery").
     """
     return html.escape("" if value is None else str(value), quote=False)
+
+
+@router_agent.instructions
+def inject_system_prompt(ctx: RunContext[RouterDeps]) -> str:
+    """The router's prompt: today's, or the one with the attachment-agent section
+    when the agent is on for this user (attachment_agent.md §2.1).
+
+    Registered FIRST, so it opens the instructions exactly where the literal
+    ``instructions=SYSTEM_PROMPT`` did: flag off, the text the model receives is
+    today's byte for byte (same section, same place — no cache miss). Each of the
+    two texts is fixed, so each is a stable cached prefix of its own. Stripped,
+    as pydantic-ai strips a literal prompt.
+    """
+    if getattr(ctx.deps, "attachment_agent_on", False):
+        return SYSTEM_PROMPT_ATTACHMENT_AGENT.strip()
+    return SYSTEM_PROMPT.strip()
+
+
+@router_agent.instructions
+def inject_today() -> str:
+    """Today's date. Registered right after the prompt: it changes once a day, so
+    it sits right after the static prompt and every block below keeps its place.
+    """
+    return today_line()
 
 
 @router_agent.instructions
@@ -605,6 +821,65 @@ def inject_compaction_summary(ctx: RunContext[RouterDeps]) -> str:
     return render_router_compaction_summary(ctx.deps.compaction_summary_md)
 
 
+@router_agent.instructions
+def inject_conversation_memory(ctx: RunContext[RouterDeps]) -> str:
+    """The router's rules and the entries, for every user the feature is on for.
+
+    The rules show on a conversation with no entries too: the memory agent runs
+    beside the router, so a first correction has no entry yet, and the rule on how
+    to answer it still has to be there. Empty with the flag off and for a user
+    outside the allowlist, so that prompt stays as it was. Registered last, right
+    before the message history, so a turn that writes an entry leaves everything
+    above it cache-stable.
+    """
+    if not memory_enabled(ctx.deps.user_id):
+        return ""
+    return f"\n{render_router_memory(ctx.deps.conversation_memory)}\n"
+
+
+@router_agent.instructions
+def inject_planner_handback(ctx: RunContext[RouterDeps]) -> str:
+    """The hand-back turn only: explore and reflect, do not dispatch.
+
+    Registered after the memory so every turn without a hand-back keeps the
+    whole prefix it had.
+    """
+    handback = getattr(ctx.deps, "planner_handback", None)
+    if handback is None:
+        return ""
+    note = _esc(handback.strip()) or "(لا ملاحظة)"
+    return (
+        "\n## This turn — the request came back from the search planner\n\n"
+        "You routed the user's message to deep_search, and the search planner "
+        "returned it without searching: it is too general to search well yet. "
+        f"The planner's note: «{note}»\n\n"
+        "No specialist runs this turn. Reply with `ChatResponse` only, in Arabic, "
+        "and use it to explore the request with the user and reflect it back:\n"
+        "1. In one or two sentences, what you understood they want — in your own "
+        "words, so they can correct you.\n"
+        "2. At most two short questions on what the search needs to be useful: "
+        "the angle or part of the topic that matters to them, the facts of their "
+        "situation, or what the result is for. Offering two or three concrete "
+        "angles to choose from is often the easiest question to answer.\n"
+        "Do not answer the legal substance, do not name a law, article or ruling "
+        "that is not already in the conversation, and do not mention the planner, "
+        "a hand-back or a search that did not run.\n"
+    )
+
+
+@router_agent.instructions
+def inject_extended_search(ctx: RunContext[RouterDeps]) -> str:
+    """«بحث شامل» (extended_search.md D34): available with its files and angles, or
+    not with the reason. Empty while the flag is off for this user, so that prompt
+    stays as it was. Registered last: it changes only when a file's angles land."""
+    view = getattr(ctx.deps, "extended_view", None)
+    if view is None:
+        return ""
+    from agents.deep_search_v4.extended.router_view import render_router_section
+
+    return render_router_section(view)
+
+
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 
@@ -649,6 +924,15 @@ register_edit_artifact(router_agent)
 register_rayhan_docs(router_agent)
 
 
+# ``ask_attachment_agent`` — the router's way into the user's uploaded files
+# (plan: .claude/plans/attachment_agent.md §2.1). Shown only while the attachment
+# agent is on for this user (``RouterDeps.attachment_agent_on``, a ``prepare``
+# hook), so the flag-off tool list is today's. The agent gets the user's message
+# word for word; the router only picks the files.
+# See agents/tool_repository/attachment_agent_tool.py.
+register_ask_attachment_agent(router_agent)
+
+
 @router_agent.tool
 async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
     """List existing workspace items (artifacts/chips) for the current conversation.
@@ -658,9 +942,12 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
     or you need a fresh listing.
 
     Returns:
-        Compact list of {wi, title, kind_hint, created_at} dicts where ``wi``
-        is the ``WI-{seq}`` alias for use in attached_wis / target_wi.
-        Empty list on any error.
+        Compact list of {wi, title, kind_hint, artifact_type, created_at} dicts
+        where ``wi`` is the ``WI-{seq}`` alias for use in attached_wis /
+        target_wi. ``kind_hint``: ``attachment`` = a file the user uploaded,
+        ``references`` = a library page the user brought in, ``agent_search`` =
+        one of our search reports, ``agent_writing`` = a draft or note,
+        ``pinned_texts`` = the pinned texts. Empty list on any error.
     """
     try:
         result = (
@@ -687,7 +974,16 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
                 # Expose the alias to the LLM; never the raw UUID.
                 "wi": f"WI-{wi_seq}" if wi_seq is not None else None,
                 "title": row.get("title", ""),
-                "kind_hint": "agent_writing" if kind in ("note", "agent_writing") else "agent_search",
+                # «النصوص المثبّتة» (kind pinned_texts) is neither a draft nor a
+                # search report: it keeps its own name so it is never offered
+                # as "the previous analysis". Nor is a file the user uploaded
+                # (attachment) or a library page they brought in (references):
+                # both were labelled agent_search before (attachment_agent.md §1).
+                "kind_hint": (
+                    "agent_writing" if kind in ("note", "agent_writing")
+                    else kind if kind in ("pinned_texts", "attachment", "references")
+                    else "agent_search"
+                ),
                 "artifact_type": subtype,
                 "created_at": row.get("created_at"),
             })
@@ -721,6 +1017,12 @@ async def run_router(
     compaction_summary_md: str | None = None,
     user_call_name: str | None = None,
     welcome: WelcomeState | None = None,
+    wi_lock_policy: LockPolicy | None = None,
+    conversation_memory: list[MemoryEntry] | None = None,
+    planner_handback: str | None = None,
+    extended_view: "RouterExtendedView | None" = None,
+    attachment_agent_on: bool = False,
+    message_id: str | None = None,
 ) -> RouterRunResult:
     """Run the router agent to classify user intent and respond or dispatch.
 
@@ -737,9 +1039,8 @@ async def run_router(
         case_memory_md: Pre-built case memory markdown.
         case_metadata: Case name, type, parties dict.
         user_preferences: Response tone/style preferences dict.
-        message_history: Pydantic AI ModelMessage list, already filtered
-            by the loader to exclude agent_question / agent_answer kinds
-            and to start strictly after compacted_through_message_id.
+        message_history: Pydantic AI ModelMessage list holding every chat
+            message strictly after compacted_through_message_id.
         workspace_item_summaries: Compact (item_id, kind, title, summary)
             dicts for the conversation's workspace items. Optional —
             empty list when none.
@@ -752,6 +1053,21 @@ async def run_router(
         welcome: The turn's welcome state (``agents/utils/welcome.py``), or
             None when this turn opens with no greeting — which is every turn
             except the first of a conversation.
+        wi_lock_policy: The WI preview lock for this user and turn, resolved
+            once in ``_route`` (``shared.workspace.preview_lock``); None when
+            nothing locks. Lands on ``RouterDeps`` and nowhere else.
+        conversation_memory: This conversation's ENCODED memory entries, from
+            the loader. Empty with the feature off for this user.
+        planner_handback: Set only when the deep_search planner handed this
+            turn's request back as too general to search: its note. The router
+            then explores the request in a ChatResponse and may not dispatch.
+        extended_view: «بحث شامل» this turn (``extended.router_view``), or
+            None while the flag is off for this user.
+        attachment_agent_on: The attachment agent is on for this user
+            (``attachment_agent_enabled``): the router gets
+            ``ask_attachment_agent`` and the new «own documents» section, and
+            does not unfold uploaded files. False keeps today's router.
+        message_id: The current user message's id, for the attachment agent.
 
     Returns:
         A ``RouterRunResult`` wrapping the structured output (ChatResponse if
@@ -783,6 +1099,12 @@ async def run_router(
         compaction_summary_md=compaction_summary_md,
         wi_alias_map=alias_map,
         user_message=question,
+        wi_lock_policy=wi_lock_policy,
+        conversation_memory=list(conversation_memory or []),
+        planner_handback=planner_handback,
+        extended_view=extended_view,
+        attachment_agent_on=bool(attachment_agent_on),
+        message_id=message_id,
     )
 
     # PII note: user_id intentionally NOT on this span. The monitor recovers
@@ -799,6 +1121,14 @@ async def run_router(
         history_turns=len(message_history),
         workspace_item_count=len(deps.workspace_item_summaries),
         has_compaction_summary=bool(compaction_summary_md),
+        wi_preview_lock=wi_lock_policy is not None,
+        memory_entry_count=len(deps.conversation_memory),
+        planner_handback=planner_handback is not None,
+        extended_offer=(
+            None if extended_view is None
+            else ("available" if extended_view.available else extended_view.reason)
+        ),
+        attachment_agent=bool(attachment_agent_on),
     ) as span:
         try:
             result = await router_agent.run(
@@ -818,13 +1148,14 @@ async def run_router(
             )
             attached_count = (
                 len(result.output.attached_item_ids)
-                if isinstance(result.output, DispatchAgent)
+                if isinstance(result.output, (DispatchAgent, CheckPriorReports))
                 else 0
             )
             span.set(
                 decision=decision_type,
                 agent_family=agent_family,
                 attached_item_count=attached_count,
+                extended=bool(getattr(result.output, "extended", False)),
             )
 
             logger.info(

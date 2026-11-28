@@ -25,11 +25,14 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from agents.models import salvage_next_steps
 from agents.utils.tracking import track_stage
+from shared.library.supersession import RESPONDER_VERSION_RULE
 from shared.observability import get_logfire
+from shared.workspace.file_refs import strip_file_tags
 
 from .agent import (
     PLANNER_DECIDER_LIMITS,
     PLANNER_RESPONDER_LIMITS,
+    _is_extended_plan,
     create_planner_decider,
     create_planner_responder,
 )
@@ -39,6 +42,7 @@ from .deps import PlannerDeps
 from .logger import (
     EVENT_DECIDED,
     EVENT_ERROR,
+    EVENT_HANDBACK,
     EVENT_PAUSED,
     EVENT_RESPONDED,
     EVENT_RETRIEVAL_DONE,
@@ -46,8 +50,10 @@ from .logger import (
 )
 from .models import PinnedPlan, PlannerDecision, PlannerResponse
 from .prompts import (
+    LONG_MESSAGE_REVIEW_MIN_CHARS,
     build_decider_user_message,
     build_responder_user_message,
+    compose_request_query,
     render_responder_context,
 )
 
@@ -72,6 +78,8 @@ class PlannerTurnResult:
     - ``kind="completed"`` — phases 2–3 ran. ``response`` / ``decision`` /
       ``agg_output`` are set; the orchestrator publishes the artifact and maps
       ``response`` onto a ``SpecialistResult``.
+    - ``kind="reverted"`` — phase 1 found the answer already held, and the
+      artifact_analyzer had not checked. No search ran.
     - ``kind="paused"`` — phase 1 called ``ask_user``. ``planner_result`` (the
       raw ``AgentRunResult``) and ``deferred`` carry the pause state for the
       orchestrator's ``_record_deferred``.
@@ -81,21 +89,31 @@ class PlannerTurnResult:
     before ``handle_planner_turn`` is called.
     """
 
-    kind: Literal["completed", "paused"]
+    kind: Literal["completed", "paused", "reverted", "handback", "extended"]
     # completed
     response: PlannerResponse | None = None
     decision: PlannerDecision | None = None
     agg_output: "AggregatorOutput | None" = None
     degraded: bool = False
+    # What the search ran on: the user's message, or — when it needed earlier
+    # turns — those turns' words + the message (``compose_request_query``).
+    # The orchestrator publishes it as the artifact's query. None = the message.
+    retrieval_query: str | None = None
+    # handback — phase 1 found the request too general to search (fresh
+    # dispatch only, ``deps.handback_allowed``); the router explores it.
+    handback_note: str = ""
     # Unified responder only (RESPONDER_UNIFIED_FAMILIES ∋ deep_search): the
     # follow-up question + its internal basis. Carried here rather than on
     # ``PlannerResponse`` so the old responder's output schema (= its tool
     # schema = its cached prefix) stays byte-identical. None on the old path.
     follow_up_question: str | None = None
     question_basis: str | None = None
-    # paused
+    # paused (and extended: the run that planned it, for the card's planner cost)
     planner_result: Any = None
     deferred: "DeferredToolRequests | None" = None
+    # extended — the one planner planned «بحث شامل» (ONE_PLANNER_ENABLED): the plan
+    # as the model wrote it (ENCODED); the orchestrator decodes it into a card.
+    extended_plan: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +141,22 @@ def _default_decision(reason: str) -> PlannerDecision:
 EDITORIAL_PAUSE_REASON = "editorial_pause_no_user"
 
 
-def _emit_planner_ledger(*results: Any) -> None:
+def _decider_slot(deps: Any) -> str:
+    """The slot the decider ran on: the one planner's V4.1 slot, or today's."""
+    return "deep_planner" if getattr(deps, "one_planner", False) else "planner_decider"
+
+
+def _emit_decider_and_responder(deps: Any, decider_result: Any, responder_result: Any) -> None:
+    """Today: one combined row (both on the decider's model). The one planner runs on
+    V4.1 and the responder on its own slot — one row each, each at its own price."""
+    if getattr(deps, "one_planner", False):
+        _emit_planner_ledger(decider_result, slot="deep_planner")
+        _emit_planner_ledger(responder_result, slot="planner_responder")
+    else:
+        _emit_planner_ledger(decider_result, responder_result)
+
+
+def _emit_planner_ledger(*results: Any, slot: str = "planner_decider") -> None:
     """Emit ONE ``deep_search.planner`` cost-ledger row summing the given
     decider/responder ``AgentRunResult``s. Runs inside the dispatch capture
     scope; no-op outside it. Both planner sub-agents share a tier/model, so a
@@ -145,7 +178,7 @@ def _emit_planner_ledger(*results: Any) -> None:
             ca += int(getattr(u, "cache_read_tokens", 0) or 0)
         if not ti and not to:
             return
-        model = resolve_chain(AGENT_MODELS["planner_decider"])[0]
+        model = resolve_chain(AGENT_MODELS[slot])[0]
         record_call(
             agent="deep_search.planner", model=model, agent_family="deep_search",
             tokens_in=ti, tokens_out=to, tokens_reasoning=re_, tokens_cached=ca,
@@ -167,11 +200,27 @@ def _response_from_artifact(agg_output: "AggregatorOutput") -> PlannerResponse:
 
     Defaults ``build_artifact=True`` (the artifact already exists — publish it).
     """
-    synthesis = (getattr(agg_output, "synthesis_md", "") or "").strip()
+    # [F1·S7] file tags are report-only pointers (aggregator_file_refs.md §4.7).
+    synthesis = strip_file_tags((getattr(agg_output, "synthesis_md", "") or "").strip())
     head = synthesis[:_DEGRADED_SYNTHESIS_DIGEST_CHARS]
     return PlannerResponse(
         chat_summary_md=head or "اكتمل البحث؛ التفاصيل والمراجع في بطاقة البحث.",
     )
+
+
+def _with_transition_line(
+    response: PlannerResponse, agg_output: "AggregatorOutput | None"
+) -> PlannerResponse:
+    """Append the aggregator's supersession sentence to the chat message.
+
+    By code, on every completed exit of phase 3: the responder reads excerpts of
+    the synthesis, and nothing makes it repeat a sentence. A law with
+    no supersession data leaves ``transition_line`` empty and the message as is.
+    """
+    line = getattr(agg_output, "transition_line", "")
+    if line:
+        response.chat_summary_md = f"{response.chat_summary_md.rstrip()}\n\n{line}"
+    return response
 
 
 def _minimal_response(reason: str) -> PlannerResponse:
@@ -231,19 +280,26 @@ async def _run_unified_responder(
     artifact = DeepSearchArtifact(
         query=retrieval_query,
         search_mode=getattr(decision, "mode", "reg_compliance_led") or "reg_compliance_led",
-        synthesis_md=(getattr(agg_output, "synthesis_md", "") or "").strip(),
+        # [F1·S7] file tags are report-only pointers (aggregator_file_refs.md
+        # §4.7): the chat reply is written from the body without them.
+        synthesis_md=strip_file_tags((getattr(agg_output, "synthesis_md", "") or "").strip()),
         confidence=str(getattr(agg_output, "confidence", "medium") or "medium"),
         gaps=[str(g) for g in (getattr(agg_output, "gaps", None) or [])],
         key_findings=[str(k) for k in (getattr(agg_output, "key_findings", None) or [])],
         planner_brief=getattr(decision, "planner_brief", "") or "",
         ref_counts=_ref_counts(agg_output),
         prior_searches=list(getattr(deps, "prior_searches", None) or []),
+        version_rule=RESPONDER_VERSION_RULE if getattr(agg_output, "transition_line", "") else "",
     )
     inp = ResponderInput(
         mode="deep_search",
         artifact=artifact,
         router_context=router_ctx,
-        fallback_context=None if router_ctx is not None else render_responder_context(deps),
+        fallback_context=(
+            None
+            if router_ctx is not None
+            else render_responder_context(deps, include_memory=False)
+        ),
         welcome=getattr(deps, "welcome", None),
         welcome_instruction=getattr(deps, "welcome_instruction", None),
         profession_group=load_profession_group(
@@ -255,6 +311,7 @@ async def _run_unified_responder(
         ),
         conversation_id=getattr(deps, "conversation_id", "") or "",
         wi_alias_map=dict(getattr(deps, "wi_alias_map", None) or {}),
+        conversation_memory_md=getattr(deps, "conversation_memory_md", None),
     )
     out = await run_responder(inp, model_override=deps.model_override)
     if out is None:
@@ -372,6 +429,20 @@ def _ask_user_was_invoked(events: list[dict]) -> bool:
     return any(e.get("event") == EVENT_PAUSED for e in events)
 
 
+def may_revert(decision: Any, deps: Any, pinned: Any = None) -> bool:
+    """Plan artifact_analyzer.md D14: only when the analyzer did not check.
+
+    ``analyzer_checked`` is what keeps a turn from bouncing: once the analyzer has
+    said insufficient, this run searches whatever the decider thinks.
+    """
+    return bool(
+        getattr(decision, "already_covered", False)
+        and not getattr(deps, "analyzer_checked", False)
+        and getattr(deps, "prior_searches", None)
+        and pinned is None
+    )
+
+
 async def _run_planner_turn(
     describe_query: str,
     deps: PlannerDeps,
@@ -409,8 +480,29 @@ async def _run_planner_turn(
         from pydantic_ai import DeferredToolRequests  # lazy — pydantic_ai dep
 
         t0 = time.perf_counter()
+        # Not on a headless run: nobody is there to answer the review.
+        deps.review_required = (
+            len(query.strip()) >= LONG_MESSAGE_REVIEW_MIN_CHARS
+            and (pinned is None or not pinned.headless)
+        )
         try:
-            decider = create_planner_decider(model_override=deps.model_override)
+            # The extra argument is passed only when Completion Search is on for
+            # this user, so with the flag off this is today's call, unchanged.
+            if getattr(deps, "one_planner", False):
+                # The one planner on V4.1 (ONE_PLANNER_ENABLED): may also end in a
+                # «بحث شامل» plan when the turn's offer is available.
+                decider = create_planner_decider(
+                    model_override=deps.model_override,
+                    completion_search=bool(getattr(deps, "completion_search", False)),
+                    one_planner=True,
+                    extended=getattr(deps, "extended_offer", None),
+                )
+            elif getattr(deps, "completion_search", False):
+                decider = create_planner_decider(
+                    model_override=deps.model_override, completion_search=True,
+                )
+            else:
+                decider = create_planner_decider(model_override=deps.model_override)
             # Phase C: decider's deps_type flipped from None → PlannerDeps.
             # Pass deps so the dynamic instructions render comprehension blocks
             # AND unfold_workspace_item has supabase/user_id/conversation_id.
@@ -436,7 +528,7 @@ async def _run_planner_turn(
                 # Bill the decider call that asked the question. (The orchestrator
                 # also emits on the pause path for the resume-decider case; this
                 # covers the fresh phase-1 pause. Same label → sums in SQL.)
-                _emit_planner_ledger(result)
+                _emit_planner_ledger(result, slot=_decider_slot(deps))
                 if pinned is None or not pinned.headless:
                     logger.info("planner: phase-1 paused via ask_user")
                     return PlannerTurnResult(
@@ -469,7 +561,6 @@ async def _run_planner_turn(
                     "mode": decision.mode,
                     "support": decision.support,
                     "planner_brief_chars": 0,
-                    "query_restatement_chars": 0,
                     "context_labels": [],
                     "workspace_reads_count": _count_workspace_reads(deps._events),
                     "ask_user_invoked": True,
@@ -488,19 +579,70 @@ async def _run_planner_turn(
                         })
                 except Exception:
                     pass
+            elif _is_extended_plan(output):
+                # The one planner planned «بحث شامل» (.claude/plans/one_planner.md):
+                # nothing runs here — the orchestrator turns the plan into a card and
+                # the turn pauses on it. Articles fetched this phase are not flushed:
+                # the plan's searches run later, on deps of their own.
+                _emit_planner_ledger(result, slot=_decider_slot(deps))
+                logger.info(
+                    "planner: one planner planned «بحث شامل» (%d searches)",
+                    len(getattr(output, "requests", []) or []),
+                )
+                try:
+                    _span = _logfire.current_span()
+                    if _span is not None:
+                        _span.set_attributes({
+                            "planner.extended": True,
+                            "planner.extended_searches": len(getattr(output, "requests", []) or []),
+                        })
+                except Exception:
+                    pass
+                return PlannerTurnResult(
+                    kind="extended", planner_result=result, extended_plan=output,
+                )
             else:
                 # PlannerDecision in hand.
                 decision = output
                 _decider_result = result
+                # A general request goes back to the router to be explored with
+                # the user. Before the statute flush: nothing is published for a
+                # request that was not searched.
+                if getattr(decision, "aborted", False):
+                    if getattr(deps, "handback_allowed", False):
+                        _emit_planner_ledger(result, slot=_decider_slot(deps))
+                        logger.info(
+                            "planner: request handed back to the router as too general"
+                        )
+                        emit(deps, {"event": EVENT_HANDBACK})
+                        try:
+                            _span = _logfire.current_span()
+                            if _span is not None:
+                                _span.set_attributes({"planner.handback": True})
+                        except Exception:
+                            pass
+                        return PlannerTurnResult(
+                            kind="handback",
+                            decision=decision,
+                            handback_note=(decision.handback_note or "").strip(),
+                        )
+                    logger.info(
+                        "planner: hand-back not available on this dispatch "
+                        "(after_handback=%s); searching",
+                        getattr(deps, "after_handback", False),
+                    )
                 # One statute_package workspace item per search: flush the
                 # articles accumulated by fetch_article during this decider phase.
                 flush_statute_package(deps)
+                if may_revert(decision, deps, pinned):
+                    _emit_planner_ledger(result, slot=_decider_slot(deps))
+                    logger.info("planner: answer already held, reverting to the analyzer")
+                    return PlannerTurnResult(kind="reverted", decision=decision)
                 _decided_payload = {
                     "event": EVENT_DECIDED,
                     "mode": decision.mode,
                     "support": decision.support,
                     "planner_brief_chars": len(getattr(decision, "planner_brief", "") or ""),
-                    "query_restatement_chars": len(getattr(decision, "query_restatement", "") or ""),
                     "context_labels": list(getattr(decision, "context_labels", []) or []),
                     "workspace_reads_count": _count_workspace_reads(deps._events),
                     "ask_user_invoked": False,  # paused-branch returned above
@@ -541,7 +683,6 @@ async def _run_planner_turn(
             "mode": decision.mode,
             "support": decision.support,
             "planner_brief_chars": len(getattr(decision, "planner_brief", "") or ""),
-            "query_restatement_chars": len(getattr(decision, "query_restatement", "") or ""),
             "context_labels": list(getattr(decision, "context_labels", []) or []),
             "workspace_reads_count": _count_workspace_reads(deps._events),
             "ask_user_invoked": _ask_user_was_invoked(deps._events),
@@ -599,15 +740,28 @@ async def _run_planner_turn(
         editorial=bool(pinned is not None and pinned.editorial),
         cap=pinned.cap if pinned is not None else None,
     )
-    # The planner's faithful, zero-bias restatement (when produced) is the
-    # canonical retrieval query — it resolves colloquial / rambling phrasing
-    # into a clean statement of the user's real question and legal posture,
-    # WITHOUT injecting any law or entity the user didn't name. This is what
-    # flows to the sector_picker, the executors, and the aggregator. Falls back
-    # to the raw query when the planner left it empty (query already clean).
-    retrieval_query = (
-        getattr(decision, "query_restatement", "") or ""
-    ).strip() or query
+    # The user's message, exactly as written, is the retrieval query: it flows
+    # to the sector_picker, the executors and the aggregator unreworded (owner
+    # decision 2026-11-05 — the planner no longer restates). On the resume path
+    # the orchestrator has already put the original message, the planner's
+    # question and the user's reply into `query` (`compose_resumed_query`).
+    # When the message only makes sense with earlier turns («نعم» to a proposal
+    # to search), the decider's `request_quotes` — passages matched character
+    # for character in the history — go down before it (owner 2026-11-16).
+    try:
+        retrieval_query = compose_request_query(
+            getattr(decision, "request_quotes", None) or [],
+            getattr(deps, "recent_messages", None) or [],
+            query,
+        )
+    except Exception:  # never lose the search over the query text
+        logger.warning("planner: could not compose the request query", exc_info=True)
+        retrieval_query = query
+    if retrieval_query != query:
+        logger.info(
+            "planner: search runs on %d chars of quoted turns + the message",
+            len(retrieval_query) - len(query),
+        )
     agg_output: "AggregatorOutput | None" = None
     degraded = False
     t1 = time.perf_counter()
@@ -634,18 +788,14 @@ async def _run_planner_turn(
             decision=decision,
             agg_output=None,
             degraded=True,
+            retrieval_query=retrieval_query,
         )
 
     # ── PHASE 3 — respond ──────────────────────────────────────────────────
-    # Frame the chat summary around `retrieval_query` (the restatement when the
-    # planner produced one, else the raw query) — the SAME text retrieval ran
-    # on — NOT the raw `query`. On the resume path `query` is the bare user
-    # reply to an ask_user question (e.g. «نعم، الاثنين»), which is meaningless
-    # in isolation: the responder would see a terse <query> that contradicts a
-    # rich retrieval digest and wrongly conclude "couldn't understand / no
-    # results for this question" and apologise. Anchoring on `retrieval_query`
-    # keeps the responder aligned with what was actually searched. Fresh
-    # dispatch is unchanged: there `retrieval_query` falls back to `query`.
+    # Frame the chat summary around the SAME text retrieval ran on. On resume
+    # that is the composed original + question + reply, never the bare reply
+    # (e.g. «نعم، الاثنين»): a terse <query> against a rich retrieval digest
+    # made the responder conclude "couldn't understand" and apologise.
     t2 = time.perf_counter()
     from agents.responder.wiring import responder_unified
 
@@ -672,7 +822,7 @@ async def _run_planner_turn(
         # One combined planner ledger row: decider (this call's fresh phase 1)
         # + responder. On resume, _decider_result is None (the resume decider
         # ran in the orchestrator and is billed there) → responder only.
-        _emit_planner_ledger(_decider_result, result)
+        _emit_decider_and_responder(deps, _decider_result, result)
         emit(deps, {
             "event": EVENT_RESPONDED,
             # Phase E (§3.8): publish-gate fields replace the dropped
@@ -710,7 +860,7 @@ async def _run_planner_turn(
             exc, exc_info=True,
         )
         # Responder failed, but the decider ran — still bill it.
-        _emit_planner_ledger(_decider_result)
+        _emit_planner_ledger(_decider_result, slot=_decider_slot(deps))
         emit(deps, {"event": EVENT_ERROR, "phase": "respond", "error": str(exc)})
         response = (
             _response_from_artifact(agg_output)
@@ -720,10 +870,11 @@ async def _run_planner_turn(
 
     return PlannerTurnResult(
         kind="completed",
-        response=response,
+        response=_with_transition_line(response, agg_output),
         decision=decision,
         agg_output=agg_output,
         degraded=degraded,
+        retrieval_query=retrieval_query,
     )
 
 
@@ -753,7 +904,7 @@ async def _phase3_unified(
     except Exception as exc:  # noqa: BLE001 — run_responder never raises; belt-and-braces
         logger.error("planner: unified responder wiring raised (%s)", exc, exc_info=True)
         unified = None
-    _emit_planner_ledger(decider_result)
+    _emit_planner_ledger(decider_result, slot=_decider_slot(deps))
     if unified is None:
         degraded = True
         logger.error("planner: unified responder failed; response from artifact")
@@ -787,12 +938,13 @@ async def _phase3_unified(
             pass
     return PlannerTurnResult(
         kind="completed",
-        response=response,
+        response=_with_transition_line(response, agg_output),
         decision=decision,
         agg_output=agg_output,
         degraded=degraded,
         follow_up_question=follow_up,
         question_basis=basis,
+        retrieval_query=retrieval_query,
     )
 
 

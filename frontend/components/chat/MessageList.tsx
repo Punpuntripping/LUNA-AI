@@ -23,9 +23,11 @@ import {
 } from "@/components/chat/MessageBubble";
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { DeepSearchProgress } from "@/components/chat/DeepSearchProgress";
+import { FilesProgress } from "@/components/chat/FilesProgress";
 import { DeepSearchSummaryChip } from "@/components/chat/DeepSearchSummaryChip";
 import { FailedResponseBubble } from "@/components/chat/FailedResponseBubble";
 import { ScrollToBottom } from "@/components/chat/ScrollToBottom";
+import type { PlanChoiceHandler } from "@/components/chat/PlanCard";
 import type { Message, TemplateUsed } from "@/types";
 
 /**
@@ -55,6 +57,8 @@ interface MessageListProps {
   onEditResend?: (messageId: string, newContent: string) => void;
   /** Called when user clicks Retry on a failed message */
   onRetry?: (messageId: string) => void;
+  /** «بحث شامل» plan-card button → send the choice (see PlanCard). */
+  onPlanChoice?: PlanChoiceHandler;
 }
 
 export function MessageList({
@@ -63,6 +67,7 @@ export function MessageList({
   onRegenerate,
   onEditResend,
   onRetry,
+  onPlanChoice,
 }: MessageListProps) {
   const {
     data,
@@ -111,7 +116,6 @@ export function MessageList({
   const openWorkspaceItemAtReference = useChatStore(
     (s) => s.openWorkspaceItemAtReference,
   );
-  const highlightWorkspaceItem = useChatStore((s) => s.highlightWorkspaceItem);
   // Phase E (§9 O5): item ids the planner referenced for each assistant
   // message in this conversation. Reading the whole map is cheap (keyed by
   // message_id, sparse) and means a new SSE event causes an O(1) selector
@@ -143,15 +147,6 @@ export function MessageList({
       openWorkspaceItem(conversationId, itemId);
     },
     [openWorkspaceItem, conversationId],
-  );
-
-  // Phase E (§9 O5): chip-click handler — opens the workspace pane and
-  // briefly rings the matching card.
-  const handleJumpToReferencedItem = useCallback(
-    (itemId: string) => {
-      highlightWorkspaceItem(conversationId, itemId);
-    },
-    [highlightWorkspaceItem, conversationId],
   );
 
   // Citation clicks always target the message's first agent_search artifact.
@@ -570,7 +565,6 @@ export function MessageList({
                 )}
                 onCitationNavigate={handleCitationNavigate}
                 referencedItemIds={referencedIds}
-                onJumpToReferencedItem={handleJumpToReferencedItem}
                 templatesUsed={templatesUsedById[msg.message_id]}
                 isLatestAssistant={msg.message_id === latestAssistantId}
                 nextSteps={
@@ -578,6 +572,9 @@ export function MessageList({
                     ? latestNextSteps
                     : undefined
                 }
+                // The demo conversation has no composer and refuses sends —
+                // its plan card (if any) stays read-only.
+                onPlanChoice={isDemo ? undefined : onPlanChoice}
               />
             </Fragment>
           );
@@ -634,19 +631,25 @@ export function MessageList({
  * The "assistant is working" row, in both slots where MessageList shows one
  * (the empty-placeholder path and the standalone path).
  *
- * ``deep_search`` runs for 1–4 minutes, so it gets the live step tracker;
- * every other family keeps the generic TypingIndicator. The family read lives
- * HERE rather than in MessageList so the agent_run_started/finished flips
- * re-render this 1-line component instead of the whole list.
+ * The steps on this turn's files (``ocr_progress``) run before the router picks
+ * a family, so their card («تجهيز المستندات») wins while on. ``deep_search``
+ * runs for minutes, so it gets the live step tracker («بحث عميق» / «بحث شامل»);
+ * every other family keeps the generic TypingIndicator. The reads live HERE
+ * rather than in MessageList so these flips re-render this 1-line component
+ * instead of the whole list.
  */
 const ThinkingRow = memo(function ThinkingRow({
   conversationId,
 }: {
   conversationId: string;
 }) {
+  const isExtracting = useChatStore(
+    (s) => s.streams[conversationId]?.extractingDocuments ?? false,
+  );
   const isDeepSearch = useChatStore(
     (s) => s.streams[conversationId]?.runningAgentFamily === "deep_search",
   );
+  if (isExtracting) return <FilesProgress conversationId={conversationId} />;
   return isDeepSearch ? (
     <DeepSearchProgress conversationId={conversationId} />
   ) : (

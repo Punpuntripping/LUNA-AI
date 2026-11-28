@@ -26,13 +26,36 @@ from typing import Optional
 from supabase import Client as SupabaseClient
 
 from backend.app.errors import LunaHTTPException, ErrorCode
-from backend.app.services import upload_session_service
+from backend.app.services import upload_session_service, wi_preview_service
 from backend.app.services.case_service import get_user_id
 from backend.app.services.demo_service import is_demo_conversation, is_demo_item
+from shared.attachments.overlay import correct_rows
 from shared.config import get_settings
+from shared.files import store as files_store
 from shared.storage.client import build_storage_path, upload_file
+from shared.workspace.preview_lock import LockPolicy
 
 logger = logging.getLogger(__name__)
+
+# Mirrors the CHECK on workspace_items.describe_query (migration 038). A deep
+# search resumed after a clarify question stores the original message + every
+# question and reply (compose_resumed_query), so a pasted pleading overshoots
+# it. The row is only a record of what was asked: the search has already run.
+DESCRIBE_QUERY_MAX_CHARS = 4000
+_DESCRIBE_QUERY_GAP = "\n…\n"
+# Kept from the end on a clip: the clarify exchanges sit there.
+_DESCRIBE_QUERY_TAIL_CHARS = 1500
+
+
+def _fit_describe_query(text: str) -> str:
+    """Clip to the DB limit, keeping the start (the user's message) and the end
+    (the clarify question and reply). A row that fails the CHECK loses the
+    whole report, so it must never be sent over the limit."""
+    if len(text) <= DESCRIBE_QUERY_MAX_CHARS:
+        return text
+    head = DESCRIBE_QUERY_MAX_CHARS - _DESCRIBE_QUERY_TAIL_CHARS - len(_DESCRIBE_QUERY_GAP)
+    return text[:head] + _DESCRIBE_QUERY_GAP + text[-_DESCRIBE_QUERY_TAIL_CHARS:]
+
 
 # Content validation rules for the legacy single-shot attachment upload —
 # mirror the case_documents rules so workspace attachments behave identically.
@@ -163,7 +186,7 @@ def create_workspace_item(
     if document_id is not None:
         payload["document_id"] = document_id
     if describe_query is not None:
-        payload["describe_query"] = describe_query
+        payload["describe_query"] = _fit_describe_query(describe_query)
     if summary is not None:
         payload["summary"] = summary
 
@@ -171,9 +194,11 @@ def create_workspace_item(
         result = supabase.table("workspace_items").insert(payload).execute()
     except Exception as e:
         # The 15-item cap trigger (migration 031) raises
-        # workspace_items_cap_exceeded with SQLSTATE 23514 — surface it as a
-        # client error, not a 500.
-        if "workspace_items_cap_exceeded" in str(e) or getattr(e, "code", None) == "23514":
+        # workspace_items_cap_exceeded — surface it as a client error, not a
+        # 500. Match the name, NOT SQLSTATE 23514: every CHECK constraint on
+        # the table raises 23514 too, and labelling those as the cap told a
+        # user with 6 of 15 items to delete one (convo a6f68263, 2026-11-06).
+        if "workspace_items_cap_exceeded" in str(e):
             raise LunaHTTPException(
                 status_code=400,
                 code=ErrorCode.VALIDATION_ERROR,
@@ -240,7 +265,14 @@ def list_workspace_items_by_conversation(
             detail="حدث خطأ أثناء جلب عناصر مساحة العمل",
         )
 
-    return result.data or [], result.count or 0
+    # Files in their own table (my_files_phase2.md §C4): ``*`` carries file_id;
+    # an attachment's text, summary and metadata come from user_files when the
+    # read switch is on. The demo conversation holds no attachment.
+    items = files_store.overlay_files(supabase, result.data or [], user_id=user_id)
+    # The user's text fixes (attachment_agent.md §3.3) on the attachment text the
+    # web / app pane shows; none / a failed read = as stored.
+    items = correct_rows(supabase, items, user_id=user_id)
+    return items, result.count or 0
 
 
 def list_workspace_items_by_case(
@@ -279,15 +311,24 @@ def list_workspace_items_by_case(
             detail="حدث خطأ أثناء جلب عناصر مساحة العمل",
         )
 
-    return result.data or [], result.count or 0
+    # Files in their own table (my_files_phase2.md §C4) — as above.
+    items = files_store.overlay_files(supabase, result.data or [], user_id=user_id)
+    items = correct_rows(supabase, items, user_id=user_id)   # text fixes — as above
+    return items, result.count or 0
 
 
 def get_workspace_item(
     supabase: SupabaseClient,
     auth_id: str,
     item_id: str,
+    *,
+    text_corrections: bool = False,
 ) -> dict:
     """Get single workspace_item. Returns 404 if not found or not owned.
+
+    ``text_corrections`` — an attachment's text comes back with the user's text
+    fixes applied (attachment_agent.md §3.3). Only the GET route asks: the
+    ownership-gate callers below never show the text, so they skip the read.
 
     Exception: the ONE shared demo item (``demo_service.DEMO_ITEM_ID``) is
     readable by every account, so the ``user_id`` filter is dropped for that
@@ -338,7 +379,12 @@ def get_workspace_item(
             detail="العنصر غير موجود",
         )
 
-    return result.data
+    # Files in their own table (my_files_phase2.md §C4) — as in the lists. The
+    # demo item is not an attachment.
+    [item] = files_store.overlay_files(supabase, [result.data], user_id=user_id)
+    if text_corrections:
+        [item] = correct_rows(supabase, [item], user_id=user_id)
+    return item
 
 
 def update_workspace_item(
@@ -348,6 +394,7 @@ def update_workspace_item(
     *,
     content_md: Optional[str] = None,
     title: Optional[str] = None,
+    lock_policy: Optional[LockPolicy] = None,
 ) -> dict:
     """Update item content/title. Permission keyed on ``kind``.
 
@@ -356,11 +403,22 @@ def update_workspace_item(
             ``attachment``, ``convo_context``, ``references``).
         409 if ``kind == 'agent_writing'`` and the agent currently holds the
             lock (``locked_by_agent_until > now()``).
+        402 if the body is being changed on an item the caller only sees as a
+            preview (``lock_policy`` — wi_preview_lock.md §1.3). The client
+            holds ~40% of the text: saving it would overwrite the hidden 60%,
+            so ANY ``content_md`` is refused, unchanged or not. A title-only
+            edit still goes through.
     """
     user_id = get_user_id(supabase, auth_id)
 
     existing = get_workspace_item(supabase, auth_id, item_id)
     _assert_writable(existing)
+    if content_md is not None and wi_preview_service.is_row_locked(existing, lock_policy):
+        raise LunaHTTPException(
+            status_code=402,
+            code=ErrorCode.WI_PREVIEW_LOCKED,
+            detail=wi_preview_service.MSG_WI_PREVIEW_EDIT_LOCKED,
+        )
 
     update_data: dict = {"updated_at": datetime.now(timezone.utc).isoformat()}
     if content_md is not None:
@@ -705,12 +763,18 @@ def upload_attachment_bytes(
     new_meta["upload_finalized_at"] = datetime.now(timezone.utc).isoformat()
 
     try:
-        update = (
-            supabase.table("workspace_items")
-            .update({"metadata": new_meta, "updated_at": new_meta["upload_finalized_at"]})
-            .eq("item_id", item_id)
-            .eq("user_id", user_id)
-            .execute()
+        # Files in their own table (my_files_phase2.md §C5): switch on = only
+        # the two keys, merged into user_files (its trigger sets updated_at).
+        update = files_store.write_attachment(
+            supabase, item_id,
+            metadata_patch={
+                "upload_status": "ready",
+                "upload_finalized_at": new_meta["upload_finalized_at"],
+            },
+            legacy_update={"metadata": new_meta, "updated_at": new_meta["upload_finalized_at"]},
+            owner_id=user_id,
+            filters={"user_id": user_id},
+            returning=True,
         )
     except Exception as e:
         logger.warning(
@@ -759,6 +823,9 @@ def init_attachment_upload(
         filename=filename,
         mime_type=mime_type,
         size_bytes=size_bytes,
+        # Chat attachments go up to 250 MB — OCR cuts out only the pages it
+        # reads (ocr_page_budget.md §10). Case documents keep the 50 MB default.
+        max_size=upload_session_service.ATTACHMENT_MAX_FILE_SIZE,
     )
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -867,12 +934,14 @@ def finalize_attachment_upload(
     metadata["upload_finalized_at"] = now_iso
 
     try:
-        result = (
-            supabase.table("workspace_items")
-            .update({"metadata": metadata, "updated_at": now_iso})
-            .eq("item_id", item_id)
-            .eq("user_id", user_id)
-            .execute()
+        # Files in their own table (my_files_phase2.md §C5) — as the legacy promote.
+        result = files_store.write_attachment(
+            supabase, item_id,
+            metadata_patch={"upload_status": "ready", "upload_finalized_at": now_iso},
+            legacy_update={"metadata": metadata, "updated_at": now_iso},
+            owner_id=user_id,
+            filters={"user_id": user_id},
+            returning=True,
         )
     except Exception as e:
         logger.exception("Error finalizing attachment upload: %s", e)
@@ -938,13 +1007,22 @@ def cancel_attachment_upload(
     metadata["upload_cancelled_at"] = now_iso
 
     try:
-        supabase.table("workspace_items").update(
-            {
+        # Files in their own table (my_files_phase2.md §C5): switch on = the
+        # file's deleted_at + the two keys merged into user_files, then the
+        # item's own deleted_at (the file->item sync never copies it).
+        files_store.write_attachment(
+            supabase, item_id,
+            fields={"deleted_at": now_iso},
+            metadata_patch={"upload_status": "cancelled", "upload_cancelled_at": now_iso},
+            legacy_update={
                 "deleted_at": now_iso,
                 "updated_at": now_iso,
                 "metadata": metadata,
-            }
-        ).eq("item_id", item_id).eq("user_id", user_id).execute()
+            },
+            pointer_update={"deleted_at": now_iso, "updated_at": now_iso},
+            owner_id=user_id,
+            filters={"user_id": user_id},
+        )
     except Exception as e:
         logger.exception("Error soft-deleting cancelled attachment: %s", e)
         raise LunaHTTPException(

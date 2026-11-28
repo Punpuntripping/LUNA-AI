@@ -79,6 +79,7 @@ from backend.app.services import (
     library_service,
     public_blog_service,
     search_service,
+    wi_preview_service,
     workspace_service,
 )
 from backend.app.services.case_service import get_user_id
@@ -481,6 +482,13 @@ async def share_artifact(
     # 400 (Arabic) if this isn't a written artifact.
     blog_service.assert_publishable(item)
 
+    # WI preview lock (wi_preview_lock.md §1.2 / §9.4): a free user's
+    # preview-locked item must not become a PUBLIC page carrying the full body
+    # the app withholds from them. «مشاركة» and «حفظ كمدونة» both land here.
+    await wi_preview_service.refuse_if_locked(
+        supabase, item, detail=wi_preview_service.MSG_WI_PREVIEW_SHARE_LOCKED
+    )
+
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
 
     # The demo allowance in ``get_workspace_item`` is READ-only, and this is the
@@ -546,6 +554,13 @@ async def share_artifact(
     references_json = await fetch_item_references_payload(
         supabase, item_id, used_only=True
     )
+    # Paid-only sources (owner 2026-11-25): a share from a free / marketing_*
+    # account carries no sources, or the public page would hand them back.
+    if references_json:
+        from backend.app.services.paid_features import access_for_auth_id
+
+        if not (await access_for_auth_id(supabase, current_user.auth_id)).allowed:
+            references_json = []
 
     token = await run_db(
         blog_service.insert_post,

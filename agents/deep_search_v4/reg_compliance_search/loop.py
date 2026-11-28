@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 from datetime import datetime, timezone
 from typing import Union
 
@@ -25,12 +24,21 @@ from agents.deep_search_v4.shared.context import ContextBlock
 from agents.deep_search_v4.shared.query_cap import clamp_queries
 from agents.utils.tracking import track_stage
 
-# Divisor floor for the dynamic result-budget model (MODE_PROFILES.md §1).
-# When the planner passes a ``result_budget``, the per-sub-query reranker keep
-# is ceil(result_budget / max(N, MIN_EXPANDER_DIVISOR)) where N is the
-# expander's actual emitted query count. The floor stops a degenerate 1-2
-# query expansion from piling the whole budget onto one sub-query.
-MIN_EXPANDER_DIVISOR = 3
+# Most the reranker keeps per sub-query. Owner decision 2026-11-01: 10 up to 10
+# queries, 8 at 11-12, 7 at 13 or more. With 25 candidates a flat 7 cut sources
+# the reranker wanted; more queries already bring in more sources, so the cap
+# steps down as they rise. Unlike case_search, this executor takes no
+# result_budget (the old ceil(budget / N) cut each sub-query to 3 at 14 queries).
+MAX_KEEP_PER_SUBQUERY = 10
+
+
+def keep_for_query_count(n_queries: int) -> int:
+    """The reranker keep per sub-query for a turn with ``n_queries`` sub-queries."""
+    if n_queries <= 10:
+        return MAX_KEEP_PER_SUBQUERY
+    if n_queries <= 12:
+        return 8
+    return 7
 
 from .expander import EXPANDER_LIMITS, create_expander_agent, get_expander_model_id as _get_expander_model_id
 
@@ -69,6 +77,7 @@ from .models import (
     SearchResult,
 )
 from .search import search_regulations_pipeline
+from .unfold_reranker import principle_title
 
 logger = logging.getLogger(__name__)
 
@@ -499,20 +508,9 @@ class RerankerNode(BaseNode[LoopState, RegComplianceSearchDeps, RegSearchResult]
             logger.warning("RerankerNode: no search results for round %d", state.round_count)
             return _end_placeholder(state)
 
-        # Dynamic result-budget model (MODE_PROFILES.md §1). When the planner
-        # passes a ``result_budget``, derive the per-sub-query reranker keep
-        # from the expander's ACTUAL emitted query count N. When it is None
-        # (CLI / monitor path), fall back to the fixed ``reranker_max_keep``.
-        reranker_max_keep = state.reranker_max_keep
-        if state.result_budget is not None:
-            n_queries = len(current_round_results)
-            reranker_max_keep = math.ceil(
-                state.result_budget / max(n_queries, MIN_EXPANDER_DIVISOR)
-            )
-            logger.info(
-                "RerankerNode: dynamic keep — result_budget=%d, N=%d -> max_keep=%d",
-                state.result_budget, n_queries, reranker_max_keep,
-            )
+        reranker_max_keep = min(
+            state.reranker_max_keep, keep_for_query_count(len(current_round_results)),
+        )
 
         from .reranker import run_reranker_for_query
 
@@ -737,7 +735,6 @@ async def run_reg_search(
     skip_reranker: bool = False,
     skip_aggregator: bool = False,
     sectors_override: list[str] | None = None,
-    result_budget: int | None = None,
     context_blocks: list[ContextBlock] | None = None,
 ) -> RegSearchResult:
     """Run the complete reg_search loop for a focus instruction.
@@ -760,10 +757,6 @@ async def run_reg_search(
             this bounds PIPELINE work only; the ``search_topics`` RPC itself
             queues on the process-wide gate in
             ``agents/deep_search_v4/shared/db_gate.py``.
-        result_budget: Optional target total results (dynamic-budget model,
-            MODE_PROFILES.md §1). When set, the per-sub-query reranker keep is
-            derived at runtime from the expander's actual query count. When
-            None, the fixed ``reranker_max_keep`` on LoopState is used.
 
     Returns:
         RegSearchResult with quality, summary_md, citations, metadata.
@@ -795,7 +788,6 @@ async def run_reg_search(
         skip_reranker=skip_reranker,
         skip_aggregator=skip_aggregator,
         sectors_override=list(sectors_override) if sectors_override else None,
-        result_budget=result_budget,
         context_blocks=list(context_blocks) if context_blocks else [],
     )
 
@@ -882,29 +874,40 @@ async def run_reg_search(
 def _render_chunks_summary(chunks: list[dict]) -> str:
     """Render search-result rows into a compact markdown summary.
 
-    search.py returns mixed-type content rows (chunk / circular / service). The
-    per-query markdown log (``save_search_query_md``) still wants a text body, so
-    we render a lightweight, source-type-aware digest of each row here.
+    search.py returns mixed-type content rows (chunk / circular / service /
+    official_principle). The per-query markdown log (``save_search_query_md``)
+    still wants a text body, so we render a lightweight, source-type-aware digest
+    of each row here.
     """
     if not chunks:
         return "_(لا توجد نتائج)_"
     parts: list[str] = [f"## نتائج البحث — {len(chunks)} نتيجة", ""]
     for i, ch in enumerate(chunks, 1):
         source_type = ch.get("source_type", "regulation")
-        title = (
-            ch.get("title")
-            or ch.get("service_name_ar")
-            or ch.get("intro_title")
-            or "(بدون عنوان)"
-        )
+        if source_type == "official_principle":
+            # No ``title`` column on a principle row: «المبدأ رقم N — {الباب}».
+            title = principle_title(ch)
+        else:
+            title = (
+                ch.get("title")
+                or ch.get("service_name_ar")
+                or ch.get("intro_title")
+                or "(بدون عنوان)"
+            )
         mode = ch.get("_mode", "simple")
         rrf = ch.get("_rrf", 0.0)
-        ref = ch.get("chunk_ref") or ch.get("circ_ref") or ch.get("service_ref") or ""
+        ref = (
+            ch.get("chunk_ref") or ch.get("circ_ref") or ch.get("service_ref")
+            or ch.get("principle_ref") or ""
+        )
         parts.append(f"### {i}. [{source_type}] {title}")
         parts.append(f"- ref: `{ref}`")
         parts.append(f"- id: `{ch.get('id', '')}`")
         parts.append(f"- mode: `{mode}` | rrf: {float(rrf or 0.0):.4f}")
-        body = ch.get("summary") or ch.get("service_context") or ch.get("content") or ""
+        body = (
+            ch.get("summary") or ch.get("service_context") or ch.get("content")
+            or ch.get("text") or ""
+        )
         if body:
             parts.append(f"\n> {body[:500]}")
         parts.append("")

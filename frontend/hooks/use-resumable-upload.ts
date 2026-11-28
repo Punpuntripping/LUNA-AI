@@ -92,6 +92,8 @@ function arabicErrorFromUnknown(err: unknown): string {
  * for the list view (documents-by-case or workspace-by-conversation).
  */
 export interface ImperativeUploadCallbacks {
+  /** Fires once a PDF's pages are counted, before /init is called. */
+  onPageCount?: (pages: number) => void;
   /** Fires once /init returns. */
   onInitialized?: (resourceId: string) => void;
   /** Fires on every tus chunk progress event. */
@@ -152,14 +154,19 @@ export function runResumableUpload(
           size_bytes: file.size,
         });
       } else {
-        // OCR-quota projection: count PDF pages in-browser so the gate sees the
-        // real page total before OCR runs (image / parse failure → 1-page floor).
-        // Estimate only — the server clamps it and the post-OCR settle bills the
-        // authoritative Mistral count.
-        let pageCount = 1;
+        // OCR page budget: count PDF pages in-browser so the server can plan
+        // which pages to read before OCR runs. An image is 1 page; a PDF the
+        // browser cannot parse sends NO count — the server then counts it
+        // itself (ocr_extractor/big_file.py) instead of planning for 1 page.
+        // Estimate only — the post-OCR ledger bills the authoritative count.
+        let pageCount: number | undefined =
+          file.type === "application/pdf" ? undefined : 1;
         if (file.type === "application/pdf") {
           const n = await getPdfPageCount(file);
-          if (n && n > 0) pageCount = n;
+          if (n && n > 0) {
+            pageCount = n;
+            callbacks.onPageCount?.(n);
+          }
         }
         initRes = await workspaceApi.initAttachment(target.conversationId, {
           filename: file.name,

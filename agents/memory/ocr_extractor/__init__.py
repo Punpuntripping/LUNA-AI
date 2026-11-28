@@ -7,7 +7,30 @@ dispatched agent can see the document's text. See
 """
 from __future__ import annotations
 
-from .models import OcrDocumentResult, OcrExtractionStats
-from .runner import run_ocr_extraction
+from .models import (
+    FallbackRead,
+    OcrDocumentResult,
+    OcrExtractionStats,
+    OcrPage,
+    OverflowRead,
+    PartialRead,
+)
+from .runner import (
+    OCR_FAILED_NOTICE,
+    budget_notices,
+    has_unread_attachments,
+    run_ocr_extraction,
+)
 
-__all__ = ["run_ocr_extraction", "OcrDocumentResult", "OcrExtractionStats"]
+__all__ = [
+    "run_ocr_extraction",
+    "budget_notices",
+    "has_unread_attachments",
+    "OCR_FAILED_NOTICE",
+    "OcrDocumentResult",
+    "OcrExtractionStats",
+    "OcrPage",
+    "PartialRead",
+    "FallbackRead",
+    "OverflowRead",
+]

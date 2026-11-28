@@ -5,6 +5,7 @@ Uses Pydantic Settings for type-safe configuration.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Optional
 
@@ -23,6 +24,9 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore",  # Ignore unknown env vars
+        # A validation error otherwise prints the whole environment dict, secrets
+        # included, into logs and terminals.
+        hide_input_in_errors=True,
     )
 
     # ========================================
@@ -88,6 +92,11 @@ class Settings(BaseSettings):
     MISTRAL_API_KEY: Optional[str] = None
     MISTRAL_MODEL: str = "pixtral-large-latest"
     MISTRAL_OCR_MODEL: str = "mistral-ocr-latest"
+    # Pages of a PDF that the user's OCR pages do not cover are read from the
+    # PDF's own text layer (free) instead of being skipped, and the message gate
+    # no longer refuses a send that carries a PDF (owner, 2026-11-23). False =
+    # the page budget as before: those pages skipped, a send refused at 0 left.
+    OCR_TEXT_LAYER_OVERFLOW_ENABLED: bool = True
 
     # OpenAI (embeddings + agents)
     OPENAI_API_KEY: Optional[str] = None
@@ -130,6 +139,14 @@ class Settings(BaseSettings):
     # cells are skipped and the chain starts at the slot's Alibaba cell.
     BASETEN_API_KEY: Optional[str] = None
     BASETEN_BASE_URL: str = "https://inference.baseten.co/v1"
+
+    # Wafer Serverless (OpenAI-compatible) — serves the same DeepSeek V4.1 Flash
+    # 1017 as Baseten. Head of every V4.1 slot (router, expanders,
+    # artifact_analyzer, aggregator, writer), with Baseten as backup (see
+    # agents/utils/agent_models.py). Zero data retention on every request.
+    # Unset => the Wafer cells are skipped and those chains start at Baseten.
+    WAFER_API_KEY: Optional[str] = None
+    WAFER_BASE_URL: str = "https://pass.wafer.ai/v1"
 
     # ========================================
     # AGENT FRAMEWORK
@@ -471,6 +488,216 @@ class Settings(BaseSettings):
             for t in (self.RESPONDER_UNIFIED_FAMILIES or "").split(",")
             if t.strip()
         )
+
+    # ── WI preview lock — .claude/plans/wi_preview_lock.md ──────────────────
+    # Free users see ~40% of each NEW agent workspace item (deep-search report,
+    # writer draft) behind an Arabic upgrade wall; the router's
+    # unfold_workspace_item gets the same preview. Decided at READ time
+    # (shared/workspace/preview_lock.py). OFF by default: with False every
+    # surface returns exactly what it returned before the feature existed.
+    #
+    # WI_PREVIEW_LOCK_FROM — only items created at/after this instant can lock;
+    # set it to the moment the flag is turned on (ISO 8601, e.g.
+    # 2026-11-05T09:00:00Z; a naive value is read as UTC). Unset while the flag
+    # is on = nothing locks (fail OPEN on misconfiguration: an unset date must
+    # never lock every item a free user already has). Migration 198
+    # (created_while_paid) must be applied before the flag goes on.
+    #
+    # Env var name == field name (no validation_alias). Settings is
+    # lru_cache'd, so a change needs the redeploy Railway does on every
+    # variable edit anyway — luna-backend only (agents run in that process).
+    WI_PREVIEW_LOCK_ENABLED: bool = False
+    WI_PREVIEW_LOCK_FROM: Optional[datetime] = None
+
+    @field_validator("WI_PREVIEW_LOCK_FROM", mode="before")
+    @classmethod
+    def validate_wi_preview_lock_from(cls, v):
+        """'' → None (an emptied Railway variable); a naive datetime → UTC."""
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        return v
+
+    @field_validator("WI_PREVIEW_LOCK_FROM")
+    @classmethod
+    def validate_wi_preview_lock_from_tz(cls, v):
+        if v is not None and v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v
+
+    # ── Conversation memory — .claude/plans/conversation_memory.md ──────────
+    # Kill switch for the hidden per-conversation memory the memory agent writes
+    # and the agents read. OFF: load returns nothing, the memory agent does not
+    # run and the router's rules are absent, so prompts stay as they are. Migration
+    # 200 must be applied before this goes on. Env var name == field name (no
+    # validation_alias). Settings is lru_cache'd, so a change needs the redeploy
+    # Railway does on every variable edit anyway.
+    CONVERSATION_MEMORY_ENABLED: bool = False
+    # Comma-separated users.user_id values. Set, it limits the feature to those
+    # users while the flag is on, so a live retest reaches nobody else. Unset,
+    # the flag alone decides. Plan conversation_memory_helper.md §4.
+    CONVERSATION_MEMORY_USER_IDS: Optional[str] = None
+
+    # artifact_analyzer (plan artifact_analyzer.md §4.11). Off: the router's
+    # CheckPriorReports becomes the deep_search dispatch it would have been.
+    # ARTIFACT_ANALYZER_USERS: comma-separated users.user_id; empty = everyone.
+    ARTIFACT_ANALYZER_ENABLED: bool = False
+    ARTIFACT_ANALYZER_USERS: Optional[str] = None
+    # read_full_text (plan artifact_analyzer_scope_full_text.md §4): the analyzer
+    # reads rulings and guided services in full, and saves reading corrections.
+    # Off: no tool, the prompt without its section, nothing saved. USERS as above.
+    ARTIFACT_ANALYZER_FULL_TEXT_ENABLED: bool = False
+    ARTIFACT_ANALYZER_FULL_TEXT_USERS: Optional[str] = None
+
+    # ── Official judicial principles — .claude/plans/official_principles_refs.md
+    # Gates RETRIEVAL only: the reg and case executors' principle side-calls and
+    # the Article 40 pin after URA enrichment. Rendering, persistence and the
+    # follow-up readers are always on, so turning this off never breaks a saved
+    # panel. Migration 212 must be applied before it goes on. Env var name ==
+    # field name (no validation_alias). Settings is lru_cache'd, so a change
+    # needs the redeploy Railway does on every variable edit anyway.
+    OFFICIAL_PRINCIPLES_ENABLED: bool = False
+
+    # ── Helper frame — .claude/plans/helper_frame.md ────────────────────────
+    # Off: OCR, the attachment summary, the pre-router memory hook and the
+    # memory agent run exactly as before (inline awaits + memory_task). On: they
+    # run as helpers in agents/helpers/ and each agent waits only for the
+    # helpers that are critical for it. Env var name == field name.
+    HELPER_FRAME_ENABLED: bool = False
+
+    # ── Attachment segmentation — .claude/plans/attachment_segmentation.md ──
+    # SEGMENTER: the segmenter helper runs on attachments over 5,000 chars and
+    # stores pages + sections (migration 215 must be applied first). Nobody
+    # reads the sections while DELIVERY is off (shadow mode).
+    # DELIVERY: the expanders / aggregator get core sections and the writer
+    # metadata + core + supporting, under the 100k / 300k caps. Off: today's
+    # 12k / 30k first-chars path, byte-identical.
+    # *_USERS: comma-separated users.user_id; empty = everyone.
+    ATTACHMENT_SEGMENTER_ENABLED: bool = False
+    ATTACHMENT_SEGMENTER_USERS: Optional[str] = None
+    ATTACHMENT_SEGMENT_DELIVERY_ENABLED: bool = False
+    ATTACHMENT_SEGMENT_DELIVERY_USERS: Optional[str] = None
+
+    # ── Angle map (خريطة الأوجه) — .claude/plans/relationship_map.md §4.7 ────
+    # The angle-map helper runs after the segmenter on each segmented attachment
+    # and stores its angles (migration 228 must be applied first). It also needs
+    # the segmenter on for that user. Nobody reads the maps yet (critical for no
+    # consumer). *_USERS: comma-separated users.user_id; empty = everyone.
+    # Env var name == field name (no validation_alias).
+    ANGLE_MAP_ENABLED: bool = False
+    ANGLE_MAP_USERS: Optional[str] = None
+    # «الأوجه» tab in an opened file (.claude/plans/angle_map_ui.md): who SEES the
+    # maps (GET /files/{id}/angle-maps + `angle_maps` in /files/status). Separate
+    # from the switch that BUILDS them, so maps can be built for users who do not
+    # see them yet. Also needs MY_FILES on. Env var name == field name.
+    ANGLE_MAP_UI_ENABLED: bool = False
+    ANGLE_MAP_UI_USERS: Optional[str] = None
+    # «الملفات» copies and angle maps (owner 2026-11-27,
+    # agents/memory/angle_mapper/library.py): a file attached from «الملفات»
+    # carries its file's map whole (the pane's «الخيوط» list and «بحث شامل»),
+    # and one with no map anywhere is mapped on Pro / Pro Plus / Max. Off: a copy
+    # has no map, as before. *_USERS: comma-separated users.user_id; empty =
+    # everyone. Env var name == field name (no validation_alias).
+    LIBRARY_FILE_MAPS_ENABLED: bool = False
+    LIBRARY_FILE_MAPS_USERS: Optional[str] = None
+
+    # ── «بحث شامل» (extended search) — .claude/plans/extended_search.md §4.8 ─
+    # On: an eligible deep-search turn (Pro / Pro Plus / Max, a fresh angle map
+    # of the turn's attachments, ≥ 10 points left) is planned by the angle-aware
+    # planner; a multi-search plan pauses on a plan card. Off: today's deep
+    # search, byte-identical. *_USERS: comma-separated users.user_id; empty =
+    # everyone. Env var name == field name (no validation_alias).
+    EXTENDED_SEARCH_ENABLED: bool = False
+    EXTENDED_SEARCH_USERS: Optional[str] = None
+
+    # ── One deep-search planner on V4.1 — .claude/plans/one_planner.md ──────
+    # On: the deep-search planner runs on V4.1 (slot ``deep_planner``) and is the
+    # ONLY planner — it asks, plans one search, or plans «بحث شامل» (when the
+    # turn qualifies; the router's ``extended`` is a hint). Off: today's two
+    # planners (Flash decider + the separate extended planner), byte-identical.
+    # *_USERS: comma-separated users.user_id; empty = everyone. Env var name ==
+    # field name (no validation_alias).
+    ONE_PLANNER_ENABLED: bool = False
+    ONE_PLANNER_USERS: Optional[str] = None
+
+    # ── The router waits for the file helpers — extended_search.md D34/D35 ───
+    # On: before routing, the turn waits for the segmenter + citation pins, then
+    # the angle map, on the message's files (each ≤ 300 s), and the waiting line
+    # names each step (ocr_progress.stage). Off: today's pre-router step,
+    # byte-identical (the readers after the router wait as before). *_USERS:
+    # comma-separated users.user_id; empty = everyone. Env var name == field name.
+    ROUTER_HELPER_WAITS_ENABLED: bool = False
+    ROUTER_HELPER_WAITS_USERS: Optional[str] = None
+
+    # ── Attachment agent — .claude/plans/attachment_agent.md ────────────────
+    # On: the router reaches the user's uploaded files only through the
+    # attachment agent (a router tool: reads by outline / find / sections /
+    # pages, returns code-checked quotes, applies the edits the user asked
+    # for). Off: the router opens attachments with unfold_workspace_item as
+    # before. *_USERS: comma-separated users.user_id; empty = everyone.
+    ATTACHMENT_AGENT_ENABLED: bool = False
+    ATTACHMENT_AGENT_USERS: Optional[str] = None
+
+    # ── Completion Search — .claude/plans/completion_search.md §4.10 ────────
+    # COMPLETION_SEARCH: the two planners get `complete_search` / `keep_results`
+    # (the search planner in place of `fetch_article`). Off: the search planner
+    # keeps `fetch_article` and the writer planner has no lookup tool.
+    # CITATION_PINS: the citation scan runs on every non-contract attachment and
+    # stores what it cites (migration 231 must be applied first). Nobody reads
+    # the rows while PIN_DELIVERY is off (shadow mode).
+    # CITATION_AGENT (on by default, no user list): what code cannot prove goes
+    # to the Completion Search agent, which fetches the article. Off = code only:
+    # the agent is not called and what it pinned before is not delivered.
+    # PIN_DELIVERY: the official article is printed under the attachment segment
+    # that cites it. Off: sections are delivered exactly as today.
+    # *_USERS: comma-separated users.user_id; empty = everyone.
+    COMPLETION_SEARCH_ENABLED: bool = False
+    COMPLETION_SEARCH_USERS: Optional[str] = None
+    ATTACHMENT_CITATION_PINS_ENABLED: bool = False
+    ATTACHMENT_CITATION_PINS_USERS: Optional[str] = None
+    ATTACHMENT_CITATION_AGENT_ENABLED: bool = True
+    ATTACHMENT_PIN_DELIVERY_ENABLED: bool = False
+    ATTACHMENT_PIN_DELIVERY_USERS: Optional[str] = None
+
+    # ── Aggregator file refs — .claude/plans/aggregator_file_refs.md §4.9 ───
+    # On: the ordinary deep search's aggregator sees its documents' sections
+    # labelled with ready tags (`〔F3·S7 · …〕` under `### WI-3 · …`), may cite a section of the
+    # user's file as `[F3·S7]` (a whole short file as `[F3]`), and the
+    # publisher writes the resolved refs to workspace_item_file_refs
+    # (migration 235 must be applied first). Off: input, prompt and output
+    # byte-identical to before. «بحث موسّع» is not covered (v1).
+    # *_USERS: comma-separated users.user_id; empty = everyone.
+    # Env var name == field name.
+    AGGREGATOR_FILE_REFS_ENABLED: bool = False
+    AGGREGATOR_FILE_REFS_USERS: Optional[str] = None
+
+    # ── «ملفاتي» — .claude/plans/my_files.md §7 ─────────────────────────────
+    # Off: every /api/v1/files route answers 404. *_USERS: comma-separated
+    # users.user_id; empty = everyone. Env var name == field name.
+    MY_FILES_ENABLED: bool = False
+    MY_FILES_USERS: Optional[str] = None
+    # «النصوص المثبّتة» on the file (owner 2026-11-27): an opened file shows, under
+    # each section, the official articles that section cites (GET /files/{id}
+    # `pinned_texts`), and the pane lists the conversation's «النصوص المثبّتة»
+    # card under «الملفات» instead of «العناصر» (`pinned_texts` in /files/status).
+    # Display only: the card is still written and read by the agents as before.
+    # Also needs MY_FILES on. *_USERS: comma-separated users.user_id; empty =
+    # everyone. Env var name == field name.
+    FILE_PINNED_TEXTS_UI_ENABLED: bool = False
+    FILE_PINNED_TEXTS_UI_USERS: Optional[str] = None
+
+    # ── Files in their own table — .claude/plans/my_files.md §4 (Phase 2) ────
+    # Spec: .claude/plans/my_files_phase2.md §C. Migrations 221 + 222 first.
+    # Until PostgREST serves user_files and workspace_items.file_id both
+    # switches read as OFF (shared/files/flags.py).
+    # READ : attachment text, summary, title and type are loaded from user_files.
+    # WRITE: OCR, the summarizer, upload finalize / cancel, the retention sweep and
+    #        the upload reconciler write user_files; the conversation items follow
+    #        by trigger. *_USERS: comma-separated users.user_id; empty = everyone.
+    # Env var name == field name (no validation_alias).
+    USER_FILES_READ_ENABLED: bool = False
+    USER_FILES_READ_USERS: Optional[str] = None
+    USER_FILES_WRITE_ENABLED: bool = False
+    USER_FILES_WRITE_USERS: Optional[str] = None
 
     # ── Reranker decider engine — .claude/plans/reranker_decider_engine.md ──
     # "llm" | "decider". "llm" = today's qwen path (default). "decider" =

@@ -5,6 +5,7 @@ import {
   BookText,
   FileText,
   FileSearch,
+  Gavel,
   ImageIcon,
   AlertCircle,
   PenLine,
@@ -14,11 +15,10 @@ import {
   ThumbsUp,
   ThumbsDown,
   HelpCircle,
-  CornerUpLeft,
 } from "lucide-react";
-import { memo, useState, useCallback, useRef, useEffect, type KeyboardEvent } from "react";
+import { memo, useState, useCallback, useMemo, useRef, useEffect, type KeyboardEvent } from "react";
 import TextareaAutosize from "react-textarea-autosize";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Tooltip,
   TooltipTrigger,
@@ -42,6 +42,11 @@ import { TemplatesUsedLine } from "@/components/chat/TemplatesUsedLine";
 import { WiBadge } from "@/components/workspace/WiBadge";
 import { getDoneAt } from "@/components/analytics/run-tracker";
 import { useAnswerSeen } from "@/components/analytics/useAnswerSeen";
+import { parseLibraryLinks, type LibraryLink } from "@/lib/contracts/library-links";
+import { parseQuoteRefs, withQuoteRefs } from "@/lib/contracts/quote-refs";
+import { QuoteRefMarker } from "@/components/chat/QuoteRefMarker";
+import { PlanCard, type PlanChoiceHandler } from "@/components/chat/PlanCard";
+import { parseExtendedPlan } from "@/lib/contracts/extended-plan";
 import type {
   Attachment,
   Message,
@@ -95,16 +100,13 @@ interface MessageBubbleProps {
   /** Navigate to reference ``n`` inside ``artifactId`` (identity-stable). */
   onCitationNavigate?: (artifactId: string, n: number) => void;
   /**
-   * Phase E (full_redesign §9 O5): workspace_item ids the planner flagged
-   * as "already covers this question" for this assistant message. When
-   * non-empty a chip renders below the model badge ("راجع البطاقة
-   * السابقة") that jumps to the existing card in the workspace pane.
-   * Sourced from ``chat-store.referencedItemsByMessage`` so it survives
-   * the messages-cache invalidate at stream completion.
+   * Earlier workspace_items this reply leans on without publishing a new
+   * card (a reply built from a prior report). They open through the same
+   * «افتح …» button as the turn's own cards, so every answer with a source
+   * looks the same. Persisted ``messages.referenced_item_ids``, or the live
+   * ``chat-store.referencedItemsByMessage`` entry before a reload.
    */
   referencedItemIds?: string[];
-  /** Open + highlight a referenced workspace_item (chip click). */
-  onJumpToReferencedItem?: (itemId: string) => void;
   /**
    * «القوالب المستخدمة في الكتابة»: the templates this answer's draft was built
    * on (persisted ``metadata.templates_used`` or the live SSE fallback).
@@ -124,6 +126,12 @@ interface MessageBubbleProps {
    * passed for the latest assistant message.
    */
   nextSteps?: NextStep[];
+  /**
+   * «بحث شامل» plan-card button → sends the choice as a normal message
+   * (ChatContainer → useSendMessage). Only the card row uses it; it is live
+   * only while that row is the latest message (``isLatestAssistant``).
+   */
+  onPlanChoice?: PlanChoiceHandler;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -138,10 +146,10 @@ export const MessageBubble = memo(function MessageBubble({
   citationArtifactId,
   onCitationNavigate,
   referencedItemIds,
-  onJumpToReferencedItem,
   templatesUsed,
   isLatestAssistant,
   nextSteps,
+  onPlanChoice,
 }: MessageBubbleProps) {
   const [feedback, setFeedback] = useState<FeedbackState>("none");
   const [isEditing, setIsEditing] = useState(false);
@@ -160,6 +168,18 @@ export const MessageBubble = memo(function MessageBubble({
   const isAgentQuestion = metadataKind === "agent_question";
   const isAgentAnswer = metadataKind === "agent_answer";
   const agentSuggestions = isAgentQuestion ? message.metadata?.suggestions : undefined;
+  // «بحث شامل» plan card (extended_search.md §4.4): an agent_question row
+  // paused with ``pause_reason = "extended_plan"``. A malformed card falls
+  // back to the row's text (the same plan in words). Memoized on the raw value
+  // so the card's props keep their identity while another message streams.
+  const rawExtendedPlan =
+    isAgentQuestion && message.metadata?.pause_reason === "extended_plan"
+      ? message.metadata?.extended_plan
+      : undefined;
+  const planCard = useMemo(
+    () => (rawExtendedPlan === undefined ? null : parseExtendedPlan(rawExtendedPlan)),
+    [rawExtendedPlan]
+  );
   // Window C: assistant messages whose agent run produced one or more
   // workspace_items get an inline source chip + clickable citations.
   // Defensive check — backend may not yet populate this field.
@@ -168,14 +188,42 @@ export const MessageBubble = memo(function MessageBubble({
     !isAgentQuestion &&
     Array.isArray(artifactIds) &&
     artifactIds.length > 0;
-  // Phase E (§9 O5): planner referenced a prior artifact instead of
-  // publishing a new card; render a "go to prior card" chip below the
-  // bubble body.
-  const hasReferencedItems =
-    !isUser &&
-    !isAgentQuestion &&
-    Array.isArray(referencedItemIds) &&
-    referencedItemIds.length > 0;
+  // The cards the «افتح …» button opens: this turn's own, then earlier ones
+  // the reply leans on. One button for both (owner, 2026-11-03): a reply
+  // built from a prior report gets the same green CTA as a search reply.
+  // ``hasArtifacts`` stays own-cards-only — citations resolve against it.
+  const referencedOnly =
+    !isUser && !isAgentQuestion && Array.isArray(referencedItemIds)
+      ? referencedItemIds.filter((id) => !artifactIds?.includes(id))
+      : [];
+  const openIds = hasArtifacts
+    ? [...artifactIds!, ...referencedOnly]
+    : referencedOnly;
+  // OCR page-budget notices for this turn's files (persisted
+  // ``metadata.ocr_notices``; arrives with the refetch at done).
+  const rawOcrNotices = !isUser && !isAgentQuestion ? message.metadata?.ocr_notices : undefined;
+  const ocrNotices = Array.isArray(rawOcrNotices)
+    ? rawOcrNotices.filter((n): n is string => typeof n === "string" && n.trim() !== "")
+    : [];
+  // «اقرأ الحكم كاملًا»: the ruling pages this reply quotes or corrects
+  // (persisted ``metadata.library_links``; it arrives with the refetch at done).
+  const libraryLinks =
+    !isUser && !isAgentQuestion ? parseLibraryLinks(message.metadata?.library_links) : [];
+  // A reply built from a prior report: its quotes sit behind the text's
+  // ``[n]`` and open in place (persisted ``metadata.quote_refs``; like the
+  // links, it arrives with the refetch at done). Memoized on the raw value so
+  // the renderer below stays a cache hit while another message streams.
+  const rawQuoteRefs = !isUser && !isAgentQuestion ? message.metadata?.quote_refs : undefined;
+  const quoteRefs = useMemo(() => parseQuoteRefs(rawQuoteRefs), [rawQuoteRefs]);
+  const renderQuoteCitation = useMemo(
+    () =>
+      quoteRefs.length > 0
+        ? (n: number) => (
+            <QuoteRefMarker n={n} quote={quoteRefs.find((r) => r.n === n)} />
+          )
+        : undefined,
+    [quoteRefs]
+  );
   // «القوالب المستخدمة في الكتابة»: any settled assistant answer whose turn
   // drafted something — never mid-stream, never on a failed row or the
   // agent_question callout.
@@ -281,8 +329,11 @@ export const MessageBubble = memo(function MessageBubble({
 
   const displayContent = isCurrentlyStreaming ? streamingContent : message.content;
   // What both «نسخ» menus copy: the live stream while it is still arriving,
-  // the settled content after. CopyMenu derives the «النسخ لناجز» plain text.
-  const copyText = isCurrentlyStreaming ? (streamingContent ?? "") : message.content;
+  // the settled content after — with the quotes its [n] open, so a pasted
+  // number still points at something. CopyMenu derives the «النسخ لناجز» text.
+  const copyText = isCurrentlyStreaming
+    ? (streamingContent ?? "")
+    : withQuoteRefs(message.content, quoteRefs);
 
   // ==========================================================================
   // USER MESSAGE — compact tinted bubble at the inline-end. The shrink-wrapped
@@ -497,8 +548,8 @@ export const MessageBubble = memo(function MessageBubble({
               "border-primary/40 bg-primary/[0.04] border-s-4 border-s-primary/70"
           )}
         >
-          {/* Agent question header */}
-          {isAgentQuestion && (
+          {/* Agent question header (the plan card carries its own title) */}
+          {isAgentQuestion && !planCard && (
             <div className="flex items-center gap-1.5 mb-1.5">
               <HelpCircle className="h-3.5 w-3.5 text-primary" />
               <span className="text-xs font-semibold text-primary">
@@ -507,8 +558,28 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           )}
 
-          {/* Content */}
-          {isCurrentlyStreaming ? (
+          {/* OCR page-budget notices (ocr_page_budget.md): which pages of the
+              turn's files were extracted — above the answer that rests on them. */}
+          {ocrNotices.length > 0 && (
+            <div
+              role="note"
+              className="mb-2.5 rounded-md border border-warning-fg/25 bg-warning px-3 py-2 text-xs leading-relaxed text-warning-fg tabular-nums [text-justify:auto] text-start"
+            >
+              {ocrNotices.map((line, i) => (
+                <p key={i}>{line}</p>
+              ))}
+            </div>
+          )}
+
+          {/* Content — a plan card replaces the row's text */}
+          {planCard ? (
+            <PlanCard
+              card={planCard}
+              conversationId={message.conversation_id}
+              isLatest={isLatestAssistant === true}
+              onChoose={onPlanChoice}
+            />
+          ) : isCurrentlyStreaming ? (
             <StreamingText content={streamingContent ?? ""} />
           ) : (
             <MarkdownRenderer
@@ -518,36 +589,25 @@ export const MessageBubble = memo(function MessageBubble({
                   ? handleCitationClick
                   : undefined
               }
+              renderCitation={renderQuoteCitation}
             />
           )}
 
-          {/* Sources + referenced prior cards — one always-visible row: for a
-              legal answer, source presence is content, not chrome, so it
-              never hides behind hover. Both stay hidden
-              during streaming — their SSE events attach to the assistant
-              message_id and the bubble re-renders with them once settled. */}
-          {!isCurrentlyStreaming &&
-            (hasArtifacts || hasReferencedItems) && (
-              <div className="flex flex-wrap items-center gap-1.5 mt-3">
-                {hasArtifacts && (
-                  <ArtifactChip
-                    artifactIds={artifactIds!}
-                    artifactLookup={artifactLookup}
-                    onOpenArtifact={onOpenArtifact}
-                  />
-                )}
-                {hasReferencedItems &&
-                  referencedItemIds!.map((id) => (
-                    <ReferencedItemChip
-                      key={id}
-                      itemId={id}
-                      label={artifactLookup?.[id]?.title}
-                      seq={artifactLookup?.[id]?.wi_seq}
-                      onJump={onJumpToReferencedItem}
-                    />
-                  ))}
-              </div>
-            )}
+          {/* Sources — one always-visible row: for a legal answer, source
+              presence is content, not chrome, so it never hides behind
+              hover. Hidden during streaming — the SSE events attach to the
+              assistant message_id and the bubble re-renders with them once
+              settled. */}
+          {!isCurrentlyStreaming && (openIds.length > 0 || libraryLinks.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-3">
+              <ArtifactChip
+                artifactIds={openIds}
+                artifactLookup={artifactLookup}
+                onOpenArtifact={onOpenArtifact}
+              />
+              <LibraryLinkButtons links={libraryLinks} />
+            </div>
+          )}
 
           {/* Templates the draft was built on — every settled writing turn. */}
           {hasTemplatesUsed && (
@@ -560,7 +620,7 @@ export const MessageBubble = memo(function MessageBubble({
 
           {/* Agent question suggestions (read-only chips — the user types their reply
               into the normal chat input; clicking a chip is a future enhancement) */}
-          {isAgentQuestion && agentSuggestions && agentSuggestions.length > 0 && (
+          {isAgentQuestion && !planCard && agentSuggestions && agentSuggestions.length > 0 && (
             <div className="flex flex-wrap gap-1.5 mt-2.5">
               {agentSuggestions.map((s, i) => (
                 <span
@@ -760,6 +820,7 @@ const DEFINITE_SUBTYPE: Record<string, string> = {
   memory_file: "الذاكرة",
   legal_opinion: "الرأي القانوني",
   legal_synthesis: "التحليل القانوني",
+  extended_synthesis: "البحث الشامل",
 };
 
 const DEFINITE_KIND: Record<WorkspaceItemKind, string> = {
@@ -769,6 +830,7 @@ const DEFINITE_KIND: Record<WorkspaceItemKind, string> = {
   agent_writing: "المسودة",
   convo_context: "ملخص المحادثة",
   references: "المراجع",
+  pinned_texts: "النصوص المثبّتة",
 };
 
 /** «المصدر» is the honest fallback while the workspace list is still loading. */
@@ -862,52 +924,35 @@ function ArtifactChip({
   );
 }
 
-// ============================================================================
-// Referenced item chip (Phase E — full_redesign §9 O5)
-// ============================================================================
-
-interface ReferencedItemChipProps {
-  itemId: string;
-  /** Optional resolved title from the workspace list cache. */
-  label?: string;
-  /** ``wi_seq`` of the referenced card — the alias the reply may have cited. */
-  seq?: number | null;
-  onJump?: (itemId: string) => void;
-}
-
 /**
- * "راجع البطاقة السابقة" chip — rendered on an assistant bubble when the
- * planner's responder set ``build_artifact=False`` + ``referenced_item_id``
- * (no new card published). Clicking jumps to and highlights the referenced
- * card in the workspace pane.
- *
- * Subtle outline style — distinct from the inline ``ArtifactChip`` so the
- * user can tell at a glance that "this conversation re-used a prior card"
- * vs "this turn produced its own card".
+ * «اقرأ الحكم كاملًا» — one outline button per ruling the reply's text comes
+ * from, beside the green «افتح …» CTA (which stays the loudest thing in the
+ * row). Opens the ruling's library page in a new tab so the chat stays put.
+ * With two or more, each names its ruling, or they would read as duplicates.
  */
-function ReferencedItemChip({
-  itemId,
-  label,
-  seq,
-  onJump,
-}: ReferencedItemChipProps) {
-  const labelText = label ? `راجع: ${label}` : "راجع البطاقة السابقة";
+function LibraryLinkButtons({ links }: { links: LibraryLink[] }) {
+  if (links.length === 0) return null;
+  const named = links.length > 1;
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      className={cn(
-        "h-7 gap-1.5 px-2.5 text-xs",
-        "rounded-full border-border/70 text-muted-foreground hover:text-foreground",
-        "hover:bg-accent/40 transition-colors",
-      )}
-      onClick={() => onJump?.(itemId)}
-      aria-label="فتح البطاقة السابقة"
-    >
-      <CornerUpLeft className="h-3 w-3" />
-      <span className="truncate max-w-[280px]">{labelText}</span>
-      <WiBadge seq={seq} />
-    </Button>
+    <>
+      {links.map((link) => (
+        <a
+          key={link.url}
+          href={link.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            buttonVariants({ variant: "outline", size: "sm" }),
+            "h-8 max-w-full gap-1.5 px-3 text-xs"
+          )}
+        >
+          <Gavel className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">
+            {named && link.title ? `${link.label}: ${link.title}` : link.label}
+          </span>
+        </a>
+      ))}
+    </>
   );
 }
 

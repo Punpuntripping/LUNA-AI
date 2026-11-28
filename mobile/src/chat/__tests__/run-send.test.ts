@@ -154,6 +154,20 @@ describe("send — deep search progress around done", () => {
     assert.equal(h.store.getState().streams[C1], undefined);
   });
 
+  test("a run that never left planning seals no chip (the planner handed the request back)", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_run_started", { agent_family: "deep_search" }));
+    s.push(frame("agent_progress", { stage: "planning", text: "تحليل السؤال وتخطيط البحث" }));
+    s.push(frame("agent_run_finished", { agent_family: "deep_search" }));
+    s.push(frame("token", { text: "ما الزاوية التي تريدها؟" }));
+    s.push(frame("done", DONE));
+    await promise;
+    assert.equal(h.store.getState().summaries.a1, undefined);
+  });
+
   test("stage never walks backwards and empty stage/text are tolerated", async () => {
     const h = harness();
     const { promise } = await startSend(h);
@@ -256,6 +270,45 @@ describe("send — refusals restore the composer", () => {
     h.streams[0].push(frame("quota_exceeded", { meter: "ocr", period: "daily", used: 1, limit: 1, resets_at: "", message_ar: "حد" }));
     const result = await promise;
     assert.equal(result.status === "refused" && result.restoreText, null);
+  });
+});
+
+describe("send — deep_search_gated (plan gate, migration 197)", () => {
+  test("the turn is ANSWERED: refusal text saved as the reply, user row kept, banner set", async () => {
+    const h = harness();
+    const { promise, committed } = await startSend(h, "قارن بين نظامي العمل والخدمة المدنية");
+    const info = {
+      reason: "free_limit" as const,
+      plan_id: "free",
+      upgrade_options: ["basic", "pro", "max"],
+      resets_at: "2026-11-19T09:00:00+00:00",
+      message_ar: "استخدمت البحث العميق المتاح في باقتك لهذه الفترة.",
+    };
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("deep_search_gated", info));
+    s.push(frame("token", { text: "يحتاج هذا الطلب إلى بحث عميق." }));
+    s.push(frame("done", DONE));
+    const result = await promise;
+
+    // Not a refusal: the send committed and the answer is the refusal text.
+    assert.deepEqual(result, { status: "done", assistantMessageId: "a1" });
+    assert.equal(committed(), 1);
+    const [answer, user] = h.cache.rows(C1);
+    assert.equal(answer.message_id, "a1");
+    assert.equal(answer.content, "يحتاج هذا الطلب إلى بحث عميق.");
+    assert.equal(user.message_id, "u1");
+    assert.deepEqual(h.store.getState().notices[C1], { kind: "deep_search_gated", info });
+  });
+
+  test("the next send clears the banner", async () => {
+    const h = harness();
+    h.store.setNotice(C1, {
+      kind: "deep_search_gated",
+      info: { reason: "low_points", plan_id: "basic", upgrade_options: [], resets_at: null, message_ar: "رصيدك المتبقي لا يكفي لبدء بحث عميق جديد." },
+    });
+    await startSend(h);
+    assert.equal(h.store.getState().notices[C1], undefined);
   });
 });
 
@@ -785,6 +838,27 @@ describe("auto-open", () => {
     await promise;
     assert.deepEqual(h.store.getState().autoOpen[C1], { itemId: "d1", kind: "agent_writing", title: "مذكرة", seq: 1 });
   });
+
+  test("«بحث شامل»: the first report opens, later ones never swap the sheet, the merged answer does", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 3, done: 0 } } }));
+    s.push(frame("workspace_item_created", { item_id: "r2", kind: "agent_search", title: "تقرير 2", created_by: "agent" }));
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "r2", "the first report to finish opens");
+    s.push(frame("workspace_item_created", { item_id: "r1", kind: "agent_search", title: "تقرير 1", created_by: "agent" }));
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "r2", "a later report only joins the list");
+    s.push(frame("workspace_item_created", {
+      item_id: "m1", kind: "agent_search", title: "جواب مدمج", created_by: "agent", subtype: "extended_synthesis",
+    }));
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "m1", "the merged answer always opens");
+    s.push(frame("done", DONE));
+    await promise;
+  });
 });
 
 describe("workspace item events", () => {
@@ -887,6 +961,81 @@ describe("retry / regenerate", () => {
     assert.equal(h.posts[0].content, "السؤال الأصلي");
     h.streams[0].push(frame("parallel_limit", { detail: "حد", limit: 1, running: 1, running_conversation_ids: [], upgrade_plan: null }));
     await p;
+  });
+});
+
+describe("send — «بحث شامل» plan choice", () => {
+  const CHOICE = { run_id: "r1", option: "plan" as const };
+  const TAG = { kind: "agent_answer", run_id: "r1", plan_choice: "plan" };
+  const QUOTA = { meter: "ord" as const, period: "daily" as const, used: 1, limit: 1, resets_at: "", message_ar: "حد" };
+
+  test("the POST carries plan_choice; the optimistic and the confirmed rows are tagged agent_answer", async () => {
+    const h = harness();
+    const promise = h.engine.send({ conversationId: C1, content: "نفّذ الخطة", planChoice: CHOICE });
+    await tick();
+    assert.deepEqual(h.posts[0].payload, { content: "نفّذ الخطة", attachment_ids: null, plan_choice: CHOICE });
+    assert.deepEqual(h.cache.rows(C1)[0].metadata, TAG);
+    h.streams[0].push(frame("message_start", START));
+    await tick();
+    assert.equal(h.cache.rows(C1)[0].message_id, "u1");
+    assert.deepEqual(h.cache.rows(C1)[0].metadata, TAG);
+    h.streams[0].push(frame("done", DONE));
+    await promise;
+  });
+
+  test("a typed send carries no plan_choice and no metadata", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    assert.equal("plan_choice" in h.posts[0].payload, false);
+    assert.equal(h.cache.rows(C1)[0].metadata, undefined);
+    h.streams[0].push(frame("quota_exceeded", QUOTA));
+    await promise;
+  });
+
+  test("refused → the label never goes back into the composer (the card's buttons come back)", async () => {
+    const h = harness();
+    const promise = h.engine.send({ conversationId: C1, content: "نفّذ الخطة", planChoice: CHOICE });
+    await tick();
+    h.streams[0].push(frame("quota_exceeded", QUOTA));
+    const result = await promise;
+    assert.equal(result.status === "refused" && result.restoreText, null);
+    assert.equal(h.cache.rows(C1).length, 0);
+  });
+
+  test("retrying a failed plan-card answer re-sends the same choice", async () => {
+    const h = harness();
+    h.cache.seed(C1, [
+      msg({
+        message_id: "f1",
+        role: "user",
+        content: "نفّذ الأوفر",
+        isFailed: true,
+        metadata: { kind: "agent_answer", run_id: "r1", plan_choice: "cheaper" },
+      }),
+    ]);
+    const p = h.engine.retry(C1, "f1");
+    await tick();
+    assert.deepEqual(h.posts[0].payload.plan_choice, { run_id: "r1", option: "cheaper" });
+    h.streams[0].push(frame("quota_exceeded", QUOTA));
+    await p;
+  });
+
+  test("agent_progress data.searches feeds the tracker: kept when omitted, done only goes up", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_run_started", { agent_family: "deep_search" }));
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 4, done: 0 } } }));
+    await tick();
+    assert.deepEqual(selectDeepSearchProgress(h.store.getState(), C1)?.searches, { total: 4, done: 0 });
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { sources: 9 } }));
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 4, done: 2 } } }));
+    s.push(frame("agent_progress", { stage: "evaluating", text: "", data: { searches: { total: 4, done: 1 } } }));
+    await tick();
+    assert.deepEqual(selectDeepSearchProgress(h.store.getState(), C1)?.searches, { total: 4, done: 2 });
+    s.push(frame("done", DONE));
+    await promise;
   });
 });
 

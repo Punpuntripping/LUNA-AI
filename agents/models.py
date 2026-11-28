@@ -74,8 +74,24 @@ class DispatchAgent(BaseModel):
             "Short Arabic content-derived label (≤80 chars, typical 30–60). "
             "Used as workspace_item.title and agent_runs.task_label. "
             "Describes the SUBJECT of the task, not the action — no verbs "
-            "like «أبحث»/«أكتب»/«أحلل». Stable across rephrases of the same "
-            "question."
+            "like «أبحث»/«أكتب»/«أحلل». Uses the user's own words for the "
+            "matter, never a legal label they did not use. Stable across "
+            "rephrases of the same question."
+        ),
+    )
+    accepts_search_offer: bool = Field(
+        default=False,
+        description=(
+            "True only when the last reply offered to search and this message "
+            "accepts that offer."
+        ),
+    )
+    extended: bool = Field(
+        default=False,
+        description=(
+            "deep_search only: True to run «بحث شامل» on the attached files — "
+            "only when the section «بحث شامل» says it is available this turn. "
+            "False (the default) = an ordinary deep search."
         ),
     )
     # NOTE: the router no longer paraphrases the query into a ``describe_query``
@@ -134,11 +150,67 @@ class DispatchAgent(BaseModel):
 
 # ── Tier-2 input contract ─────────────────────────────────────────────────
 
+class CheckPriorReports(BaseModel):
+    """Router asks whether prior search reports already answer this message.
+
+    An output, not a mid-run tool: it ends the router's run, because whatever the
+    verdict the router has nothing left to do. The orchestrator runs the
+    artifact_analyzer, the responder writes any reply, and insufficient goes
+    straight to deep search (plan artifact_analyzer.md §4.5).
+    """
+
+    type: Literal["check_reports"] = "check_reports"
+    task_label: str = Field(
+        max_length=80,
+        description=(
+            "Same rules as DispatchAgent.task_label. Becomes the card title if a "
+            "search runs."
+        ),
+    )
+    target_wi: str | None = Field(
+        default=None,
+        description='Alias of the report this message follows up on (e.g. "WI-3").',
+    )
+    attached_wis: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ATTACHED_ITEMS,
+        description=(
+            "With more than 3 prior reports: the ones most likely to hold the "
+            "answer. Otherwise empty."
+        ),
+    )
+    target_item_id: str | None = Field(
+        default=None,
+        description="Resolved by the output validator from target_wi. Do not emit.",
+    )
+    attached_item_ids: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ATTACHED_ITEMS,
+        description="Resolved by the output validator from attached_wis. Do not emit.",
+    )
+
+    def to_dispatch(self) -> DispatchAgent:
+        """The dispatch this stands for when the analyzer does not run."""
+        return DispatchAgent(
+            agent_family="deep_search",
+            task_label=self.task_label,
+            target_wi=self.target_wi,
+            attached_wis=self.attached_wis,
+            target_item_id=self.target_item_id,
+            attached_item_ids=self.attached_item_ids,
+        )
+
+
 class ChatMessageSnapshot(BaseModel):
     """A single chat message frozen at dispatch time."""
     role: Literal["user", "assistant"]
     content: str
     created_at: str
+    # True on the router's reply that explored a request the deep_search
+    # planner handed back as too general (``metadata.planner_handback``). The
+    # planner reads it to know the user has since answered, so it searches
+    # instead of handing the same request back twice.
+    planner_handback: bool = False
 
 
 class WorkspaceItemSnapshot(BaseModel):
@@ -193,18 +265,39 @@ class MajorAgentInput(BaseModel):
     )
     recent_messages: list[ChatMessageSnapshot] = Field(
         default_factory=list,
-        description="Last N chat messages (default 3, per-agent overridable).",
+        description=(
+            "The chat history. For deep_search and writing: every message since "
+            "the compaction cutoff, as the router sees it. Other families keep a "
+            "short tail."
+        ),
     )
+    # deep_search only: True when the router dispatched this turn, so the
+    # planner may hand a general request back to it for exploring (plan:
+    # planner full history + hand-back, 2026-11-16). False on resume legs,
+    # editorial pins, the simple_search fall-back and the analyzer's search.
+    allow_handback: bool = False
     compaction_summary_md: str | None = Field(
         default=None,
         description=(
             "content_md of the latest kind='convo_context' workspace item — the "
             "convo_compactor's summary of the turns that fell behind "
-            "conversations.compacted_through_message_id. ``recent_messages`` is "
-            "a fixed-size tail and is NOT filtered by that cutoff, so without "
-            "this the specialists see no trace of a compacted conversation. "
+            "conversations.compacted_through_message_id. The planners' "
+            "``recent_messages`` start after that cutoff (the other families' "
+            "short tail ignores it), so without this they see no trace of a "
+            "compacted conversation. "
             "وضع السرية: carried ALREADY ENCODED with the turn codec (the "
             "orchestrator encodes at load; masked-mode-off is byte passthrough)."
+        ),
+    )
+    conversation_memory_md: str | None = Field(
+        default=None,
+        description=(
+            "The <conversation_memory> block from "
+            "``agents.utils.conversation_memory.render_conversation_memory``: "
+            "the hidden per-conversation memory only the router writes. None "
+            "when it has no entries or the feature is off. Already rendered and "
+            "already encoded with the turn codec, and its content was escaped "
+            "once at render time: pass it through verbatim, never re-escape it."
         ),
     )
     target_item_id: str | None = Field(
@@ -234,6 +327,12 @@ class MajorAgentInput(BaseModel):
     # the family is on ``RESPONDER_UNIFIED_FAMILIES``. ``exclude=True`` +
     # ``repr=False``: it holds the whole message history and must never be
     # dumped into a span, a log line or a serialized payload.
+    # What the artifact_analyzer established and what is missing, as a plain dict
+    # so it survives a pause in paused_runs (plan artifact_analyzer.md §4.7).
+    analyzer_handoff: dict | None = None
+    # True once the analyzer ran this turn, or when it is off. The planner may
+    # only revert while this is False, which is what makes a loop impossible.
+    analyzer_checked: bool = False
     router_context: Any = Field(default=None, exclude=True, repr=False)
     # The turn's ``WelcomeState`` (``agents/utils/welcome.py``) — the state
     # behind ``welcome_instruction``. Lets a flagged family's failure fallback

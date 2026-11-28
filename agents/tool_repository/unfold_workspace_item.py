@@ -8,6 +8,7 @@ returned only ``content_md``, this returns the body PLUS a used-only,
     [2] قضية: [{case number}] {card title} — {snippet}   (cases domain)
     [3] {service name}                                   (compliance domain)
     [4] تعميم: {title} — {entity}                        (circulars domain)
+    [5] مبدأ قضائي: {title} ({bodies}، {decisions}) — {rule}  (principles domain)
 
 The numbers match the ``[n]`` citation markers in ``content_md`` (the same
 ``workspace_item_references.n``), so an agent reading the item can map any
@@ -87,8 +88,31 @@ from agents.deep_search_v4.aggregator.preprocessor import (
     build_snippet,
 )
 from agents.deep_search_v4.shared.case_summary import strip_pipeline_sections
+# The ONE principle row → shell builder and the card's own title / decision-line
+# helpers (``aggregator.preprocessor._reference_from_ura`` titles the card with
+# the same two) — imported, never re-derived, like ``judgment_subject`` below.
+from agents.deep_search_v4.ura.principles import (
+    PRINCIPLE_COLUMNS,
+    principle_decision_line,
+    principle_from_row,
+    principle_id_from_ref,
+    principle_title,
+)
 from agents.deep_search_v4.ura.schema import CaseURAResult
+from agents.utils.reading_corrections import KEY as CORRECTIONS_KEY, with_corrections
+from shared.attachments.overlay import correct_text
+from shared.files import store as files_store
 from shared.seo.judgment_naming import judgment_subject
+from shared.workspace.file_refs import labelled_report_text
+# The WI preview lock — the SAME decision and cut the backend applies to the
+# web / app (shared/, so agents/ never imports backend/ for it).
+from shared.workspace.preview_lock import (
+    LockPolicy,
+    cited_numbers,
+    hidden_refs_line_ar,
+    is_locked,
+    preview_cut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +125,7 @@ _REGS_TABLE = "regulations_v2"
 _CASES_TABLE = "cases"
 _SERVICES_TABLE = "services"
 _CIRCULARS_TABLE = "circulars"
+_PRINCIPLES_TABLE = "official_principles"  # RLS on, service-role only
 
 # PostgREST `.in_()` batch size — matches references_service / enrich.py.
 _ID_BATCH = 150
@@ -129,6 +154,8 @@ _DOMAIN_TYPE_LABELS = {
     "cases": "قضية",
     "compliance": "خدمة حكومية",
     "circulars": "تعميم",
+    # ``DOMAIN_META.principles`` — an official judicial principle.
+    "principles": "مبدأ قضائي",
 }
 
 # ``regulations_v2.doc_type_raw`` not-determined sentinel. Normalised away so a
@@ -219,6 +246,11 @@ class HasWorkspaceContext(Protocol):
     Any concrete deps object (``RouterDeps`` / ``PlannerDeps`` /
     ``WriterPlannerDeps``) satisfies this — they all carry these three.
     Kept loose (``object``) to avoid hard imports of the supabase client here.
+
+    Optional, read with ``getattr``: ``wi_lock_policy`` (RouterDeps only) — the
+    WI preview lock for this router turn; absent / None = full content.
+    ``attachment_agent_on`` (RouterDeps only) — uploaded files are read by the
+    attachment agent, not unfolded; ``workspace_item_summaries`` supplies kinds.
     """
 
     supabase: object
@@ -288,16 +320,35 @@ def _select_in(supabase, table: str, columns: str, col: str, ids: list[str]) -> 
     return out
 
 
-def _fetch_item(supabase, item_id: str, user_id: str) -> dict | None:
+def _fetch_item(
+    supabase, item_id: str, user_id: str, *, with_lock_columns: bool = False,
+) -> dict | None:
     """Fetch ``{title, content_md}`` for one WI in the user's scope.
 
     The service-role client bypasses RLS, so ``.eq("user_id", user_id)`` is
     the load-bearing scope filter (mirrors read_workspace_item).
+
+    ``with_lock_columns`` adds what the WI preview lock decides on (kind,
+    created_by, created_at, metadata, created_while_paid — migration 198) and
+    ``wi_seq`` for the marker. Only a router turn of a free user with the flag
+    on asks for them, so every other read keeps its short select. ``kind`` is
+    always read: only an attachment carries the user's text corrections
+    (``unfold_parts``), so a report's unfold never looks for them.
     """
+    columns = (
+        "title, content_md, wi_seq, kind, created_by, created_at, metadata, "
+        "created_while_paid"
+        if with_lock_columns
+        # Only the saved reading corrections, not the whole metadata.
+        else f"title, content_md, kind, {CORRECTIONS_KEY}:metadata->{CORRECTIONS_KEY}"
+    )
+    # Files in their own table (my_files_phase2.md §C4): an attachment's title
+    # and text come from user_files when the read switch is on.
+    with_file = files_store.with_file_id(columns, user_id=user_id, supabase=supabase)
     try:
         resp = (
             supabase.table(_ITEMS_TABLE)
-            .select("title, content_md")
+            .select(with_file)
             .eq("item_id", item_id)
             .eq("user_id", user_id)
             .is_("deleted_at", "null")
@@ -308,7 +359,12 @@ def _fetch_item(supabase, item_id: str, user_id: str) -> dict | None:
         logger.warning("unfold: item fetch failed for %s: %s", item_id, exc)
         return None
     if resp and getattr(resp, "data", None):
-        return resp.data
+        if with_file == columns:
+            return resp.data
+        [row] = files_store.overlay_files(supabase, [resp.data], user_id=user_id)
+        row = dict(row)
+        row.pop("file_id", None)   # the caller sees exactly today's keys
+        return row
     return None
 
 
@@ -647,12 +703,93 @@ def _resolve_circulars(
     return lines
 
 
+def _principle_id(row: dict) -> str:
+    """``official_principles.id`` for a principles ref row.
+
+    Prefers the ``item_id`` UUID (persist mints it from the ``principle:<uuid>``
+    ref_id); falls back to the ref_id tail — but only a uuid one: the column is
+    ``uuid``, so one malformed id inside the batched ``in_`` would fail the
+    whole batch and stub every principle line, not just its own.
+    """
+    item_id = row.get("item_id")
+    if item_id:
+        return str(item_id)
+    candidate = principle_id_from_ref(row.get("ref_id") or "")
+    return candidate if _UUID_RE.match(candidate) else ""
+
+
+def _resolve_principles(
+    supabase, rows: list[dict], *, snippet_max_chars: int = _SNIPPET_MAX_CHARS,
+) -> list[SourceLine]:
+    """Build ``[n] مبدأ قضائي: {title} ({bodies}، {decisions}) — {rule}`` lines.
+
+    One batched ``official_principles`` read. Each part is the card's own:
+
+    * «مبدأ قضائي» is the panel's chip (``DOMAIN_META.principles``);
+    * the title is «المبدأ رقم N — {الباب}» — ``principle_title``, the helper
+      the card is titled with (``_reference_from_ura``);
+    * the parenthesis is the card's body line (the issuing bodies) and its
+      decision line («القرار 162/5 بتاريخ 24/3/1415هـ») — the identifiers a user
+      quotes back («مبدأ الهيئة القضائية العليا») and the agent needs to cite;
+    * the rule is the card's snippet: ``build_snippet`` on the same shell the
+      panel rebuilds (``PrincipleURAResult`` → ``text``), capped exactly as the
+      card is — so the rule text is the source line, never more than the card.
+
+    Decisions come from ``citations`` (Latin digits, bodies by full name) via the
+    shared builder, never from ``content`` (Arabic-Indic digits + codes). A row
+    that can't be resolved degrades to a stub so its ``[n]`` is never lost.
+    """
+    if not rows:
+        return []
+    n_to_principle: dict[int, str] = {}
+    for r in rows:
+        pid = _principle_id(r)
+        if pid:
+            n_to_principle[int(r["n"])] = pid
+
+    principle_rows = _select_in(
+        supabase, _PRINCIPLES_TABLE, PRINCIPLE_COLUMNS, "id",
+        list(n_to_principle.values()),
+    )
+    principle_by_id = {str(p["id"]): p for p in principle_rows if p.get("id")}
+
+    lines: list[SourceLine] = []
+    for r in rows:
+        n = int(r["n"])
+        row = principle_by_id.get(n_to_principle.get(n, ""))
+        if not row:
+            lines.append(SourceLine(n=n, text=_FALLBACK_LINE, domain="principles"))
+            continue
+        try:
+            shell = principle_from_row(row)
+            title = _cap(
+                principle_title(shell.principle_no, shell.chapter_title), snippet_max_chars,
+            )
+            bodies = _cap("، ".join(shell.body_names()), snippet_max_chars)
+            decisions = _cap(principle_decision_line(shell.decisions), snippet_max_chars)
+            rule = _one_line(build_snippet(shell, max_chars=snippet_max_chars))
+        except Exception:  # noqa: BLE001 — a preview line must not break a tool read
+            logger.debug("unfold: principle line build failed", exc_info=True)
+            lines.append(SourceLine(n=n, text=_FALLBACK_LINE, domain="principles"))
+            continue
+        chip = _DOMAIN_TYPE_LABELS["principles"]
+        # No number and no chapter → the title IS the chip («مبدأ قضائي»), so it
+        # is printed once, not as «مبدأ قضائي: مبدأ قضائي».
+        head = chip if title in ("", chip) else f"{chip}: {title}"
+        meta = "، ".join(p for p in (bodies, decisions) if p)
+        if meta:
+            head = f"{head} ({meta})"
+        text = f"{head} — {rule}" if rule else head
+        lines.append(SourceLine(n=n, text=text, domain="principles"))
+    return lines
+
+
 def resolve_used_sources(
     supabase, wi_id: str, *, snippet_max_chars: int = _SNIPPET_MAX_CHARS,
 ) -> list[SourceLine]:
     """Resolve the used-only citation manifest for a WI, sorted by ``n``.
 
-    Groups the used ref rows by domain and dispatches the four lean per-domain
+    Groups the used ref rows by domain and dispatches the five lean per-domain
     resolvers. Never raises — a resolver hiccup contributes no lines for that
     domain rather than failing the whole read.
 
@@ -667,6 +804,7 @@ def resolve_used_sources(
         return []
     by_domain: dict[str, list[dict]] = {
         "regulations": [], "cases": [], "compliance": [], "circulars": [],
+        "principles": [],
     }
     for r in refs:
         dom = r.get("domain")
@@ -681,28 +819,147 @@ def resolve_used_sources(
     lines.extend(_resolve_cases(supabase, by_domain["cases"], snippet_max_chars=cap))
     lines.extend(_resolve_compliance(supabase, by_domain["compliance"], snippet_max_chars=cap))
     lines.extend(_resolve_circulars(supabase, by_domain["circulars"], snippet_max_chars=cap))
+    lines.extend(_resolve_principles(supabase, by_domain["principles"], snippet_max_chars=cap))
     return sorted(lines, key=lambda x: x.n)
+
+
+# --------------------------------------------------------------------------- #
+# WI preview lock — the router's view of a locked item (wi_preview_lock.md §6).
+# --------------------------------------------------------------------------- #
+#
+# The router of a FREE user sees exactly the preview the user sees (the shared
+# ``preview_cut`` — byte-identical to the backend's), its sources cut to the
+# ones that preview cites plus a count, and two system markers telling it the
+# lock is DELIBERATE: the owner's requirement is that the agent never reads a
+# cut body as a fetch error and apologises for "a technical problem". The
+# policy rides ``RouterDeps.wi_lock_policy`` only — planner / writer deps have
+# no such field, so their unfolds stay full (their output is a new WI, itself
+# locked). Per-user lock state lives HERE, in the tool result, never in the
+# cached system prompt or this tool's docstring. No URL in either marker
+# (store rules: the router's words reach the iOS app).
+_LOCK_HEADER = (
+    "〔[نظام] PLAN LOCK — DELIBERATE, NOT AN ERROR. {wi} is intentionally "
+    "preview-locked on this user's free plan. You see the first {pct}% "
+    "({shown} of {total} characters), exactly what the user sees. The rest "
+    "exists and is intact; it is withheld on purpose.〕"
+)
+_LOCK_FOOTER = (
+    "〔[نظام] END OF VISIBLE PART — {hidden_pct}% of {wi} is locked for the "
+    "free plan. Answer only from the text above; never guess, reconstruct or "
+    "summarise the hidden part. If asked for it, say plainly that the full "
+    "text is on the paid plans and offer upgrading, e.g. «بقية هذا المستند "
+    "متاحة في الباقات المدفوعة — يمكنك الترقية لعرضه كاملاً». Never apologise "
+    "for a technical problem. Do not unfold {wi} again, do not dispatch a "
+    "search or draft to regenerate it, and do not ask the user to paste it.〕"
+)
+
+
+@dataclass(frozen=True)
+class UnfoldParts:
+    """An unfold, split so masking never touches the system markers.
+
+    ``body`` is the LLM-bound content (item text + manifest) that the turn's
+    codec encodes; ``lock_header`` / ``lock_footer`` are empty unless the item
+    is preview-locked for this router turn.
+    """
+
+    body: str
+    lock_header: str = ""
+    lock_footer: str = ""
+
+    def wrap(self, body: str) -> str:
+        if not self.lock_header:
+            return body
+        return f"{self.lock_header}\n\n{body}\n\n{self.lock_footer}"
+
+    def joined(self) -> str:
+        return self.wrap(self.body)
+
+
+def unfold_parts(
+    supabase, item_id: str, user_id: str, *,
+    snippet_max_chars: int = _SNIPPET_MAX_CHARS,
+    lock_policy: LockPolicy | None = None,
+    wi_label: str = "",
+) -> UnfoldParts | None:
+    """The unfold of one item, preview-locked when ``lock_policy`` says so.
+
+    ``None`` when the item is missing / out of the user's scope. With no
+    policy (planner, writer, a paid user, the flag off) this is the plain
+    ``content_md`` + used-only manifest, byte for byte as before.
+    """
+    item = _fetch_item(
+        supabase, item_id, user_id, with_lock_columns=lock_policy is not None,
+    )
+    if item is None:
+        return None
+    raw = item.get("content_md") or ""
+    # An uploaded file's text fixes (attachment_agent.md §3.3) — the planner and
+    # the writer planner still unfold whole files. The REAL text, before the
+    # turn's codec encodes it (``unfold_for_deps``). Attachments only, and only
+    # while the attachment agent is on for the user (``correct_text`` reads
+    # nothing otherwise). None / a failed read = as is.
+    if item.get("kind") == "attachment":
+        raw = correct_text(supabase, raw, item_id=item_id, user_id=user_id)
+    # A report's saved reading corrections follow its text (plan
+    # artifact_analyzer_scope_full_text.md §4.4); the card itself is unchanged.
+    content_md = with_corrections(
+        raw,
+        item.get(CORRECTIONS_KEY) or item.get("metadata"),
+    )
+    # A report's [F1·S7] / [F1] file tags (aggregator_file_refs.md §4.7) become
+    # words — «(القسم 7 من الحكم المرفق)» — from its workspace_item_file_refs rows,
+    # so a router / writer reading it never copies a tag into its own text. A
+    # body with no tag is untouched and costs no read.
+    if item.get("kind") != "attachment":
+        content_md = labelled_report_text(supabase, item_id, content_md)
+    lines = resolve_used_sources(supabase, item_id, snippet_max_chars=snippet_max_chars)
+    if lock_policy is None or not is_locked(item, lock_policy):
+        return UnfoldParts(render_unfold_md(content_md, lines))
+
+    cut = preview_cut(content_md)
+    visible = cited_numbers(cut.visible)
+    kept = [ln for ln in lines if ln.n in visible]
+    body = render_unfold_md(cut.visible, kept)
+    hidden_line = hidden_refs_line_ar(len(lines) - len(kept))
+    if hidden_line:
+        if kept:
+            body = f"{body}\n{hidden_line}"
+        else:
+            manifest = f"{_MANIFEST_HEADER}\n{hidden_line}"
+            body = f"{body}\n\n---\n{manifest}" if body else manifest
+    seq = item.get("wi_seq")
+    wi = f"WI-{seq}" if seq is not None else (wi_label or "this item")
+    return UnfoldParts(
+        body=body,
+        lock_header=_LOCK_HEADER.format(
+            wi=wi, pct=cut.pct, shown=cut.shown_chars, total=cut.total_chars,
+        ),
+        lock_footer=_LOCK_FOOTER.format(wi=wi, hidden_pct=100 - cut.pct),
+    )
 
 
 def unfold_item(
     supabase, item_id: str, user_id: str, *,
     snippet_max_chars: int = _SNIPPET_MAX_CHARS,
+    lock_policy: LockPolicy | None = None,
 ) -> str:
     """Full deterministic unfold: ``content_md`` + used-only citation manifest.
 
     Returns the rendered markdown string, or ``""`` when the item is missing /
     out of the user's scope (same silent-skip contract as the old
-    ``read_workspace_item`` — the LLM moves on without retrying).
+    ``read_workspace_item`` — the LLM moves on without retrying). With a
+    ``lock_policy`` a locked item comes back as its preview between the
+    deliberate-lock markers (:func:`unfold_parts`).
 
     Blocking: every read here goes through the SYNC supabase client, so an async
     caller must run this in a worker thread (the tool below does).
     """
-    item = _fetch_item(supabase, item_id, user_id)
-    if item is None:
-        return ""
-    content_md = item.get("content_md") or ""
-    lines = resolve_used_sources(supabase, item_id, snippet_max_chars=snippet_max_chars)
-    return render_unfold_md(content_md, lines)
+    parts = unfold_parts(
+        supabase, item_id, user_id,
+        snippet_max_chars=snippet_max_chars, lock_policy=lock_policy,
+    )
+    return parts.joined() if parts is not None else ""
 
 
 def _encode_unfold_output(supabase, user_id: str, content: str) -> str:
@@ -734,6 +991,94 @@ def _encode_unfold_output(supabase, user_id: str, content: str) -> str:
 # --------------------------------------------------------------------------- #
 # Pydantic AI tool.
 # --------------------------------------------------------------------------- #
+
+
+#: The router's unfold of a user's uploaded file while the attachment agent is on
+#: for the user (attachment_agent.md §2.1, D4).
+ATTACHMENT_AGENT_UNFOLD_LINE = (
+    "〔[نظام] ملفات المستخدم المرفوعة تُقرأ عبر ask_attachment_agent لا عبر هذه الأداة.〕"
+)
+
+
+def _item_kind(deps: HasWorkspaceContext, item_id: str) -> str:
+    """The item's kind: from the router's loaded cards (no query), else one
+    one-column read (a raw UUID that is not on a card). ``""`` when unknown."""
+    for card in getattr(deps, "workspace_item_summaries", None) or []:
+        if str(card.get("item_id") or "") == str(item_id):
+            return str(card.get("kind") or "")
+    try:
+        resp = (
+            deps.supabase.table(_ITEMS_TABLE)
+            .select("kind")
+            .eq("item_id", item_id)
+            .eq("user_id", deps.user_id)
+            .is_("deleted_at", "null")
+            .maybe_single()
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("unfold: kind read failed for %s: %s", item_id, exc)
+        return ""
+    row = getattr(resp, "data", None) if resp else None
+    return str((row or {}).get("kind") or "")
+
+
+async def unfold_for_deps(deps: HasWorkspaceContext, wi: str) -> str:
+    """The ``unfold_workspace_item`` tool body, for any agent's deps.
+
+    Kept outside the registered closure so the deps-driven behaviour is
+    testable on its own: RouterDeps may carry ``wi_lock_policy`` (WI preview
+    lock); planner / writer deps never do, so their unfolds stay full.
+    Likewise ``attachment_agent_on`` (RouterDeps only): while it is set, the
+    user's uploaded files are read by the attachment agent, so an attachment
+    unfolds to one line pointing there. Planner / writer-planner deps never
+    carry it, so their unfold of an attachment is unchanged (plan D5).
+    """
+    item_id = _resolve_wi_alias(wi, getattr(deps, "wi_alias_map", {}) or {})
+    if not item_id:
+        logger.info("unfold_workspace_item: alias %r not resolvable", wi)
+        return ""
+    try:
+        if getattr(deps, "attachment_agent_on", False) and await asyncio.to_thread(
+            _item_kind, deps, item_id,
+        ) == "attachment":
+            logger.info("unfold_workspace_item: %s is an attachment — sent to the agent", wi)
+            return ATTACHMENT_AGENT_UNFOLD_LINE
+        # WI preview lock: only RouterDeps carries this field (None when the
+        # flag is off or the user is paid); planner / writer deps have none,
+        # so getattr keeps their unfolds full.
+        lock_policy = getattr(deps, "wi_lock_policy", None)
+        # Sync supabase client (the whole agents/ layer uses it) — the four
+        # batched joins below would block the event loop, and this tool is
+        # called in parallel across several WIs, so it runs off-thread.
+        parts = await asyncio.to_thread(
+            unfold_parts, deps.supabase, item_id, deps.user_id,
+            lock_policy=lock_policy, wi_label=wi,
+        )
+        if parts is None:
+            return ""
+        # وضع السرية: the rendered content_md + used-source manifest is
+        # LLM-bound context (router / planner_decider / writer_planner). Mask
+        # identifiers/emails before returning so the LLM never sees raw PII;
+        # the stored content_md stays real. This also masks OCR'd attachment
+        # content that flows through here. New fakes are persisted IMMEDIATELY
+        # (a fresh-process resume reloads the codec from DB). Byte-identical
+        # passthrough when masking is disabled / no turn codec is active.
+        # The lock markers are wrapped AFTER encoding — system text, no PII.
+        content = parts.wrap(_encode_unfold_output(
+            deps.supabase, getattr(deps, "user_id", ""), parts.body
+        ))
+        logger.info(
+            "unfold_workspace_item: unfolded %s (alias %s) — %d chars%s",
+            item_id, wi, len(content),
+            " (preview-locked)" if parts.lock_header else "",
+        )
+        return content
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "unfold_workspace_item error for %s (alias %s): %s", item_id, wi, exc,
+        )
+        return ""
 
 
 def register_unfold_workspace_item(agent: Agent) -> None:
@@ -787,42 +1132,16 @@ def register_unfold_workspace_item(agent: Agent) -> None:
             wi: The ``WI-{n}`` alias of the workspace item to unfold. A raw
                 UUID is also accepted but always prefer the alias form.
         """
-        item_id = _resolve_wi_alias(wi, getattr(ctx.deps, "wi_alias_map", {}) or {})
-        if not item_id:
-            logger.info("unfold_workspace_item: alias %r not resolvable", wi)
-            return ""
-        try:
-            # Sync supabase client (the whole agents/ layer uses it) — the four
-            # batched joins below would block the event loop, and this tool is
-            # called in parallel across several WIs, so it runs off-thread.
-            content = await asyncio.to_thread(
-                unfold_item, ctx.deps.supabase, item_id, ctx.deps.user_id,
-            )
-            # وضع السرية: the rendered content_md + used-source manifest is
-            # LLM-bound context (router / planner_decider / writer_planner). Mask
-            # identifiers/emails before returning so the LLM never sees raw PII;
-            # the stored content_md stays real. This also masks OCR'd attachment
-            # content that flows through here. New fakes are persisted IMMEDIATELY
-            # (a fresh-process resume reloads the codec from DB). Byte-identical
-            # passthrough when masking is disabled / no turn codec is active.
-            content = _encode_unfold_output(
-                ctx.deps.supabase, getattr(ctx.deps, "user_id", ""), content
-            )
-            logger.info(
-                "unfold_workspace_item: unfolded %s (alias %s) — %d chars",
-                item_id, wi, len(content),
-            )
-            return content
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "unfold_workspace_item error for %s (alias %s): %s", item_id, wi, exc,
-            )
-            return ""
+        return await unfold_for_deps(ctx.deps, wi)
 
 
 __all__ = [
+    "ATTACHMENT_AGENT_UNFOLD_LINE",
     "register_unfold_workspace_item",
     "unfold_item",
+    "unfold_parts",
+    "unfold_for_deps",
+    "UnfoldParts",
     "resolve_used_sources",
     "render_unfold_md",
     "SourceLine",

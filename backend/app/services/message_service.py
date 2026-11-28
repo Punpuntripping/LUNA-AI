@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional
 
 from fastapi import HTTPException, Request
 from supabase import Client as SupabaseClient
@@ -31,6 +31,7 @@ from agents.orchestrator import handle_message
 from shared import quota
 from shared.config import get_settings
 from shared.db.run import run_db, run_db_retry
+from shared.files import store as files_store
 from shared.observability import get_logfire
 from shared.privacy import StreamDecoder
 
@@ -544,50 +545,85 @@ def _insert_attachment_links(
     supabase.table("message_attachments").insert(rows).execute()
 
 
-def _estimate_ocr_pages(supabase: SupabaseClient, attachment_ids: list) -> int:
-    """Project the OCR page total for this message's attachments so the quota
-    gate counts a multi-page document accurately *before* OCR runs.
+def _attachment_page_counts(
+    supabase: SupabaseClient,
+    attachment_ids: list,
+    user_id: Optional[str] = None,
+    *,
+    for_gate: bool = False,
+) -> list[int]:
+    """One entry per attachment this send will OCR: its page count (the
+    upload-time client estimate, ``metadata.page_count``), or a 1-page floor
+    when unknown. Feeds the quota gate's ``ocr_page_counts``.
 
-    Per attachment, prefers the authoritative post-OCR count (``metadata.ocr_pages``,
-    present on a re-sent attachment), else the upload-time client estimate
-    (``metadata.page_count``), else a 1-page floor (unknown). Falls back to one
-    page per attachment on any query failure — the gate must still run, and the
-    post-OCR settle bills the real count regardless.
+    Left out, because OCR will never read them:
+      * non-``attachment`` kinds — blog paste-chips and notes ride the same
+        ``attachment_ids`` array;
+      * attachments that already carry ``metadata.ocr_status`` — OCR attempts a
+        file once (``ocr_extractor.runner``), so a re-sent file costs nothing.
 
-    ``attachment_ids`` can also carry non-attachment workspace items (blog
-    paste-chips ride the same array) — those never reach OCR, so resolved
-    non-``attachment`` kinds contribute 0 instead of the safety floor.
+    ``for_gate`` (owner, 2026-11-23): with ``OCR_TEXT_LAYER_OVERFLOW_ENABLED`` a
+    PDF is never refused for OCR pages — what the budget cannot cover is read
+    from its own text layer, free. So a send carrying a new PDF returns ``[]``
+    (nothing for the gate to refuse); only a send of images alone, with not one
+    page left, is still refused.
+
+    A failed lookup counts one page per id — the gate must still run.
+
+    Files in their own table (my_files_phase2.md §C4): with the read switch on
+    for ``user_id`` the "attempt once" marker and the page count are read from
+    ``user_files``.
     """
     if not attachment_ids:
-        return 0
+        return []
     try:
         result = (
             supabase.table("workspace_items")
-            .select("item_id, kind, metadata")
+            .select(files_store.with_file_id(
+                "item_id, kind, metadata", user_id=user_id, supabase=supabase,
+            ))
             .in_("item_id", list(attachment_ids))
             .execute()
         )
     except Exception as e:  # noqa: BLE001
-        logger.warning("OCR page estimate query failed; using 1/attachment: %s", e)
-        return len(attachment_ids)
+        logger.warning("OCR page count query failed; using 1/attachment: %s", e)
+        return [1] * len(attachment_ids)
 
     rows_by_id = {
         r.get("item_id"): r
-        for r in (getattr(result, "data", None) or [])
+        for r in files_store.overlay_files(
+            supabase, getattr(result, "data", None) or [], user_id=user_id,
+        )
     }
-    total = 0
+    counts: list[int] = []
+    has_pdf = False
     for aid in attachment_ids:
         row = rows_by_id.get(aid)
         if row is not None and row.get("kind") != "attachment":
-            continue  # blog import / note — no OCR, no page projection
+            continue  # blog import / note — no OCR
         meta = (row or {}).get("metadata") or {}
-        raw = meta.get("ocr_pages") or meta.get("page_count")
+        if "ocr_status" in meta:
+            continue  # already attempted — OCR never reads it again
+        # a PDF already found to have no text layer can only wait for OCR pages
+        has_pdf = has_pdf or (
+            meta.get("mime_type") == "application/pdf" and not meta.get("ocr_no_text_layer")
+        )
         try:
-            pages = int(raw)
+            pages = int(meta.get("page_count"))
         except (TypeError, ValueError):
             pages = 0
-        total += pages if pages > 0 else 1  # unknown → 1-page floor
-    return total
+        counts.append(pages if pages > 0 else 1)  # unknown → 1-page floor
+    if for_gate and has_pdf:
+        from agents.memory.ocr_extractor.runner import text_layer_overflow_enabled
+
+        if text_layer_overflow_enabled():
+            return []
+    return counts
+
+
+def _estimate_ocr_pages(supabase: SupabaseClient, attachment_ids: list) -> int:
+    """Total of :func:`_attachment_page_counts` (kept for the eval scripts)."""
+    return sum(_attachment_page_counts(supabase, attachment_ids))
 
 
 def _delete_message_row(supabase: SupabaseClient, message_id: str) -> None:
@@ -600,6 +636,17 @@ def _update_message_content(
     update_data: dict,
 ) -> None:
     supabase.table("messages").update(update_data).eq("message_id", message_id).execute()
+
+
+def _decoded_strings(codec: Any, value: Any) -> Any:
+    """Every string in a JSON-shaped value, decoded: DB rows hold no fakes."""
+    if isinstance(value, str):
+        return decode_text(codec, value, emit=False)
+    if isinstance(value, list):
+        return [_decoded_strings(codec, v) for v in value]
+    if isinstance(value, dict):
+        return {k: _decoded_strings(codec, v) for k, v in value.items()}
+    return value
 
 
 def _merged_message_metadata(
@@ -626,6 +673,14 @@ def _merged_message_metadata(
     return {**(existing if isinstance(existing, dict) else {}), **patch}
 
 
+def _plan_choice_dict(plan_choice: Any) -> dict:
+    """``{"run_id", "option"}`` from the request's ``PlanChoice`` (or a dict as-is) —
+    the orchestrator takes plain data, not a backend model."""
+    if hasattr(plan_choice, "model_dump"):
+        return plan_choice.model_dump()
+    return dict(plan_choice)
+
+
 def _update_conversation_meta(
     supabase: SupabaseClient,
     conversation_id: str,
@@ -648,11 +703,16 @@ async def send_message_stream(
     content: str,
     request: Request,
     attachment_ids: list[str] | None = None,
+    plan_choice: Any = None,
 ) -> AsyncGenerator[str, None]:
     """
     Main message pipeline. Yields SSE-formatted strings.
 
     Ownership is verified by the caller BEFORE this generator runs.
+
+    ``plan_choice`` (``requests.PlanChoice`` or a ``{"run_id", "option"}`` dict): a
+    «بحث شامل» plan-card button, handed to the orchestrator; ``None`` for a typed
+    message (the orchestrator call is then exactly today's).
 
     1. Save user message + assistant placeholder in ONE atomic insert
        (BEFORE AI call — crash-safe)
@@ -754,19 +814,26 @@ async def send_message_stream(
     # quota.check so each limited window must also hold the points reserve.
     # k == 0 skips the cap read entirely: a lone send is exactly as before.
     #
-    # Project OCR pages from each attachment's stored page count (client-reported
-    # at upload; real ocr_pages on a re-sent file) so the gate counts multi-page
-    # documents accurately before OCR runs — not 1 page per file. Falls back to a
-    # 1-page floor per attachment when unknown. The post-OCR settle remains the
-    # authoritative billing count; this only drives the pre-send block decision.
-    est_ocr_pages = 0
+    # OCR page budget (plan ocr_page_budget.md): the gate gets one page count per
+    # file this send will OCR and refuses only when NOT ONE page can be read. A
+    # file bigger than what is left is no longer refused — the OCR runner reads
+    # the pages the budget allows and tells the user which. The post-OCR ledger
+    # row stays the authoritative billing count. A send with a PDF is never
+    # refused (2026-11-23): its pages past the budget come from its text layer.
+    ocr_page_counts: list[int] = []
     if attachment_ids:
         try:
-            est_ocr_pages = await run_db(
-                _estimate_ocr_pages, supabase, attachment_ids
+            ocr_page_counts = await run_db(
+                _attachment_page_counts, supabase, attachment_ids,
+                user_id=user_id, for_gate=True,
             )
         except Exception:  # noqa: BLE001
-            est_ocr_pages = len(attachment_ids)
+            ocr_page_counts = [1] * len(attachment_ids)
+    # A passing check returns the send's deep-search gate (migration 197, plan
+    # deep_search_plan_gate.md) — built from the same RPC row, handed to
+    # handle_message below. The orchestrator asks it at every deep_search entry
+    # point; a refusal there still saves the turn (it IS the reply).
+    deep_search_gate: quota.DeepSearchGate | None = None
     try:
         if _inflight_others:
             # Fails closed exactly like the gate (QuotaUnavailable / PlanInactive
@@ -774,12 +841,11 @@ async def send_message_stream(
             _cap, _cap_plan = await quota.parallel_cap(supabase, user_id)
             if len(_inflight_others) + 1 > _cap:
                 raise _ParallelLimitReached(_cap, _cap_plan, _inflight_others)
-        await quota.check(
+        deep_search_gate = await quota.check(
             getattr(request.app.state, "redis", None),
             supabase,
             user_id,
-            needs_ocr=bool(attachment_ids),
-            est_ocr_pages=est_ocr_pages,
+            ocr_page_counts=ocr_page_counts,
             needs_ord=True,
             needs_web=False,  # future skill
             inflight_runs=len(_inflight_others),
@@ -1025,6 +1091,13 @@ async def send_message_stream(
     # drafted nothing; [] = a draft built without a template (still persisted,
     # so the chat line can say «لم يُستخدم قالب» after a reload).
     captured_templates_used: list[dict] | None = None
+    # Server-only `reply_metadata` (artifact_analyzer): merged into
+    # messages.metadata at `done`, decoded, never sent to the client.
+    captured_reply_metadata: dict = {}
+    # OCR page-budget notices (ocr_page_budget.md D8b): «استخرجنا 100 صفحة من
+    # أصل …» — from the `ocr_progress` (phase done) event, persisted to
+    # messages.metadata.ocr_notices at `done`.
+    captured_ocr_notices: list[str] = []
 
     async def pipeline_producer() -> None:
         """Run agent pipeline and put SSE events on the queue."""
@@ -1047,6 +1120,10 @@ async def send_message_stream(
                     user_message_id=user_msg_id,
                     assistant_message_id=assistant_msg_id,
                     codec=codec,
+                    deep_search_gate=deep_search_gate,
+                    # «بحث شامل» plan-card button only — a typed message passes
+                    # nothing, so its call is exactly today's.
+                    **({"plan_choice": _plan_choice_dict(plan_choice)} if plan_choice is not None else {}),
                 ):
                     event_type = event.get("type")
 
@@ -1080,7 +1157,12 @@ async def send_message_stream(
                         # one event per publish, but a future retry path could emit
                         # twice and we don't want duplicate uuids in the array.
                         if item_id and item_id not in captured_artifact_ids:
-                            captured_artifact_ids.append(item_id)
+                            if event.get("primary"):
+                                # «بحث شامل»: the merged answer is the turn's primary
+                                # item (its citation target) though it is created last.
+                                captured_artifact_ids.insert(0, item_id)
+                            else:
+                                captured_artifact_ids.append(item_id)
                         payload = {
                             "item_id": item_id,
                             "kind": event.get("kind"),
@@ -1130,12 +1212,33 @@ async def send_message_stream(
                             "item_id": ref_id,
                         }))
 
+                    elif event_type == "ocr_progress":
+                        # «ريحان يستخرج المستندات» while OCR runs, then the
+                        # page-budget notices. Static Arabic built from page
+                        # numbers and the user's own filename — store-real, no
+                        # decode. Unknown to older clients (ignored).
+                        notices = [
+                            str(n) for n in (event.get("notices") or []) if str(n).strip()
+                        ]
+                        if notices:
+                            captured_ocr_notices[:] = notices
+                        progress = {
+                            "phase": event.get("phase", ""),
+                            "notices": notices,
+                        }
+                        # Which pre-router stage runs (extended_search.md D34):
+                        # extracting / summarizing / arranging / organizing /
+                        # threads. Older clients read only the phase.
+                        if event.get("stage"):
+                            progress["stage"] = str(event["stage"])
+                        await queue.put(_sse_event("ocr_progress", progress))
+
                     elif event_type == "status":
                         # Never relayed. The executor loops narrate onto
                         # `status`: reranker internals AND every sub-query the
                         # expanders wrote («بحث في السوابق القضائية: …»). The
                         # sub-queries are the search logic itself — shown in the
-                        # «بحث معمق» window they let anyone reverse-engineer it
+                        # «بحث عميق» window they let anyone reverse-engineer it
                         # (owner, 2026-10-26). Progress reaches the client via
                         # `agent_progress` (static stage labels + counts) only.
                         pass
@@ -1154,9 +1257,27 @@ async def send_message_stream(
                             "text": event.get("text", ""),
                             "data": {
                                 k: raw_data[k]
-                                for k in ("sources", "queries", "elapsed_s")
+                                # `searches` = {total, done}: «بحث شامل»'s parallel
+                                # searches (absent on an ordinary deep search).
+                                for k in ("sources", "queries", "elapsed_s", "searches")
                                 if k in raw_data
                             },
+                        }))
+
+                    elif event_type == "deep_search_gated":
+                        # The plan gate refused a deep search (migration 197).
+                        # The Arabic reply already went out as `token`s and is
+                        # persisted at `done` like any reply — this only tells
+                        # the client to offer the upgrade. Static server copy, no
+                        # decode. NEVER `quota_exceeded`: both clients read that
+                        # as "nothing was saved" and drop the user's message.
+                        # Shipped app builds ignore the unknown event name.
+                        await queue.put(_sse_event("deep_search_gated", {
+                            k: event.get(k)
+                            for k in (
+                                "reason", "plan_id", "upgrade_options",
+                                "resets_at", "message_ar",
+                            )
                         }))
 
                     elif event_type == "ask_user":
@@ -1174,11 +1295,27 @@ async def send_message_stream(
                         # planner input and can carry fakes. Decode before it
                         # reaches the user's screen (store-real applies to the
                         # matching messages row too — decoded in _record_deferred).
-                        await queue.put(_sse_event("agent_question", {
+                        # «بحث شامل» plan card: its text was decoded once already
+                        # (record_extended_pause stores and returns it real), and
+                        # only this pause names its reason on the event — every
+                        # other pause relays exactly today's payload.
+                        is_plan_card = event.get("pause_reason") == "extended_plan"
+                        question_payload = {
                             "run_id": event.get("run_id", ""),
-                            "question": decode_text(codec, event.get("question", ""), emit=True),
+                            "question": (
+                                event.get("question", "") if is_plan_card
+                                else decode_text(codec, event.get("question", ""), emit=True)
+                            ),
                             "suggestions": event.get("suggestions", []),
-                        }))
+                        }
+                        if is_plan_card:
+                            question_payload["pause_reason"] = "extended_plan"
+                        await queue.put(_sse_event("agent_question", question_payload))
+
+                    elif event_type == "reply_metadata":
+                        captured_reply_metadata.update(
+                            _decoded_strings(codec, event.get("metadata") or {})
+                        )
 
                     elif event_type == "next_steps":
                         # وضع السرية: chips were generated from ENCODED input and
@@ -1315,6 +1452,9 @@ async def send_message_stream(
                                     meta_patch.update(captured_follow_up)
                                 if captured_templates_used is not None:
                                     meta_patch["templates_used"] = captured_templates_used
+                                if captured_ocr_notices:
+                                    meta_patch["ocr_notices"] = captured_ocr_notices
+                                meta_patch.update(captured_reply_metadata)
                                 if meta_patch:
                                     try:
                                         update_data["metadata"] = await run_db(

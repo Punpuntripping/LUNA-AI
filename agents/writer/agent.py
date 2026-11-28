@@ -6,14 +6,21 @@ Instruction stack (concatenated by Pydantic AI in registration order):
 
   1. Static ``instructions=get_writer_prompt(subtype)`` — the subtype-specific
      drafting rules (role + subtype body + JSON output contract).
-  2. ``@agent.instructions package_content_block`` — renders
+  2. ``@agent.instructions today_block`` — today's date, for deadlines and
+     elapsed time. It changes once a day, so it sits right after the static
+     prompt.
+  3. ``@agent.instructions package_content_block`` — renders
      ``ctx.deps.package`` (the planner's WriterPackage) as a
      ``<package>...</package>`` system block. Empty in the legacy path.
-  3. ``@agent.instructions workspace_envelope_block`` — renders the per-turn
+  4. ``@agent.instructions workspace_envelope_block`` — renders the per-turn
      human frame (describe_query, task_label, revision marker, style prefs).
      In the legacy path (``deps.package is None``) falls back to
      ``format_writer_context`` so ``attached_items`` still get rendered.
-  4. ``@agent.instructions welcome_block`` — رسائل الترحيب: the opening line
+  5. ``@agent.instructions conversation_memory_block`` — the
+     ``<conversation_memory>`` block and how it applies to a draft. After the
+     package and the envelope, so the prefix above it is untouched. Empty when
+     the conversation has no memory.
+  6. ``@agent.instructions welcome_block`` — رسائل الترحيب: the opening line
      for ``chat_summary`` when this turn is the user's first. Empty otherwise.
 
 See ``.claude/plans/writer_redesign.md`` § Dynamic instructions for the
@@ -29,6 +36,7 @@ from pydantic_ai import Agent, RunContext, TextOutput
 from pydantic_ai.usage import UsageLimits
 
 from agents.utils.agent_models import get_agent_model
+from agents.utils.today import today_line
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 from agents.utils.structured_output import make_json_salvager
 from agents.utils.welcome import WELCOME_CHAR_ALLOWANCE
@@ -57,6 +65,31 @@ WRITER_LIMITS = UsageLimits(
     output_tokens_limit=OUTPUT_TOKENS_CAP,
     request_limit=2,
 )
+
+#: Printed under the <conversation_memory> block, never without it. Each line
+#: settles a static rule of this agent that the block alone leaves open:
+#:
+#: - "fill placeholders from the package": a memory value is not in the package.
+#: - "use <parties> verbatim", and the approved <plan>: the planner builds both,
+#:   and a value the user corrected while approving the plan is newer than the
+#:   entry (plan D7). The planner states such a correction explicitly.
+#: - the exhibit `label_ar`: court-facing text the model writes itself, and the
+#:   chat guide repeats it.
+#: - "cite only what appears in <references> or <sources>": a position the user
+#:   insisted on has no source and takes no citation.
+#: - the block's "your reply to the user": `chat_summary` is dropped on the
+#:   unified responder path and cut at 500 chars on the other, and `notes_ar`
+#:   reaches no chat on the other. `key_findings` reaches the bubble on both
+#:   (orchestrator ``_bubble_tokens``), and the first item survives the cap of 5.
+_MEMORY_DRAFTING_NOTE = """\
+How this memory applies to your draft:
+- A value stated in it is given, not missing: use it to fill `[…]` placeholders and missing details, exactly as you would a value from the package.
+- A fact entry outranks everything in `<package>`, including `<parties>`, `<plan>`, `<sources>`, `<facts>` and `<prior_draft>`, unless `<user_request>` or `<plan>` says the user corrected that value afterwards. State it plainly, without `(n)`.
+- A fact entry that changes an amount the document claims or totals changes it everywhere: every total and the relief requested, in any rewrite, even one that only asks for a shorter text. Mention the new amount in `key_findings`, after any conflict from the rule below.
+- The rule against the value a fact entry replaced covers everything you write: the body, each exhibit's `label_ar`, the exhibits list, `chat_summary`, `key_findings` and `notes_ar`.
+- A position the user insisted on is stated without `(n)`. The rule to cite only what appears in `<references>` or `<sources>` limits citations; it does not stop you stating it.
+- A [طلب] or [رأي قانوني] entry that bears on this document survives every rewrite, even if `<prior_draft>` left it out and even when the rewrite must be shorter, unless `<user_request>` drops it. Keep the user's argument with its reasoning, not only its conclusion. A law entry your sources contradict follows the next rule.
+- A conflict between your sources and a law entry never goes in the document. Your reply to the user about it is the FIRST item of `key_findings`, which the user always reads in the chat; `chat_summary` and `notes_ar` may not reach them."""
 
 
 def create_writer_agent(
@@ -101,10 +134,16 @@ def create_writer_agent(
 
     # Registration order matters: Pydantic AI's ``@agent.instructions``
     # decorator concatenates dynamic returns AFTER the static ``instructions=``
-    # argument, in the order the callables were registered. We register
-    # ``package_content_block`` FIRST so the structured package precedes the
-    # human envelope frame in the assembled system prompt — the model reads
-    # the structured context, then the lighter-weight frame.
+    # argument, in the order the callables were registered. ``today_block``
+    # goes first, right after the static prompt. ``package_content_block``
+    # follows it so the structured package precedes the human envelope frame
+    # in the assembled system prompt — the model reads the structured
+    # context, then the lighter-weight frame.
+    @agent.instructions
+    def today_block() -> str:
+        """Today's date. See ``agents/utils/today.py``."""
+        return today_line()
+
     @agent.instructions
     async def package_content_block(ctx: RunContext[WriterDeps]) -> str:
         """Render the planner's WriterPackage as a ``<package>...</package>``
@@ -144,6 +183,19 @@ def create_writer_agent(
             detail_level=ctx.deps.detail_level,
             tone=ctx.deps.tone,
         )
+
+    @agent.instructions
+    async def conversation_memory_block(ctx: RunContext[WriterDeps]) -> str:
+        """The rendered ``<conversation_memory>`` block, or ``""`` without one.
+
+        Already rendered, encoded and escaped, so it is printed as it is:
+        ``render_package_for_system_prompt`` is the writer's encode point and
+        this block does not pass through it.
+        """
+        memory = ctx.deps.conversation_memory_md
+        if not memory:
+            return ""
+        return f"{memory}\n\n{_MEMORY_DRAFTING_NOTE}"
 
     @agent.instructions
     async def welcome_block(ctx: RunContext[WriterDeps]) -> str:

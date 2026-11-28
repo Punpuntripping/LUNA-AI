@@ -27,6 +27,8 @@ import logging
 from typing import TYPE_CHECKING
 
 from agents.models import ChatMessageSnapshot, WorkspaceItemSnapshot
+from agents.utils.reply_guard import NO_INTERNALS_RULE
+from agents.utils.today import today_line
 from backend.app.services.writer_planner_context import ArtifactSummaryView
 
 logger = logging.getLogger(__name__)
@@ -261,7 +263,10 @@ When a message arrives, **inspect first, then plan**:
    turns are NOT in `<recent_messages>`**, so it is the only trace of them;
    a request that reads as under-specified in the recent window is often
    already answered there. Absent = nothing compacted yet, i.e.
-   `<recent_messages>` covers the whole conversation.
+   `<recent_messages>` covers the whole conversation. `<recent_messages>`
+   itself is every message since that summary, in full and in order — read
+   all of it: a short request («اكتبها»، «نعم») usually points at something
+   said earlier.
 4. **Read `<templates_catalog>`** and pick the template.
 5. Present the plan.
 
@@ -351,6 +356,64 @@ aggressively. The executor is expensive; only feed it what actually helps.
 # Dynamic per-turn instructions
 # ---------------------------------------------------------------------------
 
+WRITER_PLANNER_SYSTEM_PROMPT = f"{WRITER_PLANNER_SYSTEM_PROMPT.rstrip()}\n\n{NO_INTERNALS_RULE}"
+
+
+# ---------------------------------------------------------------------------
+# Completion Search — .claude/plans/completion_search.md §4.4
+# (COMPLETION_SEARCH_ENABLED). With the flag off nothing below is used and the
+# prompt above is what the planner reads, byte for byte.
+# ---------------------------------------------------------------------------
+
+_AFTER_TOOLS_HEADING = "# After a pause — reading the reply before you plan"
+
+COMPLETE_SEARCH_PASSAGE = """\
+## `complete_search` and `keep_results` — the official wording of a named text
+
+| Tool | When to use |
+|---|---|
+| `complete_search(request)` | Fetch the official wording of a NAMED legal text the document must quote or rest on: an article by number in a named law, the place a named law defines a term, a ruling by its case number, a judicial principle, a circular, a government service. Write the request in plain words with every name and number exactly as written; one request may hold several («المادة 77 من نظام العمل والمادة 80»). |
+| `keep_results(["K-…"])` | Pin a medium-confidence text that `complete_search` returned, after you checked that its title is the text meant. |
+
+Call `complete_search` when the document will quote or rest on a specific named text and that text is not already inside an item you are selecting — a text named in the user's request, or cited in a document you are passing on. It is not a research tool: you are not answering a legal question, you are making sure the writer holds the exact wording.
+
+- **Read the status line of each result.** «ثقة عالية», header tagged `[P-…]`: the text is pinned. «ثقة متوسطة», header tagged `[K-…]`: it is not pinned until you call `keep_results` — do that only when the title in its header is clearly the law, ruling or document meant, and otherwise leave it. «أكثر من احتمال»: several possible titles and no text; call again with one title copied exactly as printed if the user's words settle it, otherwise leave it. «غير موجود في المكتبة» or «لم يُعثر عليه»: the text is not available — never substitute another law.
+- **An article number with no law named**, and no law clear from the request or the documents, is a missing detail: it becomes a placeholder in the plan, not a guess and not a lookup.
+- **Every pinned text reaches the writer in full on its own**, as one extra source titled «النصوص المثبّتة». You do not list it in `selected_wis`, and you never copy it into `intent_ar` or `plan_md`.
+- **What the tool shows you may be shortened.** It is there so you can check the title; it does not change the core invariant above.
+"""
+
+
+def writer_planner_system_prompt(completion_search: bool = False) -> str:
+    """The planner's static prompt. ``completion_search=True`` adds the lookup-tool
+    passage right after the tools table. Raises ``ValueError`` when the base prompt
+    no longer holds the heading the passage goes before — the caller then keeps the
+    planner without the tool."""
+    if not completion_search:
+        return WRITER_PLANNER_SYSTEM_PROMPT
+    base = WRITER_PLANNER_SYSTEM_PROMPT
+    if base.count(_AFTER_TOOLS_HEADING) != 1:
+        raise ValueError("writer planner prompt: the heading after the tools table was not found")
+    return base.replace(_AFTER_TOOLS_HEADING, f"{COMPLETE_SEARCH_PASSAGE}\n{_AFTER_TOOLS_HEADING}")
+
+#: Printed under the <conversation_memory> block, never without it: the static
+#: prompt above stays unchanged when a conversation has no memory.
+#:
+#: The correction clause is the writer's half of plan D7. The router, which
+#: writes the memory, does not run during this agent's pause, so a value the
+#: user corrects in their reply to the plan is newer than the entry the executor
+#: will read. An explicit statement in the plan is how the executor tells that
+#: case from a plan that merely copied a stale document.
+_MEMORY_PLAN_NOTE = (
+    "How this memory applies to the plan: a value stated in it is given, not "
+    "missing. Use it in `plan_md`, `parties` and `intent_ar`, and never list it as "
+    "left blank. If the user's reply to your plan corrects an entry, the reply "
+    "wins: say in both `plan_md` and `intent_ar` that the user corrected that "
+    "value, because the executor reads this same memory and would otherwise keep "
+    "the old one. A conflict with the law goes in `plan_md`, never only in "
+    "`rationale`, which the user does not read."
+)
+
 
 def _truncate(s: str | None, max_chars: int = 600) -> str:
     """Trim a long string with an ellipsis. Keeps the prompt bounded."""
@@ -363,12 +426,17 @@ def _truncate(s: str | None, max_chars: int = 600) -> str:
 
 
 def _render_recent_messages(messages: list[ChatMessageSnapshot]) -> str:
-    """Render recent messages as a brief Arabic transcript (oldest first, as given).
+    """Render the conversation as a transcript (oldest first, as given), in full.
+
+    The orchestrator hands this planner every message since the compaction
+    cutoff, as the router sees it (owner 2026-11-16: «both planners see the full
+    msg history, as the router»). Nothing is clipped: the 500-character cut this
+    used to make hid most of every search reply the user was asking about.
 
     Assistant turns may begin with a system provenance tag
     (``〔[نظام] … (agent_family=…) … WI-N〕``) injected by the orchestrator's
     loader — it marks which specialist produced that turn and which WI it
-    created. A one-line legend is prepended only when such a tag is present.
+    created. A one-line legend is prepended only when a system note is present.
     """
     if not messages:
         return ""
@@ -378,14 +446,7 @@ def _render_recent_messages(messages: list[ChatMessageSnapshot]) -> str:
     lines = []
     for m in messages:
         role = getattr(m, "role", "") or ""
-        raw = getattr(m, "content", "") or ""
-        # The next-steps note is appended AFTER the body — truncating from the
-        # start would cut it off on any long reply, so set it aside first.
-        head, sep, last = raw.rpartition("\n")
-        if sep and last.startswith("〔[نظام] اقتُرح"):
-            content = f"{_truncate(head, max_chars=500)}\n{last}"
-        else:
-            content = _truncate(raw, max_chars=500)
+        content = (getattr(m, "content", "") or "").strip()
         if content:
             lines.append(f"  [{role}] {content}")
     body = "\n".join(lines)
@@ -394,8 +455,13 @@ def _render_recent_messages(messages: list[ChatMessageSnapshot]) -> str:
             "  (Note: a tag like 〔[نظام] … (agent_family=writing) … WI-N〕 at the "
             "start of an assistant reply means a specialist produced that reply and "
             "created item WI-N — use it to know which prior output the user is "
-            "referring to when asking for an edit or a follow-up. A trailing "
-            "〔[نظام] اقتُرح على المستخدم: … · …〕 lists next-step suggestions "
+            "referring to when asking for an edit or a follow-up. 〔[نظام] هذا سؤال "
+            "طرحه متخصصٌ …〕 or 〔[نظام] هذه خطة عرضها متخصصٌ …〕 at the start marks a "
+            "specialist's paused question or plan, which the user's next message "
+            "answers; 〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث …〕 marks a reply "
+            "that asked the user to narrow a too-general request. A trailing "
+            "〔[نظام] سُئل المستخدم: …〕 is the question asked under that reply, and a "
+            "trailing 〔[نظام] اقتُرح على المستخدم: … · …〕 lists next-step suggestions "
             "offered as clickable chips; if the user's reply accepts one "
             "(«نعم»، «الأولى»), treat that label as the request.)"
         )
@@ -409,8 +475,8 @@ def _render_compaction_summary(compaction_summary_md: str | None) -> str:
     ``deps.compaction_summary_md`` is the ``content_md`` of the latest
     ``kind='convo_context'`` workspace item (written by ``convo_compactor``).
     It stands in for the turns that fell behind ``compacted_through_message_id``
-    — turns ``<recent_messages>`` (a fixed-size tail, NOT cutoff-filtered) does
-    not contain. The trailing note is what makes that boundary explicit; the
+    — turns ``<recent_messages>`` (every message after that cutoff) does not
+    contain. The trailing note is what makes that boundary explicit; the
     router's ``inject_compaction_summary`` conveys the same "before the current
     window" framing in one line.
 
@@ -572,7 +638,7 @@ def build_writer_planner_instructions(deps: "WriterPlannerDeps") -> str:
     attached = _render_attached_items(deps.attached_items)
     prior = _render_prior_artifacts(deps.prior_artifacts)
 
-    parts: list[str] = []
+    parts: list[str] = [today_line(), ""]
     parts.append("# Current user turn")
     parts.append("")
     parts.append("<intent>")
@@ -581,6 +647,12 @@ def build_writer_planner_instructions(deps: "WriterPlannerDeps") -> str:
     parts.append(intent or "(empty)")
     parts.append("</intent>")
     parts.append("")
+    # Already rendered, encoded and escaped: printed as it is and never through
+    # _truncate. `case_brief` below is cut to 500 chars; this must not be.
+    if deps.conversation_memory_md:
+        parts.append(deps.conversation_memory_md)
+        parts.append(_MEMORY_PLAN_NOTE)
+        parts.append("")
     if case_brief:
         parts.append("<case_brief>")
         parts.append(case_brief)

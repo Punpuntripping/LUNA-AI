@@ -5,7 +5,13 @@ Wave 9 rewrite (Task 7):
 - agents.state imports → gone.
 - Full specialist body NEVER streamed to chat; only chat_summary + key_findings.
 - Pre-router memory hook: resummarize_dirty_items + compact_conversation.
+- Memory agent: _start_memory_writer runs on every user message, beside the router
+  or ahead of a resume. The task is handed down, and a dispatch or a resume leg
+  waits for it before reading memory. A chat reply never does.
 - Cap pre-flight: refuse deep_search / writing dispatch when workspace_items >= 15.
+- Deep-search plan gate (migration 197): every deep_search entry point asks
+  _check_deep_search_gate first; a refusal is streamed + saved as the reply,
+  with a `deep_search_gated` event for the client's upgrade offer.
 - Token/cost: handle_message opens a collect_llm_calls scope; every model call
   in the turn lands one row in the llm_calls ledger (deep_search fed from its
   per_phase_stats), flushed + quota-settled once at turn end. No completed-run
@@ -58,9 +64,20 @@ from supabase import Client as SupabaseClient
 if TYPE_CHECKING:  # annotation only — the helpers are imported where used.
     from agents.deep_search_v4.planner.models import PinnedPlan
     from agents.utils.welcome import WelcomeState
+    from shared.quota import DeepSearchGate, DeepSearchGated
 
+import agents.helpers as helper_frame
 import agents.memory.agent as memory
-from agents.memory.ocr_extractor import run_ocr_extraction
+from agents.memory.convo_memory_writer import (
+    build_memory_writer_input,
+    schedule_memory_writer,
+)
+from agents.memory.ocr_extractor import (
+    OCR_FAILED_NOTICE,
+    budget_notices,
+    has_unread_attachments,
+    run_ocr_extraction,
+)
 from agents.memory.summarize import summarize_workspace_item
 from agents.deep_search_v4.planner.logger import (
     EVENT_DECIDED,
@@ -68,8 +85,11 @@ from agents.deep_search_v4.planner.logger import (
     EVENT_RETRIEVAL_DONE,
 )
 from agents.deep_search_v4.planner.models import PriorSearchSummary
+# «بحث شامل» plan card's pause_reason (the module is the shared contract — no logic).
+from agents.deep_search_v4.extended.models import PAUSE_REASON as _EXTENDED_PAUSE_REASON
 from agents.models import (
     ChatResponse,
+    CheckPriorReports,
     DispatchAgent,
     MajorAgentInput,
     ChatMessageSnapshot,
@@ -77,6 +97,7 @@ from agents.models import (
     WorkspaceItemSnapshot,
     SpecialistResult,
 )
+from agents.deep_search_v4.planner.runner import may_revert
 from agents.simple_search.runner import (
     FALLBACK_RUNNER_ERROR as _SS_FALLBACK_RUNNER_ERROR,
     fallback_result as _ss_fallback_result,
@@ -90,7 +111,13 @@ from agents.paused_runs import (
     record_pause,
     resolve_pause,
 )
+from agents.utils.conversation_memory import memory_enabled
+from agents.utils.prior_coverage import analyzer_enabled
+from agents.utils.reading_corrections import with_corrections
+from agents.utils.reply_guard import ReplyGuard, scrub_reply
 from agents.utils.usage_sink import bind_run_id, collect_llm_calls, record_call
+from shared.attachments.overlay import correct_rows
+from shared.files import store as files_store
 from shared.observability import get_logfire
 
 logger = logging.getLogger(__name__)
@@ -107,6 +134,28 @@ _RECENT_MESSAGES_N = 5
 # Over-fetch buffer so empty placeholder rows (the assistant row inserted before
 # the agent runs) can be dropped without shrinking the real window below N.
 _RECENT_MESSAGES_BUFFER = 5
+# The artifact_analyzer reads 6 rows before the current message (owner decision).
+_ANALYZER_RECENT_ROWS = 7
+
+# How long a task waits for the memory agent (conversation_memory_agent.md §4). A
+# failure guard, so a dead provider cannot hang a task: normal runs end in seconds
+# and the wait ends with them. A full-length message took about 30 seconds in the
+# eval, and the owner's rule is that the task waits for it, so this stays above
+# that. Past this the task goes on with the old memory and the entry lands for the
+# next turn.
+MEMORY_WRITER_CEILING_S = 60.0
+
+# Step 0a's status line when an attachment could not be read (both paths).
+_OCR_FAILED_STATUS = (
+    "تعذّرت قراءة بعض المرفقات، وسيتابع المساعد الإجابة دون "
+    "الاستناد إلى محتواها."
+)
+# The user's notice when OCR outran its ceiling on the helper frame: the run is
+# not cancelled, its text lands for the next turn.
+_OCR_STILL_RUNNING_NOTICE = (
+    "لم يكتمل استخراج المستندات بعد، فتابع ريحان الإجابة دونها؛ "
+    "سيكون محتواها متاحاً في رسالتك التالية."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -278,12 +327,18 @@ def _load_attached_items(
     """
     if not item_ids:
         return []
-    snapshots: list[WorkspaceItemSnapshot] = []
+    # Files in their own table (my_files_phase2.md §C4): rows first, one
+    # user_files overlay for all of them, then the snapshots — same order.
+    columns = files_store.with_file_id(
+        "item_id, wi_seq, kind, title, content_md, summary, metadata",
+        user_id=user_id, supabase=supabase,
+    )
+    loaded: list[tuple[str, dict]] = []
     for item_id in item_ids:
         try:
             row = (
                 supabase.table("workspace_items")
-                .select("item_id, wi_seq, kind, title, content_md, summary, metadata")
+                .select(columns)
                 .eq("item_id", item_id)
                 .eq("user_id", user_id)
                 .eq("conversation_id", conversation_id)
@@ -292,22 +347,45 @@ def _load_attached_items(
                 .execute()
             )
             if row and getattr(row, "data", None):
-                d = row.data
-                snapshots.append(
-                    WorkspaceItemSnapshot(
-                        item_id=d.get("item_id", item_id),
-                        wi_seq=d.get("wi_seq"),
-                        kind=d.get("kind") or "unknown",
-                        title=d.get("title") or "",
-                        content_md=d.get("content_md") or "",
-                        # The artifact_summarizer's summary — what a forwarded
-                        # case document carries to the deep_search expanders
-                        # (case_documents_forwarding.md §3.6). May be empty
-                        # (not written yet).
-                        summary=d.get("summary") or "",
-                        metadata=d.get("metadata") or {},
-                    )
+                loaded.append((item_id, row.data))
+        except Exception as e:
+            logger.warning("_load_attached_items: could not load %s: %s", item_id, e)
+    overlaid = files_store.overlay_files(
+        supabase, [d for _iid, d in loaded], user_id=user_id,
+    )
+    # An uploaded file's text fixes (attachment_agent.md §3.3): the planner's
+    # <attached_items>, case documents, simple search, the legacy writer context
+    # and the extended fallback all read these snapshots. REAL text (each consumer
+    # encodes later); one read for every row; none / a failed read = as is.
+    overlaid = correct_rows(supabase, overlaid, user_id=user_id)
+    snapshots: list[WorkspaceItemSnapshot] = []
+    for (item_id, _raw), d in zip(loaded, overlaid):
+        try:
+            content = d.get("content_md") or ""
+            if (d.get("kind") or "") == "agent_search":
+                # A report's [F1·S7] file tags become words from its
+                # workspace_item_file_refs rows (aggregator_file_refs.md §4.7),
+                # so no agent copies a raw tag. No tag → no read, text as is.
+                from shared.workspace.file_refs import labelled_report_text
+
+                content = labelled_report_text(supabase, str(d.get("item_id", item_id)), content)
+            snapshots.append(
+                WorkspaceItemSnapshot(
+                    item_id=d.get("item_id", item_id),
+                    wi_seq=d.get("wi_seq"),
+                    kind=d.get("kind") or "unknown",
+                    title=d.get("title") or "",
+                    # A report carries its saved reading corrections, so the
+                    # planner and the writer read the note with the text.
+                    content_md=with_corrections(content, d.get("metadata")),
+                    # The artifact_summarizer's summary — what a forwarded
+                    # case document carries to the deep_search expanders
+                    # (case_documents_forwarding.md §3.6). May be empty
+                    # (not written yet).
+                    summary=d.get("summary") or "",
+                    metadata=d.get("metadata") or {},
                 )
+            )
         except Exception as e:
             logger.warning("_load_attached_items: could not load %s: %s", item_id, e)
     return snapshots
@@ -340,6 +418,26 @@ def _load_reply_attachment_ids(
     except Exception as e:
         logger.warning("_load_reply_attachment_ids failed: %s", e)
         return []
+
+
+def _resume_attachment_ids(
+    supabase: SupabaseClient, pending: dict | None, user_message_id: str | None
+) -> list[str]:
+    """The files a resume leg works on: the ones the paused leg had
+    (``deferred_payload.attached_item_ids``, saved by :func:`_record_deferred`)
+    first, then the ones attached to the reply — deduped.
+
+    Without the saved ids a clarifying question stripped the router's files from
+    the search (prod 2026-11-27: the report said the attached judgment was not
+    available). A pause recorded before the ids were saved has no key → the
+    reply's files only, as before. Feed the result to ``_load_attached_items``,
+    which still enforces the user/conversation scope (a file deleted in between
+    simply drops)."""
+    payload = (pending or {}).get("deferred_payload") or {}
+    saved = payload.get("attached_item_ids") if isinstance(payload, dict) else None
+    saved_ids = [str(i) for i in saved if i] if isinstance(saved, list) else []
+    reply_ids = _load_reply_attachment_ids(supabase, user_message_id)
+    return list(dict.fromkeys([*saved_ids, *reply_ids]))
 
 
 def _encode_attached_for_planner(
@@ -424,8 +522,18 @@ def _load_recent_messages(
     n: int = _RECENT_MESSAGES_N,
     *,
     user_id: str | None = None,
+    full: bool = False,
 ) -> list[ChatMessageSnapshot]:
     """Load the last N messages for the conversation as ChatMessageSnapshot objects.
+
+    ``full=True`` (the two planners — deep_search and writing) loads what the
+    router sees instead of a tail: every message strictly after
+    ``conversations.compacted_through_message_id``, through the router's own
+    loader (``agents.router.context._load_messages_after_cutoff``), so the
+    cutoff and the attachment tags cannot drift apart. ``n`` is ignored. A
+    specialist's paused question gets the router's pause marker, and the
+    router's reply after a planner hand-back gets ``HANDBACK_TAG``. Owner ask
+    2026-11-16: «both planners see the full msg history, as the router».
 
     Assistant turns that published a workspace item get a provenance tag
     prepended to their content (which agent produced the turn + which WI it
@@ -450,25 +558,40 @@ def _load_recent_messages(
     """
     from agents.utils.history import (  # pure utils — no import cycle
         append_next_steps_note,
+        append_quote_refs,
+        build_handback_tag,
+        build_pause_question_tag,
         build_provenance_tag,
+        is_handback_reply,
+        provenance_item_ids,
         build_user_attachment_tag,
+        neutralize_system_brackets,
     )
     from backend.app.services.masking_service import active_codec, persist_new_mappings
 
     codec = active_codec()
 
     try:
-        result = (
-            supabase.table("messages")
-            .select("message_id, role, content, artifact_ids, metadata, created_at")
-            .eq("conversation_id", conversation_id)
-            .order("created_at", desc=True)
-            .limit(n + _RECENT_MESSAGES_BUFFER)
-            .execute()
-        )
-        # Newest-first → chronological; drop empty placeholder rows, keep last n.
-        ordered = list(reversed(result.data or []))
-        rows = [r for r in ordered if (r.get("content") or "").strip()][-n:]
+        if full:
+            from agents.router.context import _load_messages_after_cutoff
+
+            # Chronological already; drop the empty placeholder rows only.
+            rows = [
+                r for r in _load_messages_after_cutoff(supabase, conversation_id)
+                if (r.get("content") or "").strip()
+            ]
+        else:
+            result = (
+                supabase.table("messages")
+                .select("message_id, role, content, artifact_ids, referenced_item_ids, metadata, created_at")
+                .eq("conversation_id", conversation_id)
+                .order("created_at", desc=True)
+                .limit(n + _RECENT_MESSAGES_BUFFER)
+                .execute()
+            )
+            # Newest-first → chronological; drop empty placeholder rows, keep last n.
+            ordered = list(reversed(result.data or []))
+            rows = [r for r in ordered if (r.get("content") or "").strip()][-n:]
     except Exception as e:
         logger.warning("_load_recent_messages failed: %s", e)
         return []
@@ -479,13 +602,19 @@ def _load_recent_messages(
     # user rows get the build_user_attachment_tag marker — the user-turn twin
     # of the assistant provenance tag, and the SAME marker the router sees via
     # messages_to_history. Best-effort: on failure the turns render untagged.
+    # The router's loader (full mode) has already put them on each row.
     attachments_by_message: dict[str, list[str]] = {}
     user_msg_ids = [
         str(r["message_id"])
         for r in rows
         if r.get("message_id") and (r.get("role") or "") == "user"
     ]
-    if user_msg_ids and wi_provenance:
+    if full:
+        for r in rows:
+            ids = r.get("attached_wi_ids")
+            if ids and r.get("message_id"):
+                attachments_by_message[str(r["message_id"])] = [str(i) for i in ids]
+    elif user_msg_ids and wi_provenance:
         try:
             att_resp = (
                 supabase.table("message_attachments")
@@ -505,18 +634,24 @@ def _load_recent_messages(
         role = row.get("role") or "user"
         if role not in ("user", "assistant"):
             role = "user"
-        content = row.get("content") or ""
+        # The body first: from here on, a system line is one the app added.
+        content = neutralize_system_brackets(row.get("content") or "")
         if role == "assistant" and wi_provenance:
-            artifact_ids = row.get("artifact_ids") or []
+            artifact_ids = provenance_item_ids(row)
             if artifact_ids:
-                tag = build_provenance_tag(list(artifact_ids), wi_provenance)
+                tag = build_provenance_tag(artifact_ids, wi_provenance)
                 if tag:
                     content = f"{tag}\n{content}"
+        if role == "assistant" and full:
+            # The router's two leading markers, in its order (messages_to_history).
+            for lead in (build_pause_question_tag(row), build_handback_tag(row)):
+                if lead:
+                    content = f"{lead}\n{content}"
         if role == "assistant":
-            # Chips offered under this reply (metadata.next_steps) — the SAME
-            # note the router sees via messages_to_history. Encoded below with
-            # the rest of the surface.
-            content = append_next_steps_note(content, row)
+            # The quotes behind a prior-report reply's [n], then the chips offered
+            # under it (metadata.next_steps) — the SAME surface the router sees via
+            # messages_to_history. Encoded below with the rest of the surface.
+            content = append_next_steps_note(append_quote_refs(content, row), row)
         elif role == "user" and wi_provenance:
             attached_ids = attachments_by_message.get(str(row.get("message_id") or ""))
             if attached_ids:
@@ -534,6 +669,7 @@ def _load_recent_messages(
                 role=role,
                 content=content,
                 created_at=row.get("created_at") or "",
+                planner_handback=role == "assistant" and is_handback_reply(row),
             )
         )
     # Persist any fakes minted while encoding history — synchronously, before the
@@ -541,6 +677,18 @@ def _load_recent_messages(
     if codec is not None and user_id:
         persist_new_mappings(supabase, user_id, codec)
     return snapshots
+
+
+def _last_reply_was_handback(messages: list[ChatMessageSnapshot] | None) -> bool:
+    """True when the last assistant reply explored a planner hand-back.
+
+    This turn's own assistant placeholder is empty and never reaches the list,
+    so the last assistant snapshot is the reply the user is now answering.
+    """
+    for m in reversed(messages or []):
+        if getattr(m, "role", "") == "assistant":
+            return bool(getattr(m, "planner_handback", False))
+    return False
 
 
 # Cap on how many prior agent_search items to surface to the planner. Bounded
@@ -664,6 +812,48 @@ def _load_compaction_summary(
     return md
 
 
+def _load_conversation_memory(
+    supabase: SupabaseClient, conversation_id: str, user_id: str
+) -> str | None:
+    """The rendered ``<conversation_memory>`` block, encoded, or ``None``.
+
+    **RESUME PATHS ONLY**, like ``_load_compaction_summary`` and for the same
+    reason: a fresh dispatch gets the block from ``_route``, with what the memory
+    agent wrote this turn. The resume legs skip the router, so they wait for the
+    memory agent and load it here.
+
+    Same contract too. Owner-scoped (``load_conversation_memory`` filters on
+    both ids: this client is ``service_role`` and the text lands in system
+    prompts). Stored REAL, encoded at load, with any minted fakes persisted
+    before the LLM reads them. Never raises: on any failure the block is simply
+    omitted, as on a conversation with no memory. ``None`` with no query while
+    the feature is off.
+    """
+    from agents.utils.conversation_memory import (
+        encode_entries,
+        load_conversation_memory,
+        render_conversation_memory,
+    )
+    from backend.app.services.masking_service import (
+        active_codec,
+        persist_new_mappings,
+    )
+
+    try:
+        entries = load_conversation_memory(supabase, conversation_id, user_id)
+        if not entries:
+            return None
+        encoded = encode_entries(entries)
+        persist_new_mappings(supabase, user_id, active_codec())
+        return render_conversation_memory(encoded)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "_load_conversation_memory failed for conversation_id=%s: %s",
+            conversation_id, type(e).__name__,
+        )
+        return None
+
+
 def _load_prior_search_summaries(
     supabase: SupabaseClient, conversation_id: str, user_id: str
 ) -> list[PriorSearchSummary]:
@@ -734,7 +924,11 @@ def _load_prior_search_summaries(
                     wi_seq=row.get("wi_seq"),
                     title=encode_active(row.get("title") or ""),
                     describe_query=encode_active(row.get("describe_query") or ""),
-                    summary=encode_active(row.get("summary") or ""),
+                    # With the reading corrections saved on it, so a new search
+                    # does not lean on a sentence a full text showed wrong.
+                    summary=encode_active(
+                        with_corrections(row.get("summary") or "", metadata)
+                    ),
                     confidence=confidence,
                     created_at=row.get("created_at") or "",
                 )
@@ -753,7 +947,7 @@ def _load_prior_search_summaries(
     return summaries
 
 
-def _feed_resume_decider(planner_result: Any) -> None:
+def _feed_resume_decider(planner_result: Any, slot: str = "planner_decider") -> None:
     """Emit one ``deep_search.planner`` ledger row for the RESUME decider.
 
     Every other deep_search stage now self-emits at its own boundary (executors,
@@ -770,7 +964,8 @@ def _feed_resume_decider(planner_result: Any) -> None:
             return
         details = getattr(usage, "details", None) or {}
         from agents.utils.agent_models import AGENT_MODELS, resolve_chain
-        model = resolve_chain(AGENT_MODELS["planner_decider"])[0] if "planner_decider" in AGENT_MODELS else None
+        # ``slot``: the one planner (ONE_PLANNER_ENABLED) bills at its V4.1 slot.
+        model = resolve_chain(AGENT_MODELS[slot])[0] if slot in AGENT_MODELS else None
         record_call(
             agent="deep_search.planner",
             model=model,
@@ -873,12 +1068,9 @@ def _release_agent_answer_tag(
     ``_resume_major_agent_inner`` tags every reply as an answer to the pending
     question before it knows what the reply actually is. When the reply turns
     out to be a NEW request and the turn is handed back to the router, that tag
-    is a lie with teeth: ``router/context.py`` drops ``agent_question`` /
-    ``agent_answer`` rows from the history it feeds the router, so on every
-    LATER turn the router would be blind to the request it is about to serve.
+    is wrong: the web and mobile chats would label the message «(جواب)».
 
-    Best-effort — a failed patch costs history fidelity on subsequent turns,
-    never this turn (``_route`` receives the reply text directly)."""
+    Best-effort — a failed patch costs only that label."""
     if not user_message_id:
         return
     try:
@@ -892,6 +1084,65 @@ def _release_agent_answer_tag(
         )
 
 
+# ---------------------------------------------------------------------------
+# Deep-search plan gate (migration 197, .claude/plans/deep_search_plan_gate.md)
+# ---------------------------------------------------------------------------
+
+
+async def _check_deep_search_gate(
+    supabase: SupabaseClient,
+    user_id: str,
+    *,
+    entry: str,
+    conversation_id: str,
+) -> "DeepSearchGated | None":
+    """May a NEW deep search start here? ``None`` = yes.
+
+    Asked at all four deep_search entry points — router dispatch (``_dispatch``,
+    which also covers every re-route back through ``_route``), the simple_search
+    fallback on a fresh turn and on a resume, and a paused deep_search resume.
+    Never on the editorial pin: ``_dispatch`` skips it, and that headless path
+    publishes no gate on the ContextVar either.
+
+    Never raises — a gate failure must not cost the turn its answer
+    (``deep_search_block`` already fails open on its own reads).
+    """
+    from shared import quota
+
+    gate = quota.active_deep_search_gate()
+    if gate is None or not gate.active:
+        return None
+    try:
+        block = await quota.deep_search_block(supabase, user_id, gate)
+    except Exception:  # noqa: BLE001
+        logger.warning("deep-search gate evaluation failed — gate open", exc_info=True)
+        return None
+    if block is not None:
+        # No agent_runs row (no run exists); this event is the record. user_id
+        # stays off it, as on dispatch.specialist.
+        _logfire.info(
+            "deep_search.gated",
+            entry=entry,
+            conversation_id=conversation_id,
+            plan_id=block.plan_id,
+            reason=block.reason,
+            remaining=None if block.remaining is None else round(block.remaining, 2),
+            used=block.used,
+            limit=block.limit,
+        )
+    return block
+
+
+def _gated_events(block: "DeepSearchGated") -> list[dict]:
+    """A refused deep search, as the turn's delivery: the ``deep_search_gated``
+    event (the client's upgrade offer), then the Arabic reply as one ``token`` —
+    which message_service persists as the assistant message at ``done``."""
+    return [
+        {"type": "deep_search_gated", **block.to_event_payload()},
+        {"type": "token", "text": block.reply_ar},
+    ]
+
+
 async def _resume_major_agent(
     pending: dict,
     user_reply: str,
@@ -901,6 +1152,7 @@ async def _resume_major_agent(
     case_id: str | None,
     user_message_id: str | None,
     assistant_message_id: str | None = None,
+    memory_task: "asyncio.Task | None" = None,
 ) -> AsyncGenerator[dict, None]:
     """Resume a paused agent run — binds the original run's id so the resume
     leg's LLM calls share it (migration 061), then delegates to the body."""
@@ -914,6 +1166,7 @@ async def _resume_major_agent(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
 
@@ -927,6 +1180,7 @@ async def _resume_major_agent_inner(
     case_id: str | None,
     user_message_id: str | None,
     assistant_message_id: str | None = None,
+    memory_task: "asyncio.Task | None" = None,
 ) -> AsyncGenerator[dict, None]:
     """Resume a paused agent run after the user has replied to an ask_user question.
 
@@ -940,6 +1194,10 @@ async def _resume_major_agent_inner(
     for THIS resume turn (a new placeholder is created on every user reply
     by message_service.py). Threaded to the downstream publish step so the
     artifact produced on resume carries ``workspace_items.message_id``.
+
+    ``memory_task`` is this message's memory agent run. Each of the three legs
+    waits for it before it reads memory. Every re-route hands it on, so the turn
+    never starts a second run for one message.
     """
     import base64
 
@@ -980,6 +1238,7 @@ async def _resume_major_agent_inner(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
         return
@@ -1001,6 +1260,7 @@ async def _resume_major_agent_inner(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
         return
@@ -1047,6 +1307,7 @@ async def _resume_major_agent_inner(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
         return
@@ -1069,14 +1330,16 @@ async def _resume_major_agent_inner(
         # try/finally so the writing run is closed out first.
         _handoff = False
         try:
+            # The files the paused writer had (router pick, saved on the pause)
+            # + the reply's — not the reply's alone.
             attached_items = _load_attached_items(
                 supabase,
-                _load_reply_attachment_ids(supabase, user_message_id),
+                _resume_attachment_ids(supabase, pending, user_message_id),
                 user_id,
                 conversation_id,
             )
             recent_messages = _load_recent_messages(
-                supabase, conversation_id, user_id=user_id
+                supabase, conversation_id, user_id=user_id, full=True,
             )
             # Resume skips the router, so there is no load_router_context value
             # to inherit — load (and encode) it here. Without this a resumed
@@ -1088,12 +1351,18 @@ async def _resume_major_agent_inner(
             resumed_task_label = (
                 (pending.get("task_label") or "").strip() or "متابعة المحادثة"
             )
+            # Memory first. The planner and the writer run inside one call, so
+            # there is no later point to wait in.
+            await _settle_memory_writer(memory_task, conversation_id, consumer="writer_planner")
             major_input = MajorAgentInput(
                 describe_query=user_reply,
                 task_label=resumed_task_label,
                 attached_items=attached_items,
                 recent_messages=recent_messages,
                 compaction_summary_md=compaction_summary_md,
+                conversation_memory_md=_load_conversation_memory(
+                    supabase, conversation_id, user_id
+                ),
                 target_item_id=None,
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -1132,6 +1401,8 @@ async def _resume_major_agent_inner(
                     # Inherit the original task_label (router did not re-run).
                     task_label=(pending.get("task_label") if pending else None),
                     pause_reason=wp_outcome.pause_reason or "clarify",
+                    # Carry the files forward so the next resume still has them.
+                    attached_item_ids=[s.item_id for s in attached_items],
                 )
                 # Close out the previous run row (superseded by the new one).
                 _resolve_pause_loud(
@@ -1209,7 +1480,7 @@ async def _resume_major_agent_inner(
         # Emitted AFTER agent_run_finished so the client sees the writing run
         # closed before whatever family the router picks opens its own. The
         # reply is no longer an answer to a question, so its agent_answer tag is
-        # released (router history excludes that kind) before _route reads it.
+        # released.
         if _handoff:
             _release_agent_answer_tag(supabase, user_message_id)
             async for ev in _route(
@@ -1220,8 +1491,26 @@ async def _resume_major_agent_inner(
                 case_id=case_id,
                 user_message_id=user_message_id,
                 assistant_message_id=assistant_message_id,
+                memory_task=memory_task,
             ):
                 yield ev
+        return
+
+    # ── Deep-search plan gate (migration 197) — before the planner resumes ──
+    # A deep_search pause is always phase 1, so this leg is where the run would
+    # start retrieving: gate it like a fresh dispatch, before the decider spends
+    # anything. A refused resume MUST resolve its pause row — left open, every
+    # next message would be pulled back into this run. The reply keeps its
+    # agent_answer tag: it did answer the question.
+    gated = await _check_deep_search_gate(
+        supabase, user_id, entry="ds_resume", conversation_id=conversation_id,
+    )
+    if gated is not None:
+        _resolve_pause_loud(supabase, run_id, where="deep_search_gated")
+        for ev in _gated_events(gated):
+            yield ev
+        yield {"type": "done", "usage": _zero_usage("deep_search_gated")}
+        yield {"type": "agent_run_finished", "agent_family": "deep_search"}
         return
 
     # ── Resume the planner_decider (phase 1) with the user's answer ──────────
@@ -1243,10 +1532,13 @@ async def _resume_major_agent_inner(
     # sink too — without it a resumed run would show no progress at all. The
     # queue is drained by the bridge around the _run_deep_search call below; if
     # the decider pauses again we return early and the queue is simply dropped.
+    # The tracker itself is painted only once the decider has accepted the reply
+    # (below): a hand-back must not start one, or the client seals a deep_search
+    # chip onto whatever the router answers. Until then the client shows its
+    # generic indicator.
     ds_t0 = perf_counter()
     progress_q: asyncio.Queue[dict] = asyncio.Queue()
     total_sources = 0
-    yield _make_progress("planning", "استئناف البحث وتحليل الردّ")
 
     try:
         import httpx as _httpx
@@ -1266,14 +1558,20 @@ async def _resume_major_agent_inner(
         _resume_prior_searches = _load_prior_search_summaries(
             supabase, conversation_id, user_id,
         )
+        # The files the paused search had (the router's pick, saved on the
+        # pause) + the reply's. Computed once: the search below (phases 2–3)
+        # loads the same list.
+        _resume_attachment_id_list = _resume_attachment_ids(
+            supabase, pending, user_message_id,
+        )
         _resume_attached_items = _load_attached_items(
             supabase,
-            _load_reply_attachment_ids(supabase, user_message_id),
+            _resume_attachment_id_list,
             user_id,
             conversation_id,
         )
         _resume_recent_messages = _load_recent_messages(
-            supabase, conversation_id, user_id=user_id
+            supabase, conversation_id, user_id=user_id, full=True,
         )
         # Resume skips the router, so there is no load_router_context value to
         # inherit — load (and encode) it here. Loaded ONCE and reused by the
@@ -1283,7 +1581,15 @@ async def _resume_major_agent_inner(
         _resume_compaction_summary = _load_compaction_summary(
             supabase, conversation_id, user_id
         )
+        # Same for the memory, once the memory agent is done with this reply: one
+        # read for this leg, reused below.
+        await _settle_memory_writer(memory_task, conversation_id, consumer="deep_planner")
+        _resume_conversation_memory = _load_conversation_memory(
+            supabase, conversation_id, user_id
+        )
         _resume_settings = _get_settings()
+        _resume_analyzer = ((pending or {}).get("deferred_payload") or {}).get("analyzer") or {}
+        _resume_checked = bool(_resume_analyzer.get("checked")) or not analyzer_enabled(user_id)
 
         # Rebuild the WI alias map on resume — PlannerDeps is never persisted
         # across pause, so the map has to be reconstructed from the same
@@ -1298,10 +1604,25 @@ async def _resume_major_agent_inner(
 
         # وضع السرية: mask the attached items' inline content_md/title for the
         # decider (parity with fresh dispatch). Copies only; alias map built above
-        # from the REAL ids. On resume the list holds the files attached to the
-        # reply message (_load_reply_attachment_ids). case_brief +
+        # from the REAL ids. On resume the list holds the paused search's files
+        # plus the reply's (_resume_attachment_ids). case_brief +
         # prior_searches were already encoded/persisted inside their loaders.
         _resume_attached_items = _encode_attached_for_planner(_resume_attached_items)
+
+        # The one planner (ONE_PLANNER_ENABLED, one_planner.md): the reply comes back
+        # to the planner that asked, so «بحث شامل» must be offered here too — this is
+        # where «ابغى بحث شامل» in answer to its question lands (convo fa4fd43c,
+        # 2026-11-27). Built before the persist below (its data block is encoded).
+        _resume_offer = None
+        if _one_planner_on(user_id):
+            _resume_offer = await _resume_extended_offer(
+                supabase,
+                pending=pending,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                reply_item_ids=[str(s.item_id) for s in _resume_attached_items if getattr(s, "item_id", None)],
+                wi_alias_map=_resume_alias_map,
+            )
 
         async with _httpx.AsyncClient(timeout=30.0) as _resume_http:
             # Flush any attached-item fakes minted just above before the resume
@@ -1322,14 +1643,32 @@ async def _resume_major_agent_inner(
                 case_brief=_resume_case_brief,
                 recent_messages=_resume_recent_messages,
                 compaction_summary_md=_resume_compaction_summary,
+                conversation_memory_md=_resume_conversation_memory,
                 prior_searches=_resume_prior_searches,
                 attached_items=_resume_attached_items,
                 wi_alias_map=_resume_alias_map,
                 # Live progress sink — drained by the bridge below.
                 emit_sse=progress_q.put_nowait,
+                analyzer_handoff=_resume_analyzer.get("handoff"),
+                analyzer_checked=_resume_checked,
             )
 
-            planner_decider = create_planner_decider()
+            # Same tool set as the fresh leg. The argument is passed only when
+            # Completion Search is on for this user: off = today's call, unchanged.
+            if getattr(_resume_deps, "one_planner", False):
+                # The one planner on V4.1, with the turn's «بحث شامل» offer.
+                _resume_deps.extended_offer = _resume_offer
+                planner_decider = create_planner_decider(
+                    completion_search=bool(getattr(_resume_deps, "completion_search", False)),
+                    one_planner=True,
+                    extended=_resume_offer,
+                )
+            else:
+                planner_decider = (
+                    create_planner_decider(completion_search=True)
+                    if getattr(_resume_deps, "completion_search", False)
+                    else create_planner_decider()
+                )
             planner_result = await planner_decider.run(
                 "",  # user_prompt unused on resume — history provides full context
                 message_history=history,
@@ -1341,13 +1680,17 @@ async def _resume_major_agent_inner(
             # The resume decider runs raw (not run_tracked) and outside
             # handle_planner_turn's stats, so feed its cost to the ledger
             # (run_id already bound by the wrapper).
-            _feed_resume_decider(planner_result)
+            _feed_resume_decider(
+                planner_result,
+                slot="deep_planner" if getattr(_resume_deps, "one_planner", False) else "planner_decider",
+            )
     except Exception as exc:
         logger.error(
             "_resume_major_agent: planner resume failed for run_id=%s: %s",
             run_id, exc, exc_info=True,
         )
         _resolve_pause_loud(supabase, run_id, where="planner_resume_failed")
+        yield {"type": "agent_run_finished", "agent_family": "deep_search"}
         _release_agent_answer_tag(supabase, user_message_id)
         async for ev in _route(
             question=user_reply,
@@ -1357,6 +1700,7 @@ async def _resume_major_agent_inner(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
         return
@@ -1376,6 +1720,10 @@ async def _resume_major_agent_inner(
             # Inherit the original task_label from the paused row so the chained
             # pause carries the same label forward (router did not re-run here).
             task_label=(pending.get("task_label") if pending else None),
+            analyzer=_resume_analyzer or None,
+            extended=(_offer_pause_payload(_resume_deps) if getattr(_resume_deps, "one_planner", False) else None),
+            # Carry the files forward so the next resume still has them.
+            attached_item_ids=[s.item_id for s in _resume_attached_items],
         )
         # Close out the previous run row (it's superseded by the new one).
         _resolve_pause_loud(supabase, run_id, where="ds_chained_pause_supersede")
@@ -1383,13 +1731,69 @@ async def _resume_major_agent_inner(
         yield {"type": "done", "usage": _zero_usage("paused")}
         return
 
+    # ── The one planner planned «بحث شامل» — a plan card, under a new run id ──
+    from agents.deep_search_v4.planner.agent import _is_extended_plan
+
+    if _is_extended_plan(planner_output):
+        from agents.deep_search_v4.extended.wiring import ExtendedTurn as _ExtendedTurn
+        from agents.deep_search_v4.planner.prompts import compose_resumed_query as _compose_resumed
+
+        _card_task_label = (pending.get("task_label") if pending else None) or ""
+        try:
+            _card_query = _compose_resumed(planner_result.all_messages()) or user_reply
+        except Exception:  # noqa: BLE001 - never lose the card over the query text
+            _card_query = user_reply
+        _card_run_id = str(uuid.uuid4())
+        planned = await _one_planner_card(
+            supabase,
+            input=MajorAgentInput(
+                describe_query=_card_query,
+                task_label=_card_task_label or "متابعة المحادثة",
+                attached_items=[],
+                recent_messages=_resume_recent_messages,
+                target_item_id=None,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                case_id=case_id,
+                analyzer_handoff=_resume_analyzer.get("handoff"),
+                analyzer_checked=_resume_checked,
+            ),
+            turn=_ExtendedTurn(
+                run_id=_card_run_id, user_message_id=user_message_id, task_label=_card_task_label,
+            ),
+            offer=_resume_offer,
+            raw_plan=planner_output,
+            planner_result=planner_result,
+            recent_messages=_resume_recent_messages,
+            query=_card_query,
+        )
+        if planned is not None:
+            # Same events as a chained ask_user pause (and as the fresh card).
+            _resolve_pause_loud(supabase, run_id, where="ds_extended_card_supersede")
+            yield {
+                "type": "agent_question",
+                "run_id": _card_run_id,
+                "question": planned.question,
+                "pause_reason": _EXTENDED_PAUSE_REASON,
+            }
+            yield {"type": "done", "usage": _zero_usage("paused")}
+            return
+        # No card (the workspace filled meanwhile, a failed write): run the plan as
+        # one search covering what it planned.
+        logger.info("_resume_major_agent: one planner's plan got no card run_id=%s — one search", run_id)
+        planner_output = _single_search_of_plan(planner_output)
+
     # ── PlannerDecision.aborted — give up on deep_search, re-route fresh ────
     if isinstance(planner_output, PlannerDecision) and planner_output.aborted:
         logger.info(
-            "_resume_major_agent: planner aborted run_id=%s; re-routing via router",
-            run_id,
+            "_resume_major_agent: planner handed off run_id=%s to the router "
+            "(reason=%s)",
+            run_id, (planner_output.rationale or "")[:160] or "unspecified",
         )
         _resolve_pause_loud(supabase, run_id, where="planner_aborted")
+        # Same order as the writer's hand-off: the client sees this run closed
+        # before whatever family the router picks opens its own.
+        yield {"type": "agent_run_finished", "agent_family": "deep_search"}
         _release_agent_answer_tag(supabase, user_message_id)
         async for ev in _route(
             question=user_reply,
@@ -1399,6 +1803,35 @@ async def _resume_major_agent_inner(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
+        ):
+            yield ev
+        return
+
+    # ── PlannerDecision.already_covered — check what we hold, do not search ─
+    # A reply to a planner question never passes the router, so this is the one
+    # place such a turn can reach the analyzer (plan artifact_analyzer.md D14).
+    if (
+        isinstance(planner_output, PlannerDecision)
+        and may_revert(planner_output, _resume_deps)
+    ):
+        _resolve_pause_loud(supabase, run_id, where="planner_reverted")
+        yield {"type": "agent_run_finished", "agent_family": "deep_search"}
+        _release_agent_answer_tag(supabase, user_message_id)
+        async for ev in _run_prior_check(
+            question=user_reply,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
+            task_label=(pending or {}).get("task_label") or user_reply[:80],
+            target_item_id=None,
+            attached_item_ids=[],
+            compaction_summary_md=_resume_compaction_summary,
+            conversation_memory_md=_resume_conversation_memory,
+            after_revert=True,
         ):
             yield ev
         return
@@ -1414,49 +1847,83 @@ async def _resume_major_agent_inner(
         yield {"type": "done", "usage": _zero_usage("error")}
         return
 
+    # The reply was an answer: this turn is a search, so the tracker can start.
+    yield _make_progress("planning", "استئناف البحث وتحليل الردّ")
+
     t0 = perf_counter()
     run_result: SpecialistResult | None = None
     status = "ok"
     err_payload: dict | None = None
 
     try:
+        # The same files the decider resume had (saved pause files + the reply's).
         attached_items = _load_attached_items(
             supabase,
-            _load_reply_attachment_ids(supabase, user_message_id),
+            _resume_attachment_id_list,
             user_id,
             conversation_id,
         )
         recent_messages = _load_recent_messages(
-            supabase, conversation_id, user_id=user_id
+            supabase, conversation_id, user_id=user_id, full=True,
         )
-        # On resume the router has NOT re-run, so task_label / describe_query
-        # are inherited from the paused agent_runs row (populated at original
-        # dispatch time). Fall back to a placeholder if missing — keeps the
-        # required MajorAgentInput field satisfied without inventing data.
+        # On resume the router has NOT re-run, so task_label is inherited from
+        # the paused agent_runs row (populated at original dispatch time). Fall
+        # back to a placeholder if missing — keeps the required MajorAgentInput
+        # field satisfied without inventing data.
         resumed_task_label = (pending.get("task_label") or "").strip() or "متابعة المحادثة"
+        # The search runs on the original message + the planner's question(s) +
+        # the user's reply, word for word — never the bare reply alone, and
+        # never a planner rewording (the planner no longer restates).
+        from agents.deep_search_v4.planner.prompts import compose_resumed_query
+
+        try:
+            resumed_query = compose_resumed_query(planner_result.all_messages())
+        except Exception:  # never lose the search over the query text
+            logger.warning(
+                "_resume_major_agent: could not compose the resumed query for "
+                "run_id=%s; searching on the reply alone", run_id, exc_info=True,
+            )
+            resumed_query = ""
+        resumed_query = resumed_query or user_reply
         major_input = MajorAgentInput(
-            describe_query=user_reply,
+            describe_query=resumed_query,
             task_label=resumed_task_label,
             attached_items=attached_items,
             recent_messages=recent_messages,
             # Reuse the value the decider resume above already loaded + encoded
             # — no second read on the same leg.
             compaction_summary_md=_resume_compaction_summary,
+            conversation_memory_md=_resume_conversation_memory,
             target_item_id=None,
             user_id=user_id,
             conversation_id=conversation_id,
             case_id=case_id,
+            analyzer_handoff=_resume_analyzer.get("handoff"),
+            analyzer_checked=_resume_checked,
         )
 
         # Phases 2–3 run via the same convergence point as fresh dispatch.
         # decision is supplied → phase 1 is skipped → cannot pause again.
         # Same live-progress queue bridge as _dispatch: run it as a task, drain
         # the queue while it works, yield each translated event immediately.
+        # Completion Search (completion_search.md §4.4): the texts pinned in this
+        # run — before the pause (rebuilt from the history's tags and the card) and
+        # during the resumed decider leg (still on _resume_deps) — go with the
+        # search. Phases 2–3 run on fresh deps, and without this hand-over the
+        # `statute_articles` block would be empty after every clarifying question.
+        _carried_pins, _carried_events = await _completion_pins_after_resume(
+            _resume_deps, planner_result,
+        )
+        _carried = (
+            {"carried_pins": _carried_pins, "carried_events": _carried_events}
+            if (_carried_pins or _carried_events) else {}
+        )
         ds_task = asyncio.create_task(
             _run_deep_search(
                 major_input, supabase, decision=planner_output,
                 assistant_message_id=assistant_message_id,
                 emit_sse=progress_q.put_nowait,
+                **_carried,
             )
         )
         try:
@@ -1630,6 +2097,7 @@ async def _resume_simple_search_leg(
     case_id: str | None,
     user_message_id: str | None,
     assistant_message_id: str | None = None,
+    memory_task: "asyncio.Task | None" = None,
 ) -> AsyncGenerator[dict, None]:
     """Resume a paused ``simple_search`` run with the user's reply (§13l.4).
 
@@ -1674,6 +2142,7 @@ async def _resume_simple_search_leg(
             case_id=case_id,
             user_message_id=user_message_id,
             assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
         ):
             yield ev
         return
@@ -1683,6 +2152,12 @@ async def _resume_simple_search_leg(
     # `_rewrote_pause`, and for the same reason: resolving would delete the row
     # the next turn has to resume.
     _keep_pause = False
+    # Resume skips the router. Memory first, then one read for this leg, reused by
+    # the hand-off.
+    await _settle_memory_writer(memory_task, conversation_id, consumer="other")
+    conversation_memory_md = _load_conversation_memory(
+        supabase, conversation_id, user_id
+    )
     try:
         try:
             ss_outcome = await resume_simple_search(
@@ -1698,6 +2173,7 @@ async def _resume_simple_search_leg(
                 recent_messages=_load_recent_messages(
                     supabase, conversation_id, user_id=user_id
                 ),
+                conversation_memory_md=conversation_memory_md,
             )
         except asyncio.CancelledError:
             raise
@@ -1734,6 +2210,19 @@ async def _resume_simple_search_leg(
             _note_simple_search_handoff(
                 ss_outcome, leg="resume", conversation_id=conversation_id,
             )
+            # Deep-search plan gate (migration 197): a refused hand-off answers
+            # with the refusal instead. This leg's pause row is consumed by the
+            # finally below, exactly as on every other outcome here.
+            gated = await _check_deep_search_gate(
+                supabase, user_id, entry="ss_resume_fallback",
+                conversation_id=conversation_id,
+            )
+            if gated is not None:
+                for ev in _gated_events(gated):
+                    yield ev
+                yield {"type": "done", "usage": _zero_usage("deep_search_gated")}
+                yield {"type": "agent_run_finished", "agent_family": "simple_search"}
+                return
             major_input = MajorAgentInput(
                 describe_query=user_reply,
                 task_label=(pending.get("task_label") or "").strip() or "متابعة المحادثة",
@@ -1741,11 +2230,12 @@ async def _resume_simple_search_leg(
                     supabase, [], user_id, conversation_id
                 ),
                 recent_messages=_load_recent_messages(
-                    supabase, conversation_id, user_id=user_id
+                    supabase, conversation_id, user_id=user_id, full=True,
                 ),
                 compaction_summary_md=_load_compaction_summary(
                     supabase, conversation_id, user_id
                 ),
+                conversation_memory_md=conversation_memory_md,
                 target_item_id=None,
                 # No welcome on any resume leg: resolve_welcome runs in _route
                 # only, so a run that paused can never re-greet mid-conversation.
@@ -1771,6 +2261,8 @@ async def _resume_simple_search_leg(
                     agent_family="deep_search",
                     describe_query=user_reply,
                     task_label=(pending.get("task_label") if pending else None),
+                    # What this leg searched with, so its resume has the same files.
+                    attached_item_ids=[s.item_id for s in major_input.attached_items],
                 )
                 yield {
                     "type": "agent_question",
@@ -1779,6 +2271,30 @@ async def _resume_simple_search_leg(
                 }
                 yield {"type": "done", "usage": _zero_usage("paused")}
                 yield {"type": "agent_run_finished", "agent_family": "simple_search"}
+                return
+
+            if ds_handoff.kind == "reverted":
+                # The planner found the answer already held: no search ran and
+                # there is no result to stream. Answer from what we hold, the
+                # same move the deep_search dispatch makes (it used to read
+                # ``None.sse_events`` here and end the turn on the error banner).
+                yield {"type": "agent_run_finished", "agent_family": "simple_search"}
+                async for ev in _run_prior_check(
+                    question=user_reply,
+                    supabase=supabase,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    case_id=case_id,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    task_label=(pending.get("task_label") or "").strip() or user_reply[:80],
+                    target_item_id=None,
+                    attached_item_ids=[],
+                    compaction_summary_md=major_input.compaction_summary_md,
+                    conversation_memory_md=conversation_memory_md,
+                    after_revert=True,
+                ):
+                    yield ev
                 return
 
             ds_result = ds_handoff.result
@@ -1950,12 +2466,25 @@ def _record_deferred(
     task_label: str | None = None,
     pause_reason: str = "clarify",
     run_id: str | None = None,
+    analyzer: dict | None = None,
+    extended: dict | None = None,
+    attached_item_ids: list[str] | None = None,
 ) -> tuple[str, str | None]:
     """Persist pause state for a DeferredToolRequests planner output.
+
+    ``extended`` (the one planner, ONE_PLANNER_ENABLED): what the resume leg needs
+    to offer «بحث شامل» again — ``ExtendedOffer.pause_payload()`` or ``{"off":
+    True}`` for a run that must stay one search. ``None`` → no key (today).
 
     Inserts the paused_runs row (migration 060) and the agent_question message
     row. Returns (question_text, run_id).  Both are best-effort; run_id may be
     None on DB failure.
+
+    ``attached_item_ids`` — the files the paused leg was working on (the router's
+    pick on a fresh dispatch; on a chained pause, everything the resumed leg had).
+    Saved as ``deferred_payload.attached_item_ids`` so the resume leg gets them
+    back (:func:`_resume_attachment_ids`): the reply carries only the files the
+    user attached to it. ``None`` → the key is not written (resume = reply files only).
 
     ``task_label`` is the router-emitted short Arabic label for the dispatched
     task (Wave 1 redesign). Persisted to ``paused_runs.task_label`` so the
@@ -1982,6 +2511,26 @@ def _record_deferred(
     )
     now = _now_utc()
 
+    deferred_payload: dict[str, _Any] = {
+        "tool_call_id": pending_call.tool_call_id,
+        "tool_name": pending_call.tool_name,
+        "args": pending_args,
+        "partial_output": None,
+        # Deps do not survive a pause. Losing this state across one is
+        # what got the old item_analyzer removed (2026-06-08).
+        "analyzer": analyzer,
+    }
+    if extended is not None:
+        from agents.deep_search_v4.extended.offer import PAUSE_KEY as _OFFER_PAUSE_KEY
+
+        deferred_payload[_OFFER_PAUSE_KEY] = extended
+    if attached_item_ids is not None:
+        # Same reason: the router's file pick is deps-only, and a resume without
+        # it searched without the user's documents (prod, 2026-11-27).
+        deferred_payload["attached_item_ids"] = list(
+            dict.fromkeys(str(i) for i in attached_item_ids if i)
+        )
+
     run_id = record_pause(
         supabase,
         PauseRecord(
@@ -1992,12 +2541,7 @@ def _record_deferred(
             task_label=task_label,
             pause_reason=pause_reason,
             message_history=planner_result.all_messages_json(),
-            deferred_payload={
-                "tool_call_id": pending_call.tool_call_id,
-                "tool_name": pending_call.tool_name,
-                "args": pending_args,
-                "partial_output": None,
-            },
+            deferred_payload=deferred_payload,
             question_text=question,
             asked_at=now,
             expires_at=now + timedelta(hours=24),
@@ -2013,7 +2557,8 @@ def _record_deferred(
     # sites decode so the streamed and reloaded views stay consistent. emit=False
     # here (message_service emits the decode counters for the same text).
     from backend.app.services.masking_service import active_codec as _active_codec, decode_text as _decode_text
-    stored_question = _decode_text(_active_codec(), question, emit=False)
+    # Saved before the event reaches ReplyGuard, so it is cleaned here too.
+    stored_question = scrub_reply(_decode_text(_active_codec(), question, emit=False))
     try:
         supabase.table("messages").insert({
             "message_id": str(uuid.uuid4()),
@@ -2035,6 +2580,18 @@ def _record_deferred(
 
 # Needed for _record_deferred type annotation
 from typing import Any, Callable  # noqa: E402 — after class definitions
+
+
+class _HandBackToRouter(Exception):
+    """The deep_search planner found the request too general to search."""
+
+    def __init__(self, note: str = "") -> None:
+        super().__init__(note)
+        self.note = note or ""
+
+
+class _RevertToAnalyzer(Exception):
+    """Raised in _dispatch when the planner finds the answer already held."""
 
 
 class _SkipRunRecord(Exception):
@@ -2190,7 +2747,7 @@ def _persist_paused_delivery(
         _insert_assistant_message(
             supabase,
             conversation_id=conversation_id,
-            content=question,
+            content=scrub_reply(question),
             metadata={
                 "kind": "agent_question",
                 "run_id": run_id,
@@ -2235,6 +2792,8 @@ async def handle_message(
     assistant_message_id: str | None = None,
     codec: Any = None,
     pinned_plan: "PinnedPlan | None" = None,
+    deep_search_gate: "DeepSearchGate | None" = None,
+    plan_choice: Any = None,
 ) -> AsyncGenerator[dict, None]:
     """Public entry point for all chat turns.
 
@@ -2265,12 +2824,22 @@ async def handle_message(
     unconditionally, whether or not both ``mode`` and ``support`` were supplied.
     Conflating "forces the family" with "carries a decision" is the easy mistake
     here.
+
+    ``deep_search_gate`` (:class:`shared.quota.DeepSearchGate`, migration 197) is
+    what ``message_service``'s quota check returned for this send. Published on
+    a ContextVar for the turn; every deep_search entry point asks it before a
+    new search starts (``_check_deep_search_gate``). ``None`` — the blog API's
+    headless front door — means no gate.
+
+    ``plan_choice`` (``{"run_id", "option"}``): a «بحث شامل» plan-card button
+    (``SendMessageRequest.plan_choice``); ``None`` for every typed message.
     """
     from backend.app.services.masking_service import (
         build_turn_codec,
         reset_active_codec,
         set_active_codec,
     )
+    from shared import quota as _quota
 
     if codec is None:
         # Sync DB load (one SELECT) off the event loop. build_turn_codec is
@@ -2278,6 +2847,8 @@ async def handle_message(
         codec = await asyncio.to_thread(build_turn_codec, supabase, user_id)
 
     _codec_token = set_active_codec(codec)
+    # Set even when None: a turn must never inherit another turn's gate.
+    _gate_token = _quota.set_deep_search_gate(deep_search_gate)
     try:
         with collect_llm_calls(
             supabase,
@@ -2286,6 +2857,7 @@ async def handle_message(
             message_id=user_message_id,
             case_id=case_id,
         ):
+            guard = ReplyGuard(conversation_id)
             async for ev in _handle_message_inner(
                 question=question,
                 user_id=user_id,
@@ -2296,9 +2868,14 @@ async def handle_message(
                 assistant_message_id=assistant_message_id,
                 codec=codec,
                 pinned_plan=pinned_plan,
+                plan_choice=plan_choice,
             ):
-                yield ev
+                yield guard.check(ev)
     finally:
+        # No-op unless the helper frame bound this turn's helpers. The helpers
+        # themselves go on: their tasks hold their own context.
+        helper_frame.unbind_turn()
+        _quota.reset_deep_search_gate(_gate_token)
         reset_active_codec(_codec_token)
 
 
@@ -2312,6 +2889,7 @@ async def _handle_message_inner(
     assistant_message_id: str | None = None,
     codec: Any = None,
     pinned_plan: "PinnedPlan | None" = None,
+    plan_choice: Any = None,
 ) -> AsyncGenerator[dict, None]:
     """Main entry point for all chat turns.
 
@@ -2391,44 +2969,105 @@ async def _handle_message_inner(
             yield ev
         return
 
-    # 0a. OCR memory step — extract text from new PDF/image attachments so the
-    #     router (and any dispatched or RESUMED agent) can see document content.
-    #     Runs before the pause check: a reply to a paused agent can carry
-    #     attachments too, and the resume legs below read them via
-    #     _load_reply_attachment_ids.
-    ocr_item_ids: list[str] = []
-    _ocr_failed = 0
-    try:
-        # Whole-step budget: N hung attachments (≤60s each after fix 2) must not
-        # eat the overall pipeline budget. Caps the worst case of k×60s.
-        ocr_stats = await asyncio.wait_for(
-            run_ocr_extraction(supabase, conversation_id, user_id),
-            timeout=180.0,
-        )
-        ocr_item_ids = ocr_stats.filled_item_ids
-        _ocr_failed = ocr_stats.failed
-    except (asyncio.TimeoutError, Exception):
-        logger.warning("OCR extraction step failed", exc_info=True)
-        _ocr_failed = 1
-    if _ocr_failed:
-        yield {
-            "type": "status",
-            "text": (
-                "تعذّرت قراءة بعض المرفقات، وسيتابع المساعد الإجابة دون "
-                "الاستناد إلى محتواها."
-            ),
-        }
+    # Helper frame (HELPER_FRAME_ENABLED, helper_frame.md): ``None`` while the
+    # flag is off, and steps 0a, 0b and 1 run inline exactly as before. On, they
+    # run as helpers and each agent waits only for the helpers critical for it.
+    turn = _open_helper_turn(
+        supabase=supabase,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        case_id=case_id,
+        user_message_id=user_message_id,
+    )
 
-    # 0b. Summarize the freshly-OCR'd attachments inline (awaited) before
-    #     routing or resuming.
-    for _ocr_item_id in ocr_item_ids:
+    if turn is not None:
+        # 0a + 0b on the frame: same place, same waits for the router.
+        async for ev in _run_pre_router_helpers(turn):
+            yield ev
+    else:
+        # 0a. OCR memory step — extract text from new PDF/image attachments so the
+        #     router (and any dispatched or RESUMED agent) can see document content.
+        #     Runs before the pause check: a reply to a paused agent can carry
+        #     attachments too, and the resume legs below read them via
+        #     _load_reply_attachment_ids.
+        ocr_item_ids: list[str] = []
+        _ocr_failed = 0
+        ocr_stats = None
+        # «ريحان يستخرج المستندات» while OCR runs (ocr_page_budget.md, owner 11-16).
+        _extracting = has_unread_attachments(supabase, conversation_id)
+        if _extracting:
+            yield {"type": "ocr_progress", "phase": "extracting"}
         try:
-            await summarize_workspace_item(supabase, _ocr_item_id)
-        except Exception:
-            logger.warning("inline summarize failed for %s", _ocr_item_id, exc_info=True)
+            # Whole-step budget — 10 minutes (owner 2026-11-16) for big files;
+            # the same as the helper frame's OCR ceiling.
+            ocr_stats = await asyncio.wait_for(
+                run_ocr_extraction(supabase, conversation_id, user_id),
+                timeout=600.0,
+            )
+            ocr_item_ids = ocr_stats.filled_item_ids
+            _ocr_failed = ocr_stats.failed
+        except (asyncio.TimeoutError, Exception):
+            logger.warning("OCR extraction step failed", exc_info=True)
+            _ocr_failed = 1
+        if _ocr_failed:
+            yield {"type": "status", "text": _OCR_FAILED_STATUS}
+        _notices = _ocr_notices(ocr_stats, failed=bool(_ocr_failed))
+        if _extracting or _notices:
+            yield {"type": "ocr_progress", "phase": "done", "notices": _notices}
+
+        # 0b. Summarize the freshly-OCR'd attachments inline (awaited) before
+        #     routing or resuming.
+        for _ocr_item_id in ocr_item_ids:
+            try:
+                await summarize_workspace_item(supabase, _ocr_item_id)
+            except Exception:
+                logger.warning("inline summarize failed for %s", _ocr_item_id, exc_info=True)
+
+    # The memory agent starts here, the one start point for a user message. The
+    # router path and the resume path both pass through, and the pinned plan has
+    # already returned. The task is handed down rather than looked up: a lookup
+    # finds nothing for a run that already finished, and the turn would then keep
+    # the entries it read before that run.
+    memory_task = _start_memory_writer(
+        question=question,
+        supabase=supabase,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        case_id=case_id,
+        user_message_id=user_message_id,
+    )
+    if turn is not None:
+        # Same task, same start point. The frame holds it so every wait on it
+        # goes through the matrix: not the router, everyone after it.
+        turn.adopt("memory", memory_task)
 
     # 0. Pre-route pause check — resume a pending major agent if one exists.
     pending = _find_awaiting_user(supabase, conversation_id, user_id)
+    # «بحث شامل» plan card (extended_search.md §4.4, D31/D32): a button or a label's
+    # exact text runs that option; a button of a card that is no longer live gets a
+    # short reply; anything else typed — or an expired card — resolves the card and
+    # this message goes to the router below as a normal turn.
+    if plan_choice is not None or (
+        pending and str(pending.get("pause_reason") or "") == _EXTENDED_PAUSE_REASON
+    ):
+        from agents.deep_search_v4.extended import wiring as _extended
+
+        card_reply = _extended.answer_card_reply(
+            supabase, pending, reply=question, plan_choice=plan_choice,
+            user_id=user_id, conversation_id=conversation_id,
+            user_message_id=user_message_id, current_placeholder_id=assistant_message_id,
+        )
+        if card_reply.kind != "route":
+            async for ev in _extended.run_card_reply(
+                card_reply, supabase=supabase, user_id=user_id,
+                conversation_id=conversation_id, case_id=case_id,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id, memory_task=memory_task,
+            ):
+                yield ev
+            return
+        if card_reply.pending_resolved:
+            pending = None  # the card is resolved — normal routing below
     # Defensive stale check: a pause whose resolve DELETE silently failed (or
     # whose question never surfaced) must not re-attach. _pause_is_current is
     # fail-open and excludes THIS turn's empty placeholder so legitimate resumes
@@ -2465,16 +3104,23 @@ async def _handle_message_inner(
                 case_id=case_id,
                 user_message_id=user_message_id,
                 assistant_message_id=assistant_message_id,
+                memory_task=memory_task,
             ):
                 yield ev
             return
 
     # 1. Pre-router memory hook — best-effort, never aborts the turn.
-    try:
-        await memory.resummarize_dirty_items(supabase, conversation_id)
-        await memory.compact_conversation(supabase, conversation_id, user_id)
-    except Exception:
-        logger.warning("memory pre-hook failed", exc_info=True)
+    if turn is not None:
+        # A helper critical for the router, started here as before: on the
+        # routing path only, after the pause check.
+        turn.start("pre_router_memory")
+        await turn.settle("pre_router_memory", consumer="router")
+    else:
+        try:
+            await memory.resummarize_dirty_items(supabase, conversation_id)
+            await memory.compact_conversation(supabase, conversation_id, user_id)
+        except Exception:
+            logger.warning("memory pre-hook failed", exc_info=True)
 
     async for ev in _route(
         question=question,
@@ -2484,6 +3130,7 @@ async def _handle_message_inner(
         case_id=case_id,
         user_message_id=user_message_id,
         assistant_message_id=assistant_message_id,
+        memory_task=memory_task,
     ):
         yield ev
 
@@ -2514,7 +3161,7 @@ def _classify_follow_up(pending: Any, decision: Any) -> str | None:
     if pending is None:
         return None
     item_ids = {str(i) for i in (getattr(pending, "item_ids", None) or []) if i}
-    if isinstance(decision, DispatchAgent) and item_ids:
+    if isinstance(decision, (DispatchAgent, CheckPriorReports)) and item_ids:
         target = getattr(decision, "target_item_id", None)
         if target and str(target) in item_ids:
             return "answered"
@@ -2554,6 +3201,550 @@ def _record_follow_up_status(
         return None
 
 
+def _start_memory_writer(
+    *,
+    question: str,
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    user_message_id: str | None,
+) -> "asyncio.Task | None":
+    """Start the memory agent on this message. ``None`` when it did not start.
+
+    It does not run for a user the feature is off for, or for a message with no
+    text. Never raises: a failure here costs an entry, never the turn. The window
+    is read here because the runner cannot import from this module, and the read
+    stays on the event loop because it encodes with the codec the turn shares.
+    ``question`` is already encoded. Spec: conversation_memory_agent.md §4, §5.
+    """
+    if not question.strip() or not memory_enabled(user_id):
+        return None
+    try:
+        return schedule_memory_writer(
+            build_memory_writer_input(
+                rows=_load_recent_messages(supabase, conversation_id, user_id=user_id),
+                question=question,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                message_id=user_message_id,
+                case_id=case_id,
+            ),
+            supabase,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "convo_memory_writer not started: conversation_id=%s error=%s",
+            conversation_id, type(exc).__name__,
+        )
+        return None
+
+
+def _open_helper_turn(
+    *,
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    user_message_id: str | None,
+) -> "helper_frame.TurnHelpers | None":
+    """This turn's helpers, published for every task the turn creates later, or
+    ``None`` while ``HELPER_FRAME_ENABLED`` is off. ``None`` too if the frame
+    cannot start: the turn then runs the steps inline, as before. Never raises.
+
+    OCR and the summary go through this module's names, the same calls as the
+    inline steps (and the seams the orchestrator's tests patch).
+    """
+    try:
+        from shared.config import get_settings
+
+        if not get_settings().HELPER_FRAME_ENABLED:
+            return None
+
+        async def _ocr(ctx: "helper_frame.HelperContext") -> Any:
+            return await run_ocr_extraction(ctx.supabase, ctx.conversation_id, ctx.user_id)
+
+        async def _summary(ctx: "helper_frame.HelperContext") -> Any:
+            return await summarize_workspace_item(ctx.supabase, ctx.item_id)
+
+        turn = helper_frame.TurnHelpers(
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            message_id=user_message_id,
+            runs={"ocr": _ocr, "summary": _summary},
+        )
+        helper_frame.bind_turn(turn)
+        return turn
+    except Exception:  # noqa: BLE001
+        logger.warning("helper frame not started; running the steps inline", exc_info=True)
+        return None
+
+
+async def _run_pre_router_helpers(
+    turn: "helper_frame.TurnHelpers",
+) -> AsyncGenerator[dict, None]:
+    """Steps 0a + 0b on the helper frame.
+
+    With ``ROUTER_HELPER_WAITS_*`` off for the user: OCR, the status line, then the
+    summaries — today's step exactly. On (D34/D35):
+
+    The router waits: OCR up to its ceiling, the status line if an attachment
+    could not be read, then the summaries, then — on this message's files — the
+    segmenter and the citation pins together, then the angle map (owner
+    2026-11-27, extended_search.md D34). Still before the pause check, so a file
+    sent as the answer to a pause reaches the resumed agent with its sections.
+    The summaries run in parallel, and a run past its ceiling is never cancelled
+    — its result lands for the next turn.
+
+    The client sees one ``ocr_progress`` "extracting" event per stage that is
+    still running after ``_STAGE_AFTER_S`` (``stage`` = which one: the web shows
+    «ريحان يستخرج المستندات» / «يلخص» / «يرتب» / «ينظم» / «يستخرج الخيوط»),
+    and one "done" with the OCR notices at the end. Older clients read only the
+    phase and keep «ريحان يستخرج المستندات» throughout.
+    """
+    from agents.utils.router_wait_flags import router_helper_waits_enabled
+
+    # D34/D35 behind ROUTER_HELPER_WAITS_*: off = today's step, byte-identical.
+    waits_on = router_helper_waits_enabled(turn.user_id)
+    # «ريحان يستخرج المستندات» while OCR runs (ocr_page_budget.md, owner 11-16).
+    extracting = has_unread_attachments(turn.supabase, turn.conversation_id)
+    shown = extracting
+    if extracting:
+        yield (
+            _ocr_stage_event("extracting") if waits_on
+            else {"type": "ocr_progress", "phase": "extracting"}
+        )
+    turn.start("ocr")
+    ocr = (await turn.ready("router", only=("ocr",))).helper("ocr")
+    timed_out = ocr.reason == "timeout"
+    if timed_out:
+        logger.warning("OCR past its ceiling; the router goes on without it")
+    failed = (getattr(ocr.result, "failed", 0) or 0) if ocr.ok else 1
+    if failed:
+        yield {"type": "status", "text": _OCR_FAILED_STATUS}
+    notices = _ocr_notices(ocr.result if ocr.ok else None, failed=bool(failed), timed_out=timed_out)
+    if not waits_on:
+        if extracting or notices:
+            yield {"type": "ocr_progress", "phase": "done", "notices": notices}
+        await turn.ready("router", only=("summary",))
+        return
+    async for ev in _wait_with_stage(turn.ready("router", only=("summary",)), "summarizing"):
+        shown = True
+        yield ev
+    turn.message_item_ids = await asyncio.to_thread(
+        _load_reply_attachment_ids, turn.supabase, turn.message_id
+    )
+    if turn.message_item_ids:
+        async for ev in _wait_attachment_helpers(turn, turn.message_item_ids):
+            shown = True
+            yield ev
+    if shown or notices:
+        yield {"type": "ocr_progress", "phase": "done", "notices": notices}
+
+
+#: A stage still running after this long is shown to the user (``ocr_progress``).
+#: Shorter waits — a small file the helper does not apply to, a stored result —
+#: show nothing, so the line never flickers.
+_STAGE_AFTER_S = 1.0
+
+#: ``ocr_progress.stage`` values, in the order they run. The web's phrases live in
+#: ``frontend/components/chat/FilesProgress.tsx`` (the «تجهيز المستندات» card).
+OCR_STAGES = ("extracting", "summarizing", "arranging", "organizing", "threads")
+
+
+def _ocr_stage_event(stage: str) -> dict:
+    return {"type": "ocr_progress", "phase": "extracting", "stage": stage}
+
+
+async def _wait_with_stage(
+    awaitable: "Any", stage: str
+) -> AsyncGenerator[dict, None]:
+    """Await ``awaitable``; if it is still running after ``_STAGE_AFTER_S``, yield
+    the stage's ``ocr_progress`` event first. The awaited result is dropped (the
+    callers read what they need from the turn or the store)."""
+    task = asyncio.ensure_future(awaitable)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=_STAGE_AFTER_S)
+        if not done:
+            yield _ocr_stage_event(stage)
+            await asyncio.wait({task})
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("pre-router wait (%s) failed", stage, exc_info=task.exception())
+    finally:
+        # Our own waiter only: the helper runs are separate tasks, never cancelled.
+        if not task.done():
+            task.cancel()
+
+
+async def _wait_attachment_helpers(
+    turn: "helper_frame.TurnHelpers", item_ids: list[str]
+) -> AsyncGenerator[dict, None]:
+    """The router's wait on this message's files (D34): the segmenter and the
+    citation pins side by side, then the angle map. Each up to its own ceiling;
+    a helper off for this user, or a file it does not apply to, is
+    ``not_applicable`` at once. The files are then marked as waited for, so no
+    agent after the router waits on them again. Never raises.
+
+    The angle map is WAITED for, and started here only for a «الملفات» copy that
+    needs one (:func:`_wait_angle_maps`); otherwise it starts where it did before
+    — when a segmenter run ends."""
+    from agents.helpers import ensure_ready
+
+    def wait(helper: str) -> "Any":
+        return ensure_ready(
+            helper, item_ids, consumer="router", supabase=turn.supabase, user_id=turn.user_id,
+        )
+
+    segmenter = asyncio.ensure_future(wait("segmenter"))
+    pins = asyncio.ensure_future(wait("citation_pins"))
+    try:
+        async for ev in _wait_with_stage(segmenter, "arranging"):
+            yield ev
+        async for ev in _wait_with_stage(pins, "organizing"):
+            yield ev
+        turn.mark_waited("segmenter", item_ids)
+        turn.mark_waited("citation_pins", item_ids)
+        async for ev in _wait_with_stage(_wait_angle_maps(turn, item_ids), "threads"):
+            yield ev
+        turn.mark_waited("angle_map", item_ids)
+    finally:
+        for task in (segmenter, pins):
+            if not task.done():
+                task.cancel()
+
+
+async def _wait_angle_maps(turn: "helper_frame.TurnHelpers", item_ids: list[str]) -> None:
+    """The angle-map part of the router's wait (owner 2026-11-27,
+    ``agents/memory/angle_mapper/library.py``).
+
+    * A «الملفات» copy whose file has a fresh map anywhere carries it: nothing to
+      start or wait for.
+    * A «الملفات» copy whose file has no map anywhere, on Pro / Pro Plus / Max: its
+      map is STARTED and waited for here (``ensure_ready`` → the helper frame →
+      the unchanged runner, which maps the message's files and charges it like
+      any map). Whether the file qualifies is the helper's own ``applies_to``.
+    * Every other file (a new upload, or a copy on another plan): its runs already
+      going are only waited for — a new upload's map starts when its segmenter
+      ends — and nothing is started (``_wait_in_flight``).
+
+    Each up to the helper's ceiling; never cancels a run. Never raises."""
+    from agents.memory.angle_mapper.library import library_items_to_map
+
+    to_map = await library_items_to_map(turn.supabase, item_ids, user_id=turn.user_id)
+    picked = set(to_map)
+    waits = [_wait_in_flight("angle_map", [i for i in item_ids if i not in picked])]
+    if to_map:
+        from agents.helpers import ensure_ready
+
+        logger.info("angle_map: starting the map of %d library file(s)", len(to_map))
+        waits.append(ensure_ready(
+            "angle_map", to_map, consumer="router", supabase=turn.supabase, user_id=turn.user_id,
+        ))
+    await asyncio.gather(*waits)
+
+
+async def _wait_in_flight(helper: str, item_ids: list[str]) -> None:
+    """Wait, up to the helper's ceiling, for its runs already going in this process
+    on ``item_ids`` (this turn's, or a consumer's). Starts nothing and never
+    cancels a run: past the ceiling it goes on and lands for the next turn."""
+    from agents.helpers import registry as helper_registry
+    from agents.helpers._runtime import inflight
+
+    spec = helper_registry.get_spec(helper)
+    tasks = {t for t in (inflight(helper, str(i)) for i in item_ids) if t is not None}
+    if spec is None or not tasks:
+        return
+    await asyncio.wait(tasks, timeout=spec.ceiling_s)
+
+
+def _ocr_notices(stats: "Any", *, failed: bool, timed_out: bool = False) -> list[str]:
+    """The user's notices for this turn's OCR (``ocr_progress`` → done).
+
+    ``status`` lines never reach the client (message_service drops them), so
+    these ride their own event and are persisted on the reply as
+    ``metadata.ocr_notices`` (ocr_page_budget.md D8b).
+    """
+    notices: list[str] = []
+    if timed_out:
+        notices.append(_OCR_STILL_RUNNING_NOTICE)
+    elif failed:
+        notices.append(OCR_FAILED_NOTICE)
+    notices.extend(budget_notices(stats))
+    return notices
+
+
+def _one_planner_on(user_id: str | None) -> bool:
+    """The ONE deep-search planner on V4.1 for this user (ONE_PLANNER_ENABLED,
+    .claude/plans/one_planner.md). Never raises; off on error."""
+    try:
+        from agents.utils.one_planner_flags import one_planner_enabled
+
+        return one_planner_enabled(user_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _router_extended_view(
+    supabase: SupabaseClient, user_id: str, workspace_item_summaries: list[dict]
+) -> "Any":
+    """«بحث شامل» as the router sees it this turn (``extended.router_view``), or
+    ``None`` while the flag is off for the user. Sync (DB reads). Never raises."""
+    try:
+        from agents.deep_search_v4.extended.router_view import router_extended_view
+
+        return router_extended_view(
+            supabase, user_id=user_id, workspace_item_summaries=workspace_item_summaries,
+        )
+    except Exception:  # noqa: BLE001 - no section = no extended search offered
+        logger.warning("extended_search: router view unavailable", exc_info=True)
+        return None
+
+
+def _memory_consumer(agent_family: str | None) -> str:
+    """The helper-frame consumer a dispatched family waits as."""
+    return {"deep_search": "deep_planner", "writing": "writer_planner"}.get(
+        agent_family or "", "other"
+    )
+
+
+async def _settle_memory_writer(
+    task: "asyncio.Task | None", conversation_id: str, *, consumer: str = "other"
+) -> bool:
+    """Wait for this message's memory agent, up to the ceiling. True when it ended
+    cleanly. False with no wait when it never started.
+
+    ``asyncio.wait``, never ``wait_for``, which would cancel the run: past the
+    ceiling it keeps running and its entry lands for the next turn. Never raises
+    for the run's sake: a run that failed leaves the memory as it was.
+
+    ``consumer`` names the waiting agent for the helper frame, which takes the
+    wait when it holds this run (``HELPER_FRAME_ENABLED``); unused otherwise.
+    """
+    if task is None:
+        return False
+    turn = helper_frame.current_turn()
+    if turn is not None and turn.holds(task):
+        got = await turn.settle("memory", consumer=consumer)
+        if got.reason == "timeout":
+            _logfire.info("convo_memory_writer.past_ceiling", conversation_id=conversation_id)
+        elif not got.ok:
+            logger.warning("convo_memory_writer ended early: conversation_id=%s", conversation_id)
+        return got.ok
+    done, _ = await asyncio.wait({task}, timeout=MEMORY_WRITER_CEILING_S)
+    if not done:
+        _logfire.info("convo_memory_writer.past_ceiling", conversation_id=conversation_id)
+        return False
+    if task.cancelled() or task.exception() is not None:
+        logger.warning("convo_memory_writer ended early: conversation_id=%s", conversation_id)
+        return False
+    return True
+
+
+async def _wait_for_memory_writer(
+    ctx: Any, task: "asyncio.Task | None", conversation_id: str, *, consumer: str = "other"
+) -> None:
+    """Hold a dispatch until this message's memory agent ends, up to the ceiling.
+
+    Agents read the memory when they start, so without this the search on the
+    very turn the user corrected something would start without the correction
+    (conversation_memory_agent.md §4). ``ctx`` travels on as ``router_context``,
+    so the responder reads what the specialist reads.
+
+    Any run that read the rows updates ``ctx``, even if it changed nothing or its
+    model failed: it read them after any run ahead of it in the queue, and the
+    router's context may have been loaded before that one finished. Only a failed
+    read leaves ``ctx`` alone, because its ``entries`` are empty.
+    """
+    from agents.utils.conversation_memory import render_conversation_memory
+
+    if not await _settle_memory_writer(task, conversation_id, consumer=consumer):
+        return
+    output = task.result()
+    if output.read_ok:
+        ctx.conversation_memory = output.entries
+        ctx.conversation_memory_md = render_conversation_memory(output.entries)
+
+
+def _has_prior_report(ctx: Any) -> bool:
+    return any(
+        s.get("kind") == "agent_search"
+        for s in getattr(ctx, "workspace_item_summaries", None) or []
+    )
+
+
+async def _delivery_events(
+    run_result: SpecialistResult,
+    agent_family: str,
+    supabase: SupabaseClient,
+    user_id: str,
+    welcome: "WelcomeState | None",
+) -> AsyncGenerator[dict, None]:
+    """Stream a finished result: queued events, bubble, question, chips, done."""
+    # Skip events already streamed LIVE via the progress queue (executor topic
+    # lines tagged `streamed`): they stay on `_events` for forensic dumps, but
+    # re-yielding here would double-send them.
+    for ev in run_result.sse_events:
+        if ev.get("streamed"):
+            continue
+        yield ev
+
+    # chat_summary to chat (the full body stays in the workspace item), then
+    # key_findings as a single bullet block, then (unified responder only) the
+    # follow-up question as the last paragraph.
+    for i, text in enumerate(_bubble_tokens(run_result)):
+        yield {"type": "token", "text": text}
+        if i == 0 and run_result.chat_summary:
+            # The reply, welcome and all, reached the user. A turn that only
+            # ASKED leaves the welcome unspent for the next one: every paused
+            # branch of the callers either raised before here or cleared it.
+            from agents.utils.welcome import mark_welcomed
+
+            mark_welcomed(supabase, user_id, welcome)
+
+    if (fu_ev := _follow_up_event(run_result)) is not None:
+        yield fu_ev
+    if (ns_ev := _next_steps_event(run_result.next_steps)) is not None:
+        yield ns_ev
+
+    yield {
+        "type": "done",
+        "usage": {
+            "prompt_tokens": run_result.tokens_in or 0,
+            "completion_tokens": run_result.tokens_out or 0,
+            "model": run_result.model_used or agent_family,
+        },
+    }
+
+
+async def _save_reading_corrections(
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    corrections: list,
+    message_id: str | None,
+) -> None:
+    """Save what the full text corrected as a note on each report (D13). Never raises.
+
+    The model read the report under وضع السرية, so its words are decoded first:
+    stored text is always real.
+    """
+    from agents.utils.reading_corrections import save
+    from backend.app.services.masking_service import active_codec, decode_text
+
+    codec = active_codec()
+    try:
+        await asyncio.to_thread(
+            save,
+            supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            corrections=corrections,
+            message_id=message_id,
+            decode=lambda text: decode_text(codec, text, emit=False),
+        )
+    except Exception as exc:  # noqa: BLE001 — the note is never worth the reply
+        logger.warning("reading corrections not saved: %s", exc)
+
+
+async def _run_prior_check(
+    *,
+    question: str,
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    user_message_id: str | None,
+    assistant_message_id: str | None,
+    task_label: str,
+    target_item_id: str | None,
+    attached_item_ids: list[str],
+    compaction_summary_md: str | None = None,
+    conversation_memory_md: str | None = None,
+    welcome: "WelcomeState | None" = None,
+    router_context: Any = None,
+    after_revert: bool = False,
+) -> AsyncGenerator[dict, None]:
+    """Answer from what we hold, or start the search (plan artifact_analyzer.md).
+
+    Runs before ``_dispatch``, so it is not behind the deep-search gate: a free
+    user at their limit still gets an answer from their own report, and meets the
+    gate only when a real search is needed. A failed analyzer comes back
+    insufficient, so the turn searches as it would have without it.
+    """
+    from agents.memory.artifact_analyzer import AnalyzerCall, analyze
+    from agents.responder.prior_report import write_prior_report_reply
+    from agents.responder.ruling_links import ruling_links
+
+    result = await analyze(
+        AnalyzerCall(
+            question=question,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            recent_messages=_load_recent_messages(
+                supabase, conversation_id, _ANALYZER_RECENT_ROWS, user_id=user_id,
+            ),
+            picked_item_ids=attached_item_ids,
+            after_revert=after_revert,
+        ),
+        supabase,
+    )
+    handoff = result.handoff()
+    handoff_dict = handoff.model_dump() if handoff is not None else None
+    if result.reading_errors:
+        await _save_reading_corrections(
+            supabase, user_id, conversation_id, result.reading_errors, assistant_message_id,
+        )
+
+    if result.verdict == "insufficient":
+        yield {"type": "agent_selected", "agent_family": "deep_search"}
+        async for ev in _dispatch(
+            agent_family="deep_search",
+            describe_query=question,
+            task_label=task_label,
+            target_item_id=target_item_id,
+            attached_item_ids=attached_item_ids,
+            subtype=None,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
+            compaction_summary_md=compaction_summary_md,
+            conversation_memory_md=conversation_memory_md,
+            welcome=welcome,
+            router_context=router_context,
+            analyzer_handoff=handoff_dict,
+            analyzer_checked=True,
+        ):
+            yield ev
+        return
+
+    reply = await write_prior_report_reply(
+        result,
+        supabase=supabase,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        case_id=case_id,
+        router_context=router_context,
+        conversation_memory_md=conversation_memory_md,
+    )
+    metadata: dict = {"prior_report": True}
+    if result.verdict == "partial":
+        # Read back next turn if the user accepts the offer to search.
+        metadata["analyzer_handoff"] = handoff_dict
+    links = await ruling_links(supabase, result)
+    if links:
+        # «اقرأ الحكم كاملًا» under the reply (plan artifact_analyzer_scope_full_text.md D14).
+        metadata["library_links"] = links
+    yield {"type": "reply_metadata", "metadata": metadata}
+    async for ev in _delivery_events(reply, "prior_report", supabase, user_id, welcome):
+        yield ev
+
+
 async def _route(
     question: str,
     supabase: SupabaseClient,
@@ -2562,13 +3753,28 @@ async def _route(
     case_id: str | None,
     user_message_id: str | None = None,
     assistant_message_id: str | None = None,
+    memory_task: "asyncio.Task | None" = None,
 ) -> AsyncGenerator[dict, None]:
-    """Run the router LLM; on ChatResponse stream tokens; on DispatchAgent call _dispatch."""
+    """Run the router LLM; on ChatResponse stream tokens; on DispatchAgent call _dispatch.
+
+    ``memory_task`` is this message's memory agent run, started by
+    ``_handle_message_inner`` and running beside the router. Only a dispatch waits
+    for it. ``_route`` never starts one, so a re-route cannot run it twice.
+    """
     from agents.router.context import load_router_context
     from agents.router.router import run_router
     from agents.utils.welcome import mark_welcomed, resolve_welcome
+    from shared.workspace.preview_lock import resolve_lock_policy
 
-    ctx = load_router_context(supabase, user_id, conversation_id, case_id)
+    # WI preview lock (wi_preview_lock.md §6): paid/free resolved ONCE per turn,
+    # here, and handed to the router only (RouterDeps + its context fallback).
+    # None — no lookup at all — while WI_PREVIEW_LOCK_ENABLED is off. The
+    # specialists dispatched below never see it: they keep full content.
+    wi_lock_policy = await resolve_lock_policy(supabase, user_id)
+
+    ctx = load_router_context(
+        supabase, user_id, conversation_id, case_id, wi_lock_policy=wi_lock_policy,
+    )
 
     # رسائل الترحيب — resolved ONCE here and handed to whichever agent ends up
     # writing this turn's reply (router / planner_responder / writer_planner),
@@ -2578,6 +3784,14 @@ async def _route(
     # clarifying question cannot re-greet the user mid-conversation.
     welcome = resolve_welcome(supabase, user_id, conversation_id)
 
+    # «بحث شامل» (extended_search.md D34): the router chooses it. What it is told —
+    # available with the mapped files, or not with the reason. None (no read) while
+    # the flag is off for this user. Built before the persist below: its angle
+    # titles are encoded with the turn codec.
+    extended_view = await asyncio.to_thread(
+        _router_extended_view, supabase, user_id, ctx.workspace_item_summaries,
+    )
+
     # وضع السرية: load_router_context assembled the router's prior-turn history
     # through messages_to_history, which encodes each message via the active
     # codec. Any fake minted there must be persisted BEFORE the router LLM reads
@@ -2586,6 +3800,11 @@ async def _route(
     from backend.app.services.masking_service import active_codec, persist_new_mappings
 
     persist_new_mappings(supabase, user_id, active_codec())
+
+    # Attachment agent (attachment_agent.md §2.1): on for this user, the router
+    # reads the user's uploaded files through ``ask_attachment_agent``. Off, the
+    # router is today's.
+    from agents.utils.attachment_agent_flags import attachment_agent_enabled
 
     router_result = await run_router(
         question=question,
@@ -2601,6 +3820,11 @@ async def _route(
         message_history=ctx.message_history,
         workspace_item_summaries=ctx.workspace_item_summaries,
         compaction_summary_md=ctx.compaction_summary_md,
+        wi_lock_policy=wi_lock_policy,
+        conversation_memory=ctx.conversation_memory,
+        extended_view=extended_view,
+        attachment_agent_on=attachment_agent_enabled(user_id),
+        message_id=user_message_id,
     )
 
     # Drain any save_memo side effects FIRST so the pinned-memo chip appears
@@ -2614,6 +3838,35 @@ async def _route(
     # an answer to the question under the previous reply? Stamped on ctx so the
     # responder (which receives ctx verbatim) does not nag on "unanswered".
     _record_follow_up_status(ctx, result, conversation_id)
+
+    if isinstance(result, CheckPriorReports):
+        if analyzer_enabled(user_id) and _has_prior_report(ctx):
+            # A task like a dispatch: it may start the search, and its reply
+            # reads the memory, so a correction in this message must land first.
+            await _wait_for_memory_writer(
+                ctx, memory_task, conversation_id, consumer="analyzer"
+            )
+            async for ev in _run_prior_check(
+                question=question,
+                supabase=supabase,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                case_id=case_id,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                task_label=result.task_label,
+                target_item_id=result.target_item_id,
+                attached_item_ids=list(
+                    dict.fromkeys([*result.attached_item_ids, *force_attach_item_ids])
+                ),
+                compaction_summary_md=ctx.compaction_summary_md,
+                conversation_memory_md=ctx.conversation_memory_md,
+                welcome=welcome,
+                router_context=ctx,
+            ):
+                yield ev
+            return
+        result = result.to_dispatch()
 
     if isinstance(result, ChatResponse):
         # Fake-stream word-by-word — no agent_runs row for direct chat responses.
@@ -2634,6 +3887,13 @@ async def _route(
 
     if isinstance(result, DispatchAgent):
         yield {"type": "agent_selected", "agent_family": result.agent_family}
+        # Memory first, then the task. A chat reply never reaches this: no agent
+        # follows it, and nothing may wait for the run after ``done``.
+        # ``agents/memory/convo_memory_writer/runner.py`` says why.
+        await _wait_for_memory_writer(
+            ctx, memory_task, conversation_id,
+            consumer=_memory_consumer(result.agent_family),
+        )
         # Merge any save_memo force-attach id(s) into the LLM-selected attachments
         # (deduped) so the specialist always sees the pinned core message even if
         # the LLM forgot to attach it. The memo is included unconditionally — it's
@@ -2643,6 +3903,9 @@ async def _route(
         for _iid in force_attach_item_ids:
             if _iid and _iid not in attached_item_ids:
                 attached_item_ids.append(_iid)
+        # «نعم، ابحث» after a partial verdict: search what the analyzer found
+        # missing, and do not ask it again.
+        handoff = ctx.pending_handoff if result.accepts_search_offer else None
         async for ev in _dispatch(
             agent_family=result.agent_family,
             # The router no longer paraphrases the query; the specialist gets
@@ -2663,11 +3926,20 @@ async def _route(
             # above) — the specialists' planners need the same back-story, and
             # re-querying it here would be a second DB round-trip per turn.
             compaction_summary_md=ctx.compaction_summary_md,
+            conversation_memory_md=ctx.conversation_memory_md,
             welcome=welcome,
             # Unified responder (plan unified_responder.md D4): the SAME
             # RouterContext object the router just read — encoded once above,
             # never reloaded. Consumed only by flagged families.
             router_context=ctx,
+            analyzer_handoff=handoff,
+            analyzer_checked=handoff is not None,
+            # The router chose this family: a too-general request may come back.
+            # Not when the user accepted a partial verdict's offer to search.
+            allow_handback=handoff is None,
+            # «بحث شامل» only when the router chose it (D34); the planning turn
+            # re-checks eligibility and falls back to today's planner silently.
+            extended_allowed=bool(getattr(result, "extended", False)),
         ):
             yield ev
         return
@@ -2676,6 +3948,91 @@ async def _route(
     logger.error("run_router returned unexpected type: %s", type(result))
     yield {"type": "token", "text": "حدث خطأ في توجيه الطلب. يرجى المحاولة مرة أخرى."}
     yield {"type": "done", "usage": _zero_usage("error")}
+
+
+async def _route_after_handback(
+    question: str,
+    handback_note: str,
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    welcome: "WelcomeState | None" = None,
+    router_context: "Any | None" = None,
+) -> AsyncGenerator[dict, None]:
+    """The router's chat reply after the deep_search planner handed a request back.
+
+    The planner found the request too general to search (a broad topic, an
+    article on a theme, a field with no question in it). The router runs again
+    on the same turn with the planner's note and may only talk: it reflects back
+    what it understood and asks what the search would need (``RouterDeps.
+    planner_handback`` — its validator refuses any dispatch). The reply is
+    marked ``metadata.planner_handback`` so every agent reading the history
+    knows the user's next message answers it, and the planner does not hand the
+    same request back twice. Owner ask 2026-11-16: «route back to the router,
+    explore and reflect».
+    """
+    from agents.router.context import load_router_context
+    from agents.router.router import HANDBACK_FALLBACK_AR, run_router
+    from agents.utils.welcome import mark_welcomed
+    from backend.app.services.masking_service import active_codec, persist_new_mappings
+    from shared.workspace.preview_lock import resolve_lock_policy
+
+    wi_lock_policy = await resolve_lock_policy(supabase, user_id)
+    ctx = router_context or load_router_context(
+        supabase, user_id, conversation_id, case_id, wi_lock_policy=wi_lock_policy,
+    )
+    # Any fake minted by a fresh load must be stored before the router reads it.
+    persist_new_mappings(supabase, user_id, active_codec())
+    # The attachment agent's tool is withheld on this talk-only run, so the router
+    # keeps today's «own documents» section and today's unfold here
+    # (``attachment_agent_on=False``): with the agent's section and the unfold
+    # redirect but no tool, it could not read any uploaded file on this turn.
+    router_result = await run_router(
+        question=question,
+        supabase=supabase,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        case_id=case_id,
+        case_memory_md=ctx.case_memory_md,
+        case_metadata=ctx.case_metadata,
+        user_preferences=ctx.user_preferences,
+        user_call_name=ctx.user_call_name,
+        welcome=welcome,
+        message_history=ctx.message_history,
+        workspace_item_summaries=ctx.workspace_item_summaries,
+        compaction_summary_md=ctx.compaction_summary_md,
+        wi_lock_policy=wi_lock_policy,
+        conversation_memory=ctx.conversation_memory,
+        planner_handback=handback_note or "",
+        attachment_agent_on=False,
+    )
+    for ev in router_result.sse_events:
+        yield ev
+    result = router_result.output
+    if isinstance(result, ChatResponse) and (result.message or "").strip():
+        message = result.message
+    else:
+        logger.warning(
+            "router after hand-back returned %s for conversation %s — using the "
+            "fallback question", type(result).__name__, conversation_id,
+        )
+        message = HANDBACK_FALLBACK_AR
+
+    # Server-only: merged into this reply's metadata by message_service.
+    yield {
+        "type": "reply_metadata",
+        "metadata": {
+            "planner_handback": True,
+            "planner_handback_note": handback_note or "",
+        },
+    }
+    words = message.split(" ")
+    for i, word in enumerate(words):
+        yield {"type": "token", "text": word if i == 0 else f" {word}"}
+        await asyncio.sleep(0.03)
+    mark_welcomed(supabase, user_id, welcome)
+    yield {"type": "done", "usage": _zero_usage("router")}
 
 
 # ---------------------------------------------------------------------------
@@ -2840,8 +4197,30 @@ async def _dispatch(
     welcome: "WelcomeState | None" = None,
     pinned_plan: "PinnedPlan | None" = None,
     router_context: "Any | None" = None,
+    conversation_memory_md: str | None = None,
+    analyzer_handoff: dict | None = None,
+    analyzer_checked: bool = False,
+    allow_handback: bool = False,
+    extended_allowed: bool = False,
+    extended_off: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Invoke the appropriate specialist agent and stream results.
+
+    ``extended_allowed``: a deep_search dispatch may go to «بحث شامل» (flag-gated
+    inside ``_run_deep_search``). True only when the router chose it
+    (``DispatchAgent.extended``, D34 — owner 2026-11-27, replacing D30's silent
+    code decision on every deep-search turn). Every other caller — the analyzer's
+    "insufficient", the plan card's «بحث عادي» (D31) — runs today's deep search.
+
+    With the ONE planner on for the user (ONE_PLANNER_ENABLED, one_planner.md) the
+    router's choice is a HINT (owner O1): every deep_search dispatch offers «بحث
+    شامل» to the planner, which decides — except ``extended_off`` (the plan card's
+    «بحث عادي»), which stays one search.
+
+    ``allow_handback`` (set by ``_route`` only): the deep_search planner may
+    hand a request it finds too general to search back to the router, which
+    then explores it with the user in a chat reply (``_route_after_handback``).
+    Every other caller leaves it False, and the planner then searches.
 
     Ownership gate: a router-emitted ``target_item_id`` that is not a live
     item of (user_id, conversation_id) is dropped to None before anything
@@ -2878,6 +4257,12 @@ async def _dispatch(
     read (unified_responder.md D4) — carried on ``MajorAgentInput`` to the
     family runners, consumed only by families on RESPONDER_UNIFIED_FAMILIES.
     ``None`` for pinned / headless dispatches (no router ran).
+
+    ``conversation_memory_md`` is the rendered memory block as it stands once
+    ``_route`` has waited for the memory agent, already encoded. It rides
+    ``MajorAgentInput`` to the planners and goes straight to
+    ``run_simple_search``. ``None`` for pinned / headless dispatches, which have
+    no chat to remember.
     """
     # ── Ownership gate on the router-emitted target ─────────────────────
     if target_item_id is not None and not _owned_item_exists(
@@ -2906,12 +4291,32 @@ async def _dispatch(
             yield {"type": "done", "usage": _zero_usage("cap_rejected")}
             return  # NO agent_runs row on cap rejection.
 
+    # ── Deep-search plan gate (migration 197) ───────────────────────────
+    # Same shape as the cap rejection: no run, no agent_run_started, no
+    # progress bar — the refusal streams as this turn's reply and is saved
+    # like one. Covers every re-route back through _route too (planner abort,
+    # writer hand-off). The editorial pin is exempt (headless, no plan).
+    if agent_family == "deep_search" and pinned_plan is None:
+        gated = await _check_deep_search_gate(
+            supabase, user_id, entry="dispatch", conversation_id=conversation_id,
+        )
+        if gated is not None:
+            for ev in _gated_events(gated):
+                yield ev
+            yield {"type": "done", "usage": _zero_usage("deep_search_gated")}
+            return  # NO agent_runs row on a gate refusal either.
+
     t0 = perf_counter()
     yield {"type": "agent_run_started", "agent_family": agent_family, "subtype": subtype}
 
     run_result: SpecialistResult | None = None
     err_payload: dict | None = None
     status = "ok"
+    reverted = False
+    # Set when the deep_search planner hands a general request back (below).
+    handback_note: str | None = None
+    # With the analyzer off, the planner has nothing to revert to.
+    analyzer_checked = analyzer_checked or not analyzer_enabled(user_id)
 
     # One logical run id for this dispatch. Allocated up front so every LLM call
     # in the run — and, if it pauses, the paused_runs row + the resume leg —
@@ -2954,8 +4359,11 @@ async def _dispatch(
             attached_items = _load_attached_items(
                 supabase, attached_item_ids, user_id, conversation_id
             )
+            # The two planners read the whole conversation, as the router does;
+            # the other families keep the short tail.
             recent_messages = _load_recent_messages(
-                supabase, conversation_id, user_id=user_id
+                supabase, conversation_id, user_id=user_id,
+                full=agent_family in ("deep_search", "writing"),
             )
 
             # The rendered block travels, not the state: the specialists need
@@ -2969,6 +4377,7 @@ async def _dispatch(
                 attached_items=attached_items,
                 recent_messages=recent_messages,
                 compaction_summary_md=compaction_summary_md,
+                conversation_memory_md=conversation_memory_md,
                 target_item_id=target_item_id,
                 welcome_instruction=render_welcome_instruction(welcome) or None,
                 user_id=user_id,
@@ -2976,6 +4385,13 @@ async def _dispatch(
                 case_id=case_id,
                 router_context=router_context,
                 welcome=welcome,
+                analyzer_handoff=analyzer_handoff,
+                analyzer_checked=analyzer_checked,
+                allow_handback=(
+                    allow_handback
+                    and agent_family == "deep_search"
+                    and pinned_plan is None
+                ),
             )
 
             if agent_family == "deep_search":
@@ -2996,6 +4412,27 @@ async def _dispatch(
                 # Painted before anything is awaited, so the bar appears at once.
                 yield _make_progress("planning", "تحليل السؤال وتخطيط البحث")
 
+                # «بحث شامل»: what the extended planner needs from this dispatch
+                # to record a plan card under this run's id (None = never).
+                from agents.deep_search_v4.extended.wiring import ExtendedTurn
+
+                if _one_planner_on(user_id):
+                    # One planner: «بحث شامل» is offered to the planner on every
+                    # dispatch; the router's choice is only a hint (owner O1).
+                    _extended_turn = (
+                        ExtendedTurn(
+                            run_id=run_id, user_message_id=user_message_id, task_label=task_label,
+                            hint=bool(extended_allowed),
+                        )
+                        if pinned_plan is None and not extended_off else None
+                    )
+                else:
+                    _extended_turn = (
+                        ExtendedTurn(
+                            run_id=run_id, user_message_id=user_message_id, task_label=task_label,
+                        )
+                        if extended_allowed and pinned_plan is None else None
+                    )
                 # put_nowait: the sink is a SYNC callback (planner/logger.emit
                 # calls it inline) and the queue is unbounded → never blocks,
                 # never raises QueueFull.
@@ -3005,6 +4442,7 @@ async def _dispatch(
                         assistant_message_id=assistant_message_id,
                         emit_sse=progress_q.put_nowait,
                         pinned_plan=pinned_plan,
+                        extended=_extended_turn,
                     )
                 )
                 try:
@@ -3043,6 +4481,18 @@ async def _dispatch(
                     if not ds_task.done():
                         ds_task.cancel()
 
+                if ds_outcome.kind == "reverted":
+                    raise _RevertToAnalyzer()
+                if ds_outcome.kind == "handback":
+                    raise _HandBackToRouter(ds_outcome.handback_note)
+                if ds_outcome.kind == "extended_paused":
+                    # «بحث شامل» plan card — already recorded under this run_id
+                    # (pause row + card row); the turn ends like an ask_user pause.
+                    raise _SkipRunRecord(
+                        question=ds_outcome.question or "",
+                        run_id=run_id,
+                        pause_reason=_EXTENDED_PAUSE_REASON,
+                    )
                 if ds_outcome.kind == "paused":
                     # The pause-triggering decider's cost is emitted by
                     # handle_planner_turn (phase-1 pause path → deep_search.planner).
@@ -3061,12 +4511,16 @@ async def _dispatch(
                         describe_query=describe_query,
                         task_label=task_label,
                         run_id=run_id,
+                        analyzer={"handoff": analyzer_handoff, "checked": analyzer_checked},
+                        extended=ds_outcome.extended_payload,
+                        # The router's files: the resume leg loads them back.
+                        attached_item_ids=[s.item_id for s in major_input.attached_items],
                     )
                     raise _SkipRunRecord()
                 run_result = ds_outcome.result
 
                 # Terminal progress event — totals for the completion chip
-                # («بحث معمّق · N مصدرًا · m:ss»). Emitted only on the completed
+                # («بحث عميق · N مصدرًا · m:ss»). Emitted only on the completed
                 # path: a paused run raised _SkipRunRecord above, so it never
                 # seals a chip.
                 yield _make_progress(
@@ -3103,6 +4557,8 @@ async def _dispatch(
                         task_label=task_label,
                         pause_reason=wp_outcome.pause_reason or "clarify",
                         run_id=run_id,
+                        # The router's files: the resume leg loads them back.
+                        attached_item_ids=[s.item_id for s in major_input.attached_items],
                     )
                     raise _SkipRunRecord()
                 run_result = wp_outcome.result
@@ -3125,6 +4581,7 @@ async def _dispatch(
                         recent_messages=recent_messages,
                         welcome=welcome,
                         router_context=router_context,
+                        conversation_memory_md=conversation_memory_md,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -3260,28 +4717,65 @@ async def _dispatch(
                         ss_outcome, leg="dispatch",
                         conversation_id=conversation_id, span=_dispatch_span,
                     )
-                    ds_handoff = await _run_deep_search(
-                        major_input, supabase,
-                        assistant_message_id=assistant_message_id,
+                    gated = await _check_deep_search_gate(
+                        supabase, user_id, entry="ss_fallback",
+                        conversation_id=conversation_id,
                     )
-                    if ds_handoff.kind == "paused":
-                        _record_deferred(
-                            supabase=supabase,
-                            planner_result=ds_handoff.planner_result,
-                            planner_output=ds_handoff.deferred,
-                            user_id=user_id,
-                            conversation_id=conversation_id,
-                            case_id=case_id,
-                            user_message_id=user_message_id,
-                            agent_family="deep_search",
-                            describe_query=describe_query,
-                            task_label=task_label,
-                            run_id=run_id,
+                    if gated is not None:
+                        # The plan gate (migration 197) refused the hand-off: the
+                        # refusal is this turn's reply, delivered by the normal
+                        # path below (event, text, done, run finished). No
+                        # greeting rides it, so the welcome stays unspent.
+                        run_result = SpecialistResult(
+                            chat_summary=gated.reply_ar,
+                            sse_events=[
+                                {"type": "deep_search_gated", **gated.to_event_payload()}
+                            ],
+                            model_used="deep_search_gated",
                         )
-                        raise _SkipRunRecord()
-                    run_result = ds_handoff.result
+                        welcome = None
+                    else:
+                        # The planner reads the whole conversation, as the
+                        # router does — not the short tail simple_search got.
+                        ds_handoff = await _run_deep_search(
+                            major_input.model_copy(update={
+                                "recent_messages": _load_recent_messages(
+                                    supabase, conversation_id,
+                                    user_id=user_id, full=True,
+                                ),
+                            }),
+                            supabase,
+                            assistant_message_id=assistant_message_id,
+                        )
+                        if ds_handoff.kind == "paused":
+                            _record_deferred(
+                                supabase=supabase,
+                                planner_result=ds_handoff.planner_result,
+                                planner_output=ds_handoff.deferred,
+                                user_id=user_id,
+                                conversation_id=conversation_id,
+                                case_id=case_id,
+                                user_message_id=user_message_id,
+                                agent_family="deep_search",
+                                describe_query=describe_query,
+                                task_label=task_label,
+                                run_id=run_id,
+                                # The router's files: the resume leg loads them back.
+                                attached_item_ids=[
+                                    s.item_id for s in major_input.attached_items
+                                ],
+                            )
+                            raise _SkipRunRecord()
+                        if ds_handoff.kind == "reverted":
+                            # The planner found the answer already held: answer
+                            # from it after this run closes, exactly as the
+                            # deep_search branch does. Without this the turn read
+                            # ``None.sse_events`` and ended on the error banner
+                            # (convo 4ea4e212, 2026-11-16).
+                            raise _RevertToAnalyzer()
+                        run_result = ds_handoff.result
                     # Skip the simple_search result assembly below entirely —
-                    # deep_search owns this turn's answer now.
+                    # deep_search (or its refusal) owns this turn's answer now.
                     ss_outcome = None
 
                 # Fan-out: each synthesizer wrote its own reply. They concatenate
@@ -3333,53 +4827,19 @@ async def _dispatch(
                 yield {"type": "done", "usage": _zero_usage("error")}
                 return
 
-            # Forward queued SSE events (workspace_item_created / workspace_item_updated / etc.)
-            # Skip events already streamed LIVE via the progress queue (executor
-            # topic lines tagged `streamed`) — they are still on `_events` for
-            # forensic dumps, but re-yielding here would double-send them.
-            for ev in run_result.sse_events:
-                if ev.get("streamed"):
-                    continue
+            async for ev in _delivery_events(
+                run_result, agent_family, supabase, user_id, welcome,
+            ):
                 yield ev
 
-            # Stream chat_summary to chat — full body stays in workspace item
-            # only — then key_findings as a single bullet block, then (unified
-            # responder only) the follow-up question as the last paragraph.
-            # `_bubble_tokens` keeps the historical two-token shape when there
-            # is no question.
-            for _i, _text in enumerate(_bubble_tokens(run_result)):
-                yield {"type": "token", "text": _text}
-                if _i == 0 and run_result.chat_summary:
-                    # The specialist wrote this turn's reply, welcome and all,
-                    # and it reached the user. Every paused branch above either
-                    # raised _SkipRunRecord before here (having marked the
-                    # welcome itself iff it delivered an answer) or, on
-                    # simple_search's question-as-text path, cleared `welcome`
-                    # when the turn produced nothing but a question. Either way
-                    # the invariant holds: a turn that only ASKED leaves the
-                    # welcome unspent for the next one.
-                    from agents.utils.welcome import mark_welcomed
+        except _RevertToAnalyzer:
+            reverted = True
 
-                    mark_welcomed(supabase, user_id, welcome)
-
-            # Follow-up question capture event (unified responder only) —
-            # after the last token, before the chips.
-            if (fu_ev := _follow_up_event(run_result)) is not None:
-                yield fu_ev
-
-            # Next-step chips (deep_search / simple_search; empty elsewhere) —
-            # after the last token, before done. Paused branches never get here.
-            if (ns_ev := _next_steps_event(run_result.next_steps)) is not None:
-                yield ns_ev
-
-            yield {
-                "type": "done",
-                "usage": {
-                    "prompt_tokens": run_result.tokens_in or 0,
-                    "completion_tokens": run_result.tokens_out or 0,
-                    "model": run_result.model_used or agent_family,
-                },
-            }
+        except _HandBackToRouter as hb:
+            # No search ran (the quota counts only runs that reached retrieval).
+            # The router answers this turn, below, once this run is closed.
+            handback_note = hb.note
+            status = "handback"
 
         except _SkipRunRecord as skip:
             # Phase-1 ask_user pause — _run_deep_search returned kind="paused"
@@ -3464,6 +4924,41 @@ async def _dispatch(
 
     yield {"type": "agent_run_finished", "agent_family": agent_family}
 
+    if reverted:
+        # After the close above: the client must see this run end before the reply.
+        async for ev in _run_prior_check(
+            question=describe_query,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
+            task_label=task_label,
+            target_item_id=target_item_id,
+            attached_item_ids=attached_item_ids,
+            compaction_summary_md=compaction_summary_md,
+            conversation_memory_md=conversation_memory_md,
+            welcome=welcome,
+            router_context=router_context,
+            after_revert=True,
+        ):
+            yield ev
+
+    if handback_note is not None:
+        # After the close above, for the same reason as the revert.
+        async for ev in _route_after_handback(
+            question=describe_query,
+            handback_note=handback_note,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            welcome=welcome,
+            router_context=router_context,
+        ):
+            yield ev
+
 
 # ---------------------------------------------------------------------------
 # Specialist runners
@@ -3476,14 +4971,152 @@ class _DeepSearchOutcome:
 
     - ``kind="completed"`` — the planner ran phases 2–3; ``result`` is the
       ``SpecialistResult`` to stream.
+    - ``kind="reverted"`` — the planner found the answer already held. No search
+      ran; the caller runs the artifact_analyzer.
     - ``kind="paused"`` — phase 1 called ``ask_user``; ``planner_result`` +
       ``deferred`` carry the pause state for :func:`_record_deferred`.
+    - ``kind="handback"`` — phase 1 found the request too general to search;
+      ``handback_note`` tells the router why. No search ran.
+    - ``kind="extended_paused"`` — «بحث شامل»: the extended planner planned several
+      searches and the plan card is already recorded (pause row + card row);
+      ``question`` is the card's text for the ``agent_question`` event.
     """
 
-    kind: str  # "completed" | "paused"
+    kind: str  # "completed" | "paused" | "reverted" | "handback" | "extended_paused"
     result: SpecialistResult | None = None
     planner_result: Any = None
     deferred: Any = None
+    handback_note: str = ""
+    question: str | None = None
+    # paused, one planner only: what the resume leg needs to offer «بحث شامل»
+    # again (``_record_deferred(extended=)``). None = today (no key).
+    extended_payload: dict | None = None
+
+
+def _offer_pause_payload(deps: Any) -> dict:
+    """The one planner's clarify pause: what its resume leg needs to offer «بحث شامل»
+    again — the offer's inputs, or ``{"off": True}`` when this run had none (off for
+    the user, or a run that must stay one search)."""
+    offer = getattr(deps, "extended_offer", None)
+    try:
+        return offer.pause_payload() if offer is not None else {"off": True}
+    except Exception:  # noqa: BLE001
+        return {"off": True}
+
+
+async def _resume_extended_offer(
+    supabase: SupabaseClient,
+    *,
+    pending: dict | None,
+    user_id: str,
+    conversation_id: str,
+    reply_item_ids: list[str],
+    wi_alias_map: dict[int, str],
+) -> Any | None:
+    """The one planner's «بحث شامل» offer on a resume leg (``offer.resume_offer_inputs``):
+    the paused run's files + hint, plus the reply's files (none at all → the
+    conversation's files, inside ``prepare_offer``). ``None`` = no offer. Never raises."""
+    try:
+        from agents.deep_search_v4.extended.offer import PAUSE_KEY, prepare_offer, resume_offer_inputs
+
+        payload = ((pending or {}).get("deferred_payload") or {}).get(PAUSE_KEY)
+        inputs = resume_offer_inputs(payload, reply_item_ids=reply_item_ids)
+        if inputs is None:
+            return None
+        item_ids, hint = inputs
+        return await asyncio.to_thread(
+            prepare_offer,
+            supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            item_ids=item_ids,
+            hint=hint,
+            wi_alias_map=wi_alias_map,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - no offer = the planner plans as usual
+        logger.warning("one_planner: resume offer failed", exc_info=True)
+        return None
+
+
+def _single_search_of_plan(plan: Any) -> Any:
+    """A «بحث شامل» plan that got no card, run as ONE search: its one mode when all its
+    searches share it, else ``full`` (the plan wanted both sides somewhere)."""
+    from agents.deep_search_v4.planner import PlannerDecision
+
+    modes = {getattr(r, "mode", "reg_compliance_led") for r in getattr(plan, "requests", []) or []}
+    mode = modes.pop() if len(modes) == 1 else "full"
+    return PlannerDecision(
+        mode=mode,
+        support=False,
+        rationale=("one_planner: plan without a card — one search. " + (getattr(plan, "rationale", "") or ""))[:600],
+        request_quotes=list(getattr(plan, "request_quotes", []) or []),
+    )
+
+
+async def _one_planner_card(
+    supabase: SupabaseClient,
+    *,
+    input: Any,
+    turn: Any,
+    offer: Any,
+    raw_plan: Any,
+    planner_result: Any,
+    recent_messages: Any,
+    query: str,
+) -> Any | None:
+    """The one planner's «بحث شامل» plan → its card (``wiring.record_plan_card``).
+
+    ``raw_plan`` — the plan as the planner wrote it (encoded); decoded here.
+    ``query`` — the message the searches run on (on a resume: the original +
+    question + reply); the plan's ``request_quotes`` put the earlier turns' words
+    before it, as a decision's do. ``None`` = no card — the caller runs one search.
+    """
+    if turn is None or offer is None or not getattr(offer, "available", False) or raw_plan is None:
+        return None
+    try:
+        from agents.deep_search_v4.extended.offer import decode_offer_plan, planner_points
+        from agents.deep_search_v4.extended.wiring import record_plan_card
+        from agents.deep_search_v4.planner.prompts import compose_request_query
+
+        plan = decode_offer_plan(raw_plan)
+        describe_query = (
+            compose_request_query(list(plan.request_quotes), list(recent_messages or []), query)
+            if plan.request_quotes else query
+        )
+        return await record_plan_card(
+            supabase,
+            input=input,
+            turn=turn,
+            plan=plan,
+            offer=offer,
+            planner_points=planner_points(planner_result),
+            describe_query=describe_query,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never lose the turn over the card
+        logger.warning("one_planner: plan card failed (%s) — one search", type(exc).__name__, exc_info=True)
+        return None
+
+
+async def _completion_pins_after_resume(resume_deps: Any, planner_result: Any) -> tuple[list[dict], list[dict]]:
+    """``(pins, card events)`` to hand from a resumed decider leg to phases 2–3.
+
+    Empty and free when Completion Search is off for this user. Never raises: a
+    pin that cannot be rebuilt is left out and the search runs without it.
+    """
+    if not getattr(resume_deps, "completion_search", False):
+        return [], []
+    try:
+        from agents.tool_repository.completion_search_tool import card_events, collect_turn_pins
+
+        pins = await collect_turn_pins(resume_deps, planner_result.all_messages())
+        return pins, card_events(resume_deps)
+    except Exception:  # noqa: BLE001
+        logger.warning("_resume_major_agent: could not carry the pinned texts", exc_info=True)
+        return [], []
 
 
 async def _run_deep_search(
@@ -3494,6 +5127,9 @@ async def _run_deep_search(
     assistant_message_id: str | None = None,
     emit_sse: Callable[[dict], None] | None = None,
     pinned_plan: "PinnedPlan | None" = None,
+    carried_pins: list[dict] | None = None,
+    carried_events: list[dict] | None = None,
+    extended: Any = None,
 ) -> _DeepSearchOutcome:
     """Run the planner-driven deep_search_v4 loop.
 
@@ -3538,7 +5174,26 @@ async def _run_deep_search(
     was historically copied from the aggregator artifact; since Wave 10 the aggregator no longer emits it
     (the per-artifact agent-facing summary is written asynchronously by the
     Supabase-trigger-driven ``artifact_summarizer`` to ``workspace_items.summary``).
+
+    ``extended`` (``agents.deep_search_v4.extended.wiring.ExtendedTurn``): set by
+    ``_dispatch`` only — «بحث شامل» may plan this fresh turn (flag off → nothing
+    happens, no read). Several planned searches → the plan card is recorded and
+    ``kind="extended_paused"`` comes back; anything else (one search, not eligible, a
+    failure) → today's turn below, exactly, with ``decision`` still ``None`` (D6).
     """
+    # The ONE planner (ONE_PLANNER_ENABLED, one_planner.md): no separate extended
+    # planner — the deep-search planner itself is offered «بحث شامل» below.
+    one_planner = _one_planner_on(getattr(input, "user_id", None))
+    # «بحث شامل» (extended_search.md §4.1, D30): an eligible fresh turn asks the
+    # angle-aware planner first. Any failure, "not eligible" or a one-search plan →
+    # today's path.
+    if not one_planner and extended is not None and decision is None and pinned_plan is None:
+        from agents.deep_search_v4.extended.wiring import plan_extended_turn
+
+        planned = await plan_extended_turn(input, supabase, turn=extended)
+        if planned is not None:
+            return _DeepSearchOutcome(kind="extended_paused", question=planned.question)
+
     import httpx
 
     from agents.agent_search import (
@@ -3625,6 +5280,8 @@ async def _run_deep_search(
             # codec — do NOT re-encode (idempotent, but pointless) and do NOT
             # re-query (the caller already paid for the read).
             compaction_summary_md=input.compaction_summary_md,
+            # Already rendered and encoded, by _route or the resume leg.
+            conversation_memory_md=input.conversation_memory_md,
             prior_searches=prior_searches,
             attached_items=_planner_attached,
             wi_alias_map=wi_alias_map,
@@ -3638,7 +5295,42 @@ async def _run_deep_search(
             # welcome state. Read by phase 3 only when deep_search is flagged.
             router_context=getattr(input, "router_context", None),
             welcome=getattr(input, "welcome", None),
+            analyzer_handoff=input.analyzer_handoff,
+            analyzer_checked=input.analyzer_checked,
         )
+        # Resume only: the official texts this run pinned around its pause, and
+        # the card events of the resumed decider leg (completion_search.md §4.4).
+        for _pin in carried_pins or []:
+            if _pin.get("key"):
+                deps._turn_pins.setdefault(_pin["key"], _pin)
+        deps._events.extend(carried_events or [])
+
+        # A request handed back once and explored with the user is not handed
+        # back again: the user has answered, so this run searches.
+        deps.after_handback = _last_reply_was_handback(input.recent_messages)
+        deps.handback_allowed = bool(
+            getattr(input, "allow_handback", False)
+            and decision is None
+            and pinned_plan is None
+            and not deps.after_handback
+        )
+
+        # The one planner: what it is told about «بحث شامل» this turn (available /
+        # not, with the reason). Built BEFORE the persist below — its data block is
+        # encoded with the turn codec. None = off for this user, or a run that must
+        # stay one search («بحث عادي», a pin, a resume's phases 2–3).
+        if one_planner and extended is not None and decision is None and pinned_plan is None:
+            from agents.deep_search_v4.extended.offer import prepare_offer
+
+            deps.extended_offer = await asyncio.to_thread(
+                prepare_offer,
+                supabase,
+                user_id=input.user_id,
+                conversation_id=input.conversation_id,
+                item_ids=[str(s.item_id) for s in input.attached_items if getattr(s, "item_id", None)],
+                hint=bool(getattr(extended, "hint", False)),
+                wi_alias_map=wi_alias_map,
+            )
 
         # Flush the attached-item fakes minted just above BEFORE the decider LLM
         # reads them (a fresh-process resume reloads the codec from DB). Delta-only
@@ -3657,11 +5349,40 @@ async def _run_deep_search(
             input.describe_query, deps, decision=decision, pinned=pinned_plan,
         )
 
+        if turn.kind == "extended":
+            # The one planner planned «بحث شامل»: record the card and pause on it.
+            planned = await _one_planner_card(
+                supabase,
+                input=input,
+                turn=extended,
+                offer=deps.extended_offer,
+                raw_plan=turn.extended_plan,
+                planner_result=turn.planner_result,
+                recent_messages=deps.recent_messages,
+                query=input.describe_query,
+            )
+            if planned is not None:
+                return _DeepSearchOutcome(kind="extended_paused", question=planned.question)
+            # No card (the workspace filled meanwhile, a failed write) → one search:
+            # the planner again, without «بحث شامل».
+            deps.extended_offer = None
+            turn = await handle_planner_turn(
+                input.describe_query, deps, decision=decision, pinned=pinned_plan,
+            )
+
         # Pipeline-accumulated SSE events (planner + executor progress).
         sse_events.extend(deps._events)
         # Unified responder only (None on the old path).
         follow_up_question = getattr(turn, "follow_up_question", None)
         question_basis = getattr(turn, "question_basis", None)
+
+        if turn.kind == "reverted":
+            return _DeepSearchOutcome(kind="reverted")
+
+        if turn.kind == "handback":
+            return _DeepSearchOutcome(
+                kind="handback", handback_note=turn.handback_note or "",
+            )
 
         if turn.kind == "paused":
             # Phase-1 ask_user pause — hand the raw pause state back to the
@@ -3670,6 +5391,7 @@ async def _run_deep_search(
                 kind="paused",
                 planner_result=turn.planner_result,
                 deferred=turn.deferred,
+                extended_payload=_offer_pause_payload(deps) if one_planner else None,
             )
 
         # ── completed — Phase E publish-gate branch (§6.3) ─────────────────
@@ -3686,14 +5408,12 @@ async def _run_deep_search(
             and response is not None
             and getattr(response, "build_artifact", True)
         )
-        # The planner's faithful, zero-bias restatement (when produced) is the
-        # canonical query for this turn — prefer it over the raw user message
-        # for the artifact's stored query so prior_searches comprehension in
-        # future turns reflects the corrected intent. Falls back to the raw
-        # query when the planner left it empty (query already clean).
+        # The query the search ran on — the user's message as written (on a
+        # resume: original + question + reply; when the message only made sense
+        # with earlier turns: those turns' words + the message). Never reworded.
         effective_describe_query = (
-            getattr(turn.decision, "query_restatement", "") or ""
-        ).strip() or input.describe_query
+            getattr(turn, "retrieval_query", None) or input.describe_query
+        )
         if should_publish:
             try:
                 publish_input = SearchPublishInput(

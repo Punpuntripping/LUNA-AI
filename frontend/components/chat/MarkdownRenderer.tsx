@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { CodeBlock } from "@/components/chat/CodeBlock";
 import { CitationMarker } from "@/components/chat/CitationMarker";
 import { remarkCitations } from "@/lib/markdown/remark-citations";
+import { remarkFileRefs } from "@/lib/markdown/remark-file-refs";
 import { slugifyHeading } from "@/lib/markdown/headings";
 
 /**
@@ -56,6 +57,21 @@ interface MarkdownRendererProps {
    */
   onCitationClick?: (n: number) => void;
   /**
+   * When set, each ``[n]`` renders as whatever this returns instead of the
+   * plain ``<CitationMarker>`` (it wins over ``onCitationClick``). A reply
+   * built from a prior report uses it to open the quote behind the number.
+   * Keep it identity-stable: it is a memo dependency.
+   */
+  renderCitation?: (n: number) => ReactNode;
+  /**
+   * When set, each file-ref tag of a report (``[F1·S7]`` / ``[F1]``,
+   * ``remarkFileRefs``) renders as whatever this returns for its canonical ref
+   * (``"F1.S7"`` / ``"F1"``) — ``null`` hides it. Omitted → the tag stays as
+   * the text it was written as. Keep it identity-stable: it is a memo
+   * dependency.
+   */
+  renderFileRef?: (ref: string) => ReactNode;
+  /**
    * Opt-in: when true, ``h1..h6`` render with a deterministic
    * ``id={slugifyHeading(text)}`` + ``scroll-mt-24`` so TOC anchor jumps land
    * below the sticky header. Default off → chat rendering is byte-identical.
@@ -80,10 +96,22 @@ interface MarkdownRendererProps {
 
 function buildMarkdownComponents(
   onCitationClick: ((n: number) => void) | undefined,
+  renderCitation: ((n: number) => ReactNode) | undefined,
   headingAnchors: boolean,
   reading: boolean,
+  renderFileRef?: (ref: string) => ReactNode,
 ): Components {
   return {
+    // --- File refs ([F1·S7] / [F1]) — ``remarkFileRefs`` emits one
+    // ``<data value="F1.S7">`` per ref; its text child is the tag as written.
+    data({ node, children }) {
+      const props = (node as { properties?: Record<string, unknown> } | undefined)
+        ?.properties ?? {};
+      const ref = typeof props.value === "string" ? props.value : "";
+      if (!renderFileRef || !ref) return <>{children}</>;
+      return <>{renderFileRef(ref)}</>;
+    },
+
     // --- Citation markers ([n] / [n,m,...]) ---
     // The ``remarkCitations`` plugin (registered below) transforms the
     // mdast text nodes that contain citation tokens into ``<cite data-n="n">``
@@ -109,6 +137,7 @@ function buildMarkdownComponents(
         // don't blank-out user-visible content.
         return <>{children}</>;
       }
+      if (renderCitation) return <>{renderCitation(n)}</>;
       return <CitationMarker n={n} onClick={onCitationClick} />;
     },
 
@@ -370,26 +399,35 @@ function buildMarkdownComponents(
 
 // ``remarkCitations`` runs AFTER ``remarkGfm`` so any GFM-specific text node
 // shapes (e.g. inside table cells) are already in their final form before we
-// split them on ``[n]`` tokens.
-const remarkPlugins = [remarkGfm, remarkCitations];
+// split them on ``[n]`` tokens. ``remarkFileRefs`` (``[F1·S7]``) never matches
+// what ``remarkCitations`` matches, so their order does not matter.
+const remarkPlugins = [remarkGfm, remarkCitations, remarkFileRefs];
 const rehypePlugins = [rehypeHighlight];
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   className,
   onCitationClick,
+  renderCitation,
+  renderFileRef,
   headingAnchors,
   prose,
   streaming,
 }: MarkdownRendererProps) {
   const reading = prose ?? headingAnchors ?? false;
-  // Re-bind the component map only when the citation click handler or the
+  // Re-bind the component map only when the citation handlers or the
   // heading-anchor / reading toggles change. All are generally stable per
   // render, so this is cheap.
   const components = useMemo(
     () =>
-      buildMarkdownComponents(onCitationClick, headingAnchors ?? false, reading),
-    [onCitationClick, headingAnchors, reading],
+      buildMarkdownComponents(
+        onCitationClick,
+        renderCitation,
+        headingAnchors ?? false,
+        reading,
+        renderFileRef,
+      ),
+    [onCitationClick, renderCitation, headingAnchors, reading, renderFileRef],
   );
 
   return (

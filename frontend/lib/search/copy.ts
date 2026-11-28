@@ -59,6 +59,13 @@ export const SEARCH_MIN_LENGTH = 3;
  *  value (`ChatsPage`), so every live search box in the app feels identical. */
 export const SEARCH_DEBOUNCE_MS = 250;
 
+/**
+ * The hub boxes wait longer because each one runs the wing's whole card query,
+ * 0.3–1.1 s on the backend. Replaying the 2026-10-20 session: 250 ms fired 30
+ * requests for 7 searches, 400 ms would have fired 23.
+ */
+export const HUB_SEARCH_DEBOUNCE_MS = 400;
+
 // ------------------------------------------------------------------
 // Shared strings
 // ------------------------------------------------------------------
@@ -85,14 +92,21 @@ export const SEARCH_COPY = {
   retry: "إعادة المحاولة",
 
   /**
-   * The reach meter (navigation hardening 2.2) refused this search. A REAL
-   * answer, not a broken page — so it never collapses into `errorTitle`. Same
-   * wording family as `rateLimitedCopy` in `lib/library/gate-copy.ts`, and it
-   * likewise carries no retry button: at an hour of `Retry-After` a button
-   * could only fail again.
+   * A rate limit refused this search. A REAL answer, not a broken page — so it
+   * never collapses into `errorTitle`. Same wording family as `rateLimitedCopy`
+   * in `lib/library/gate-copy.ts`. Search left the hourly reach meter (page 1 of a
+   * hub search on 2026-11-02), so what is left is the per-minute limit, and
+   * «انتظر قليلاً» is true.
    */
   rateLimitedTitle: "طلبات كثيرة في وقت قصير",
   rateLimitedBody: "انتظر قليلاً ثم أعد البحث.",
+
+  /**
+   * Today's search cap is spent. Never «انتظر قليلاً»: that is untrue here. No
+   * number, because the cap is a setting and copy would drift from it.
+   */
+  dailyLimitTitle: "وصلت إلى الحد اليومي للبحث",
+  dailyLimitBody: "يتجدد الحد عند منتصف الليل بتوقيت السعودية.",
 
   /**
    * Shown when the result set spills past the first page. Says «narrow it»
@@ -230,7 +244,12 @@ export const SEARCH_SURFACE_COPY = {
  * pages, so their boxes take NO `gate` prop and `SearchBar` never subscribes to
  * the auth store on their behalf.
  */
-export type PrivateSearchSurface = "blogs" | "templates" | "myLibrary" | "chats";
+export type PrivateSearchSurface =
+  | "blogs"
+  | "templates"
+  | "myLibrary"
+  | "chats"
+  | "files";
 
 export const SEARCH_PRIVATE_COPY = {
   blogs: {
@@ -248,6 +267,12 @@ export const SEARCH_PRIVATE_COPY = {
   chats: {
     placeholder: "ابحث في المحادثات…",
     ariaLabel: "ابحث في محادثاتك وفي محتوى الرسائل",
+  },
+  // «الملفات» (/files, my_files.md §3.4) — filtered on the client over the one
+  // list response: title, summary preview and file name, no minimum length.
+  files: {
+    placeholder: "ابحث في الملفات…",
+    ariaLabel: "ابحث في عناوين الملفات وملخصاتها",
   },
 } satisfies Record<PrivateSearchSurface, SurfaceCopy>;
 

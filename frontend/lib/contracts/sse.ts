@@ -106,6 +106,49 @@ export interface SSEParallelLimit {
   upgrade_plan: "max" | null;
 }
 
+/**
+ * SSE `deep_search_gated` — the plan gate refused to START a deep search
+ * (migration 197, `.claude/plans/deep_search_plan_gate.md`): free = 1 per 30
+ * days + a 2-point floor, basic = a 1-point floor. Unlike `quota_exceeded`
+ * the turn IS saved: the Arabic refusal streams as ordinary `token`s and is the
+ * persisted assistant message. Arrives after `message_start`, before the
+ * tokens. The client keeps the optimistic user message (never drop it here) and
+ * may offer the upgrade. Older app builds drop the unknown name and still show
+ * the reply.
+ */
+export interface SSEDeepSearchGated {
+  /** `free_limit` = this window's deep searches are used · `low_points` = too
+   *  few points left to start one. */
+  reason: "free_limit" | "low_points";
+  /** EFFECTIVE plan (an expired basic reports `"free"`). */
+  plan_id: string | null;
+  /** Same contract as `SSEQuotaExceeded.upgrade_options`: plans that would clear
+   *  THIS refusal, cheapest first; empty = nothing to sell. */
+  upgrade_options: string[];
+  /** ISO-8601 UTC — when a new deep search could start without upgrading;
+   *  `null` when unknown. */
+  resets_at: string | null;
+  /** Arabic banner line, shown verbatim. */
+  message_ar: string;
+}
+
+/**
+ * SSE `paid_feature_gated` — a paid-only feature was refused this turn (owner
+ * 2026-11-25): `writer` = the planner's plan was shown but the document was
+ * not written (or an AI edit was refused). The turn IS saved — the Arabic
+ * reply streams as ordinary tokens. Free and marketing_* plans only. Older app
+ * builds drop the unknown name and still show the reply.
+ */
+export interface SSEPaidFeatureGated {
+  feature: "writer" | "export" | "sources";
+  /** EFFECTIVE plan. */
+  plan_id: string | null;
+  /** The priced plans, cheapest first. */
+  upgrade_options: string[];
+  /** Arabic banner line, shown verbatim. */
+  message_ar: string;
+}
+
 export interface SSEDone {
   message_id: string;
   usage: {
@@ -171,6 +214,11 @@ export interface SSEAgentProgressData {
   phase?: "reg_compliance" | "case";
   confidence?: number;
   elapsed_s?: number;
+  /**
+   * «بحث شامل» only: the parallel searches of the run — how many in all and
+   * how many have finished. Absent on an ordinary deep search.
+   */
+  searches?: { total: number; done: number };
 }
 
 /**
@@ -197,6 +245,34 @@ export interface SSEStatus {
   text: string;
 }
 
+/**
+ * Which step before the answer is running (extended_search.md D34), in order:
+ * ``extracting`` (OCR) → ``summarizing`` (the summary) → ``arranging`` (the
+ * segmenter) → ``organizing`` (the citation pins) → ``threads`` (the angle map,
+ * «الخيوط»). A step that does not run for this user or file is skipped.
+ */
+export type OcrStage =
+  | "extracting"
+  | "summarizing"
+  | "arranging"
+  | "organizing"
+  | "threads";
+
+/**
+ * ``event: ocr_progress`` — the steps on the user's files before the answer
+ * (plans ocr_page_budget.md, extended_search.md D34). ``extracting``: a step is
+ * running — ``stage`` says which, and the web shows its phrase («ريحان يستخرج
+ * المستندات»، «ريحان يلخص المستندات»…); no ``stage`` (older backends) = OCR.
+ * ``done``: every step ended; ``notices`` are the user's lines («استخرجنا 100
+ * صفحة من أصل 606 …»), also persisted on the reply as ``metadata.ocr_notices``.
+ * Older backends never send it.
+ */
+export interface SSEOcrProgress {
+  phase: "extracting" | "done";
+  stage?: OcrStage;
+  notices?: string[];
+}
+
 export interface SSEAgentRunFinished {
   agent_family: AgentFamily;
 }
@@ -207,6 +283,11 @@ export interface SSEAgentQuestion {
   run_id: string;
   question: string;
   suggestions?: string[];
+  /**
+   * Present only on a «بحث شامل» plan card's pause (the card itself rides the
+   * saved row's `metadata.extended_plan`); absent on every other pause.
+   */
+  pause_reason?: 'extended_plan';
 }
 
 /** Emitted when a paused agent_run resumes after the user replied. */
@@ -309,10 +390,13 @@ export interface SSEEventMap {
   duplicate: SSEDuplicate;
   quota_exceeded: SSEQuotaExceeded;
   parallel_limit: SSEParallelLimit;
+  deep_search_gated: SSEDeepSearchGated;
+  paid_feature_gated: SSEPaidFeatureGated;
   done: SSEDone;
   error: SSEError;
   heartbeat: SSEHeartbeat;
   status: SSEStatus;
+  ocr_progress: SSEOcrProgress;
   agent_selected: SSEAgentSelected;
   agent_run_started: SSEAgentRunStarted;
   agent_progress: SSEAgentProgress;
@@ -330,17 +414,20 @@ export interface SSEEventMap {
 
 export type SSEEventName = keyof SSEEventMap;
 
-/** Runtime list of {@link SSEEventName} (22 names) — for name guards. */
+/** Runtime list of {@link SSEEventName} (25 names) — for name guards. */
 export const SSE_EVENT_NAMES = [
   "message_start",
   "token",
   "duplicate",
   "quota_exceeded",
   "parallel_limit",
+  "deep_search_gated",
+  "paid_feature_gated",
   "done",
   "error",
   "heartbeat",
   "status",
+  "ocr_progress",
   "agent_selected",
   "agent_run_started",
   "agent_progress",

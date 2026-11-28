@@ -69,6 +69,7 @@ from datetime import timedelta
 
 import pytest
 
+from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.services import payment_method_service as pm
 from backend.app.services import payment_service as ps
 from backend.app.services import renewal_service as rs
@@ -212,7 +213,8 @@ def buy(db, monkeypatch, plan_id="pro"):
 
 
 def price_now(db, plan_id="pro", *, context=ps.PRICE_CONTEXT_PURCHASE, user_id=USER):
-    catalog = {"basic": "39.90", "pro": "94.90", "max": "294.90"}[plan_id]
+    catalog = {"basic": "39.90", "pro": "94.90", "pro_plus": "149.90",
+               "max": "219.90"}[plan_id]
     return ps._effective_price(db, user_id, plan_id, catalog, context=context)
 
 
@@ -853,8 +855,9 @@ def test_the_public_answer_is_cached(keys):
 # ═══════════════════════════════════════════════════════════════════════════
 # 10. basic — 39.90 flat, never in a tier, an enrolment for nobody
 #
-# Migration 191 / pricing_campaigns_v2.md §8: basic's promo is gone and its list
-# price is 39.90. Nothing about any campaign moves it any more.
+# Migration 191 / pricing_campaigns_v2.md §8: basic's list price is 39.90 and the
+# Pro/Max campaign never moves it. Its own one-time offer (204) is at the end of
+# this file, and ships switched off.
 # ═══════════════════════════════════════════════════════════════════════════
 
 
@@ -911,7 +914,7 @@ def test_forfeiture_is_a_property_of_the_user_not_of_the_plan(keys):
     db = open_campaign()
     seat(db, released=True, reason="cancelled")
 
-    assert checkout(db, "max")["amount_sar"] == "289.90"
+    assert checkout(db, "max")["amount_sar"] == "219.90"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1116,7 +1119,7 @@ def test_v2_capacity_is_per_batch_not_the_old_campaign_count(keys, monkeypatch):
     assert pro["amount_sar"] == "59.90" and pro["promo"]["months"] == 2
     assert run(ss.get_subscription(db, USER))["early_adopter"]["is_member"] is True
     assert checkout(db, "max", user_id=OTHER)["promo"] == {
-        "price_sar": "189.90", "months": 3, "list_sar": "289.90"}
+        "price_sar": "189.90", "months": 3, "list_sar": "219.90"}
 
 
 def test_v2_a_cancellation_loses_the_seat_and_its_tier_only(keys, monkeypatch):
@@ -1140,9 +1143,10 @@ def test_v2_a_cancellation_loses_the_seat_and_its_tier_only(keys, monkeypatch):
 
 
 def test_upgraded_never_forfeits(keys):
-    """'upgraded' (192) counts as having used the tier, but it is not a
-    cancellation: with the ladder off, the old forfeiture predicate reads
-    'cancelled' only, so a switcher keeps today's promo price."""
+    """'upgraded' (192) counts as having used the tier (after the first 30
+    days — D12), but it is not a cancellation: with the ladder off, the old
+    forfeiture predicate reads 'cancelled' only, so a switcher keeps today's
+    promo price."""
     db = open_campaign()
     seat(db, released=True, reason="upgraded")
     assert checkout(db, "pro")["amount_sar"] == "49.90"
@@ -1162,7 +1166,7 @@ def test_upgraded_never_forfeits(keys):
                  "price_sar": "19.90"}, -1, 9490),
         # a batch seat prices ONLY its own plan
         ("max", {"batch_id": "pro_t2_a", "plan_id": "pro", "price_tier": 2,
-                 "price_sar": "59.90"}, 30, 28990),
+                 "price_sar": "59.90"}, 30, 21990),
         # a legacy seat keeps today's frozen price (§1.4-4)
         ("pro", {}, 30, 4990),
         ("max", {}, 30, 9990),
@@ -1206,3 +1210,355 @@ def test_v2_a_held_batch_seat_survives_a_rollback(renewals_on):
     })
     run(rs.run_due_renewals(db))
     assert renewals_on == [1990]
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Basic's one-time offer (migration 204)
+#
+# 9.80 for 500 seats, open to everyone including past Basic buyers, once per
+# user, no refund. Its ledger is separate so it can never touch a Pro/Max seat.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def basic_offer(subscription=None) -> FakeSupabase:
+    db = ladder(subscription)
+    db._batch("basic_t1_a")["enabled"] = True
+    return db
+
+
+def test_basic_offer_ships_switched_off(keys):
+    """The migration alone changes nothing: same price, not on the public page."""
+    db = ladder()
+
+    assert checkout(db, "basic")["amount_sar"] == "39.90"
+    assert "basic" not in run(ps.early_adopter_campaign_state(db))["promo"]
+
+
+def test_basic_offer_is_on_the_public_payload_while_it_sells(keys):
+    payload = run(ps.early_adopter_campaign_state(basic_offer()))
+
+    assert payload["promo"]["basic"] == "9.80"
+    assert payload["months"]["basic"] == 1
+
+
+def test_basic_offer_prices_and_stamps_the_checkout(keys):
+    db = basic_offer()
+    quote = checkout(db, "basic")
+
+    assert quote["amount_sar"] == "9.80"
+    assert quote["amount_halalas"] == 980
+    assert quote["non_refundable"] is True
+    assert quote["promo"] == {"price_sar": "9.80", "months": 1, "list_sar": "39.90"}
+    assert quote["requires_recurring_consent"] is False
+    row = db.tables["payment_transactions"][-1]
+    assert row["promo_batch_id"] == "basic_t1_a"
+    assert row["intro_offer_terms"]["offer_sar"] == "9.80"
+    assert not row.get("intro_offer_group")
+    assert ps.q2(price_now(db, "basic")) == ps.q2("9.80")
+    assert ps.q2(price_now(db, "basic", context=ps.PRICE_CONTEXT_CURRENT)) == ps.q2("39.90")
+
+
+def test_basic_offer_reaches_someone_who_already_bought_basic(keys):
+    """Owner: «applied for all even who has already paid»."""
+    db = basic_offer()
+    paid_row(db, plan_id="basic", amount="39.90")
+
+    assert checkout(db, "basic")["amount_sar"] == "9.80"
+
+
+def test_basic_offer_is_once_per_user(keys, monkeypatch):
+    db = basic_offer()
+    first, result = buy(db, monkeypatch, "basic")
+
+    assert first["amount_sar"] == "9.80" and result["granted"] is True
+    assert len(db.basic_offer_seats) == 1
+
+    second = checkout(db, "basic")
+    assert second["amount_sar"] == "39.90"
+    assert second["promo"] is None
+    assert second["non_refundable"] is False
+
+
+def test_basic_offer_settling_twice_takes_one_seat(keys, monkeypatch):
+    """/verify and the webhook both run the settlement."""
+    db = basic_offer()
+    quote, _ = buy(db, monkeypatch, "basic")
+    pay(db, monkeypatch, quote["payment_id"], quote["amount_halalas"])
+
+    assert len(db.basic_offer_seats) == 1
+
+
+def test_a_full_price_basic_purchase_does_not_use_the_offer(keys, monkeypatch):
+    """Bought at 39.90 while the offer was off: the offer is still theirs."""
+    db = ladder()
+    buy(db, monkeypatch, "basic")
+    assert db.basic_offer_seats == []
+
+    db._batch("basic_t1_a")["enabled"] = True
+    assert checkout(db, "basic")["amount_sar"] == "9.80"
+
+
+def test_basic_offer_leaves_a_pro_seat_alone(keys, monkeypatch):
+    """The reason for the separate ledger: claiming in early_adopter_seats would
+    release a lapsed subscriber's seat as 'upgraded' and lose their price."""
+    db = basic_offer(sub("pro", source="payment", days_left=-1))
+    held = seat(db)
+    held.update(batch_id="pro_t2_a", plan_id="pro", price_tier=2, price_sar="59.90")
+
+    quote, result = buy(db, monkeypatch, "basic")
+
+    assert quote["amount_sar"] == "9.80" and result["granted"] is True
+    assert live_seats(db, USER) == [held]
+    assert db.basic_offer_seats[0]["user_id"] == USER
+
+
+def test_basic_offer_does_not_use_a_pro_tier(keys, monkeypatch):
+    db = basic_offer()
+    db.tables["users"][0]["profession_first_group"] = "legal"
+    buy(db, monkeypatch, "basic")
+    db.tables["user_subscriptions"][0]["expires_at"] = _iso(_now() - timedelta(days=1))
+
+    assert checkout(db, "pro")["amount_sar"] == "19.90"
+
+
+def test_basic_offer_sale_cannot_be_refunded(keys, monkeypatch):
+    db = basic_offer()
+    quote, _ = buy(db, monkeypatch, "basic")
+    row = db._payment(quote["payment_id"])
+
+    async def _never(ref, amount):
+        raise AssertionError("the provider must not be called")
+
+    monkeypatch.setattr(ps, "refund_at_provider", _never)
+    with pytest.raises(LunaHTTPException) as exc:
+        run(ps.refund_payment(db, USER, quote["payment_id"]))
+
+    assert exc.value.status_code == 409
+    assert exc.value.code is ErrorCode.PAYMENT_NOT_REFUNDABLE
+    assert exc.value.detail == ps.REFUND_BASIC_OFFER_NOT_REFUNDABLE_AR
+    assert row["status"] == "paid"
+
+    summary = ps.transaction_summary(row)
+    assert summary["refundable"] is False and summary["non_refundable"] is True
+
+
+def test_a_list_priced_basic_purchase_keeps_its_refund(keys):
+    db = basic_offer()
+    row = paid_row(db, plan_id="basic", amount="39.90")
+
+    summary = ps.transaction_summary(row)
+    assert summary["refundable"] is True and summary["non_refundable"] is False
+
+
+def test_a_dashboard_refund_leaves_the_offer_used(keys, monkeypatch):
+    """Only an operator can refund this sale. It stays once per user."""
+    db = basic_offer()
+    quote, _ = buy(db, monkeypatch, "basic")
+    row = db._payment(quote["payment_id"])
+
+    run(ps._mark_refunded(db, row, {"id": MOYASAR_ID, "status": "refunded"}))
+
+    assert len(db.basic_offer_seats) == 1
+    assert checkout(db, "basic")["amount_sar"] == "39.90"
+
+
+def test_basic_offer_closes_when_the_seats_are_gone(keys):
+    db = basic_offer()
+    db._batch("basic_t1_a")["seat_limit"] = 1
+    db.basic_offer_seats.append({
+        "seat_id": str(uuid.uuid4()), "user_id": OTHER, "payment_id": str(uuid.uuid4()),
+        "batch_id": "basic_t1_a", "price_sar": "9.80", "over_capacity": False,
+        "claimed_at": _iso(_now()),
+    })
+
+    assert checkout(db, "basic")["amount_sar"] == "39.90"
+    payload = run(ps.early_adopter_campaign_state(db))
+    assert "basic" not in payload["promo"]
+    assert payload["promo"]["pro"] == "59.90"
+
+
+def test_a_quote_open_when_the_last_seat_sold_is_honoured_and_stamped(keys, monkeypatch):
+    db = basic_offer()
+    quote = checkout(db, "basic")
+    db._batch("basic_t1_a")["seat_limit"] = 1
+    db.basic_offer_seats.append({
+        "seat_id": str(uuid.uuid4()), "user_id": OTHER, "payment_id": str(uuid.uuid4()),
+        "batch_id": "basic_t1_a", "price_sar": "9.80", "over_capacity": False,
+        "claimed_at": _iso(_now()),
+    })
+
+    pay(db, monkeypatch, quote["payment_id"], quote["amount_halalas"])
+
+    mine = next(s for s in db.basic_offer_seats if s["user_id"] == USER)
+    assert mine["over_capacity"] is True
+
+
+def test_a_failed_basic_claim_never_fails_the_purchase(keys, monkeypatch):
+    db = basic_offer()
+    quote = checkout(db, "basic")
+    original_rpc = db.rpc
+
+    def exploding(name, params):
+        if name == "claim_basic_offer_seat":
+            raise RuntimeError("postgrest exploded")
+        return original_rpc(name, params)
+
+    monkeypatch.setattr(db, "rpc", exploding)
+    result = pay(db, monkeypatch, quote["payment_id"], quote["amount_halalas"])
+
+    assert result["granted"] is True
+    assert db.tables["user_subscriptions"][0]["plan_id"] == "basic"
+
+
+def test_the_near_full_alert_counts_basics_own_ledger(keys, monkeypatch):
+    db = basic_offer()
+    db._batch("basic_t1_a")["seat_limit"] = 1
+    monkeypatch.setattr(ps, "_BATCH_NEAR_FULL_ALERTED", set())
+    buy(db, monkeypatch, "basic")
+
+    assert "basic_t1_a" in ps._BATCH_NEAR_FULL_ALERTED
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 14. Pro Plus + D12 (migration 225, `.claude/plans/pro_plus_tier_and_downgrade.md`)
+#
+# Model-level, like section 13: the rules are 225's and the model mirrors the
+# §8 contract written BEFORE the migration — re-verify against it once applied.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _launched(db):
+    """§3.5 launch switch: pro_plus_t1_a + max_t2_c on, the old Max offers off."""
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    db._batch("max_t2_c")["enabled"] = True
+    for b in ("max_t1_a", "max_t2_a", "max_t2_b"):
+        db._batch(b)["enabled"] = False
+    return db
+
+
+def _batch_seat(db, batch_id, *, claimed_days_ago=5, released_days_ago=None,
+                reason=None, days_left=30):
+    b = db._batch(batch_id)
+    row = {
+        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": str(uuid.uuid4()),
+        "claimed_at": _iso(_now() - timedelta(days=claimed_days_ago)),
+        "promo_ends_at": _iso(_now() + timedelta(days=days_left)),
+        "released_at": (_iso(_now() - timedelta(days=released_days_ago))
+                        if released_days_ago is not None else None),
+        "release_reason": reason, "over_capacity": False,
+        "batch_id": batch_id, "plan_id": b["plan_id"],
+        "price_tier": b["price_tier"], "price_sar": b["price_sar"],
+    }
+    db.early_adopter_seats.append(row)
+    return row
+
+
+def test_pro_plus_ships_dark_on_the_public_payload(keys):
+    """225 inserts pro_plus_t1_a disabled: nothing about Pro Plus is public."""
+    payload = run(ps.early_adopter_campaign_state(ladder()))
+    assert "pro_plus" not in payload["promo"] and "pro_plus" not in payload["months"]
+
+
+def test_a_priceless_pro_plus_is_never_public_even_with_its_batch_on(keys):
+    """225: promo_public_quote and promo_quote both skip a plan with no list
+    price — switching the batch on before the price cannot advertise it."""
+    db = ladder()
+    db._batch("pro_plus_t1_a")["enabled"] = True
+    next(p for p in db.tables["plans"] if p["plan_id"] == "pro_plus")["price_sar"] = None
+    payload = run(ps.early_adopter_campaign_state(db))
+    assert "pro_plus" not in payload["promo"]
+    assert db._quote(USER, "pro_plus") is None
+    assert db._quote(USER, "pro_plus", as_new=True) is None
+
+
+def test_the_launch_state_public_payload_gains_pro_plus(keys):
+    """After the launch switch: Pro 59.90 × 2, Pro Plus 99.90 × 2, Max 169.90 × 2
+    — the §8 contract's `promo` / `months` maps with a pro_plus key."""
+    payload = run(ps.early_adopter_campaign_state(_launched(ladder())))
+    assert payload == {"open": True,
+                       "promo": {"pro": "59.90", "pro_plus": "99.90", "max": "169.90"},
+                       "months": {"pro": 2, "pro_plus": 2, "max": 2}}
+
+
+def test_the_pro_plus_offer_is_for_everyone_once(keys):
+    """D3/D5: no profession gate, once per user — a used (here cancelled) Pro
+    Plus seat means the list price next time."""
+    db = _launched(ladder(profession="individual"))
+    first = checkout(db, "pro_plus")
+    assert first["amount_sar"] == "99.90"
+    assert first["promo"] == {"price_sar": "99.90", "months": 2, "list_sar": "149.90"}
+
+    _batch_seat(db, "pro_plus_t1_a", released_days_ago=0, reason="cancelled")
+    assert checkout(db, "pro_plus")["amount_sar"] == "149.90"
+
+
+@pytest.mark.parametrize(
+    "reason, claimed_days_ago, expected",
+    [
+        ("upgraded", 10, "59.90"),      # upgrade inside the first period: NOT used
+        ("upgraded", 35, "94.90"),      # upgrade after day 30: used
+        ("downgraded", 10, "94.90"),    # a downgrade always uses it
+        ("cancelled", 10, "94.90"),     # so does a cancellation
+    ],
+    ids=["upgraded_day_10", "upgraded_day_35", "downgraded", "cancelled"],
+)
+def test_d12_what_counts_as_using_an_offer(keys, reason, claimed_days_ago, expected):
+    """D12 (owner 2026-11-20): an upgrade inside the offer's first charging
+    period (30 days from the claim) does not use it; after that it does, and a
+    downgrade or a cancellation always does. The refund rule (O1) is unchanged
+    and pinned by the section-13 quote matrix."""
+    db = ladder(profession="individual")
+    _batch_seat(db, "pro_t2_a", claimed_days_ago=claimed_days_ago,
+                released_days_ago=0, reason=reason)
+    assert checkout(db, "pro")["amount_sar"] == expected
+
+
+def test_d12_an_upgraded_seat_without_a_claim_date_stays_counted(keys):
+    """SQL compares released_at < claimed_at + 30 days; a NULL claimed_at makes
+    that NULL, i.e. the seat is NOT excused."""
+    db = ladder(profession="individual")
+    s = _batch_seat(db, "pro_t2_a", released_days_ago=0, reason="upgraded")
+    s["claimed_at"] = None
+    assert checkout(db, "pro")["amount_sar"] == "94.90"
+
+
+def test_a_claim_that_supersedes_a_higher_plan_seat_releases_it_downgraded(keys, monkeypatch):
+    """§8 contract item 3: a lapsed Max seat holder buying Pro Plus at the offer
+    — the claim supersedes the Max seat as 'downgraded' (a downgrade, so the Max
+    tier counts as used), not 'upgraded'."""
+    db = _launched(ladder(sub("max", source="payment", days_left=-2), profession="individual"))
+    max_seat = _batch_seat(db, "max_t2_c", claimed_days_ago=32, days_left=28)
+
+    quote, result = buy(db, monkeypatch, "pro_plus")
+    assert quote["amount_sar"] == "99.90" and result["granted"] is True
+    assert max_seat["release_reason"] == "downgraded"
+    assert max_seat["released_by_payment_id"] == quote["payment_id"]
+    assert db._tier_used(USER, "max", 2) is True
+    assert [s["batch_id"] for s in live_seats(db, USER)] == ["pro_plus_t1_a"]
+
+    # …and refunding that payment gives the Max seat back (V5, 'downgraded'
+    # alike with 'upgraded' since 226).
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"], status="refunded",
+                                             amount=9990))
+    run(ps.handle_webhook_event(db, _event(quote["payment_id"], event="payment_refunded")))
+    assert max_seat["released_at"] is None and max_seat["release_reason"] is None
+    assert [s["batch_id"] for s in live_seats(db, USER)] == ["max_t2_c"]
+
+
+def test_the_release_accepts_downgraded(keys):
+    """§8 contract item 4 — and the wrapper passes it through."""
+    db = ladder()
+    _batch_seat(db, "max_t2_c")
+    assert ss.release_early_adopter_seat(
+        db, USER, reason=ss.RELEASE_REASON_DOWNGRADED, plan_id="max") is True
+    assert db.early_adopter_seats[0]["release_reason"] == "downgraded"
+
+
+def test_a_downgraded_release_never_takes_the_current_plans_seat(keys):
+    """226 (S2): called after grant_plan, a live seat on the plan the user is on
+    NOW is the new term's own — left alone."""
+    db = ladder(sub("pro_plus", source="payment", days_left=30))
+    seat = _batch_seat(db, "pro_plus_t1_a")
+    assert ss.release_early_adopter_seat(
+        db, USER, reason=ss.RELEASE_REASON_DOWNGRADED, plan_id="max") is False
+    assert seat["released_at"] is None

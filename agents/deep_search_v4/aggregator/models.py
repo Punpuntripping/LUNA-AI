@@ -49,6 +49,9 @@ class Reference(BaseModel):
         # against the wrong arm of the frontend union (a SILENT one).
         "article_full",        # one مادة, domain='articles'
         "regulation_summary",  # a whole نظام, domain='regulation_docs'
+        # An official judicial principle (مبدأ قضائي), domain='principles'
+        # (plan official_principles_refs.md §3.5).
+        "official_principle",
     ] = Field(description='Type of source')
     regulation_title: str = Field(description="Parent regulation name (Arabic)")
     article_num: Optional[str] = Field(
@@ -74,7 +77,7 @@ class Reference(BaseModel):
         description=(
             "Ref id -- reg:{chunks_v2.id} | compliance:{sha1} | case:{case_ref} "
             "| circular:{circulars.id} | article:{articles_v2.id} "
-            "| regdoc:{regulations_v2.id}"
+            "| regdoc:{regulations_v2.id} | principle:{official_principles.id}"
         ),
     )
     domain: Literal[
@@ -86,8 +89,9 @@ class Reference(BaseModel):
         # ref_id prefix is distinct per domain because `reg:` hard-assumes a
         # chunks_v2.id: a regulations_v2/articles_v2 uuid smuggled in under it
         # inserts cleanly and then renders a dead stub, with zero errors.
-        "articles",          # articles_v2 — ONE مادة
+        "articles",          # articles_v2 — ONE مادة (also deep_search's Art. 40 pin)
         "regulation_docs",   # regulations_v2 — the WHOLE نظام ('regulations' is a CHUNK)
+        "principles",        # official_principles — ONE مبدأ قضائي, from either executor
     ] = Field(
         default="regulations",
         description="Which executor / family produced this reference",
@@ -122,7 +126,18 @@ class Reference(BaseModel):
     )
     entity_name: str = Field(
         default="",
-        description="Resolved court/entity Arabic name (cases domain)",
+        description=(
+            "Resolved court/entity Arabic name (cases domain); the issuing "
+            "body full names joined «، » (principles domain)"
+        ),
+    )
+    decision_line: str = Field(
+        default="",
+        description=(
+            "Principles domain only: the decisions that issued the principle — "
+            "«القرار 162/5 بتاريخ 24/3/1415هـ», several joined « · ». Latin "
+            "digits. Empty for every other domain"
+        ),
     )
     # -- Citation identifiers (cases domain) --------------------------------
     # NOT shown on the reference card — the card's title is the ruling's
@@ -187,6 +202,11 @@ class Reference(BaseModel):
             return f"{self.regulation_title} — مادة {self.article_num}"
         if self.source_type == "section" and self.section_title:
             return f"{self.regulation_title} — {self.section_title}"
+        if self.source_type == "official_principle":
+            # «المبدأ رقم 2 — الأصول والقواعد — الهيئة القضائية العليا»: the
+            # body alone (regulation_title) does not tell two principles apart.
+            parts = [p for p in (self.title, self.regulation_title) if p]
+            return " — ".join(parts)
         return self.regulation_title
 
 
@@ -218,6 +238,22 @@ class AggregatorLLMOutput(BaseModel):
     confidence: Literal["high", "medium", "low"] = Field(
         description="LLM self-assessed confidence in synthesis"
     )
+
+
+class FileRef(BaseModel):
+    """One part of the user's own file the answer points at (aggregator_file_refs.md
+    §4.4, D11–D12). Built by CODE after the run from the ``[F1·S7]`` / ``[F1]`` tags
+    the aggregator wrote in ``synthesis_md`` — never part of the LLM's schema. Ids
+    and positions only: the publisher reads the real titles and descriptions from
+    the stored rows (§4.8). Field names follow ``workspace_item_file_refs``."""
+
+    n: int = Field(description="Order of first mention in synthesis_md, 1-based")
+    ref_id: str = Field(description='Canonical ref: "F1.S7" (a section) or "F1" (a whole document)')
+    item_id: str = Field(description="The attachment's workspace_items.item_id")
+    wi_seq: int = Field(description="The attachment's WI number in the conversation")
+    section_seq: Optional[int] = Field(default=None, description="attachment_segments.seq; None = whole document")
+    char_start: Optional[int] = Field(default=None, description="Where the section starts in the file's text")
+    char_end: Optional[int] = Field(default=None, description="Where the section ends in the file's text")
 
 
 class AggregatorOutput(BaseModel):
@@ -259,6 +295,22 @@ class AggregatorOutput(BaseModel):
     ref_to_sub_queries: dict[int, list[int]] = Field(
         default_factory=dict,
         description="Reference.n -> sorted list of 0-based sub_query indices that produced it",
+    )
+    # Regulation supersession. Set only when a <transitions> block fed a real
+    # synthesis. Goes to the chat message alone, never into ``synthesis_md``:
+    # the workspace item already says this in the aggregator's own words.
+    transition_line: str = Field(
+        default="",
+        description="Fixed sentence for the chat message; empty with no transition",
+    )
+    # The user's file sections the answer cites (aggregator_file_refs.md §4.4).
+    # Code-side only: excluded from every dump so a run with the flag off — or
+    # with no tag — serialises exactly as before. The publisher reads it off the
+    # object and writes workspace_item_file_refs.
+    file_refs: list[FileRef] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Resolved [F1·S7] / [F1] tags, in order of first mention",
     )
 
 
@@ -348,6 +400,11 @@ class AggregatorInput:
     # after the planner emits decision.context_labels. The bundle reaches the
     # aggregator user message (rendered before <references>) — NOT any reranker.
     context_blocks: list[ContextBlock] = field(default_factory=list)
+    # The documents its case_document blocks numbered (aggregator_file_refs.md
+    # §4.2) — ``deep_search_v4.shared.case_documents.FileRefDoc``. Never rendered:
+    # the runner resolves the tags in ``synthesis_md`` against it. Empty = no
+    # file refs this turn.
+    file_ref_docs: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # ``Literal`` on a dataclass field is type-hint only -- not enforced at

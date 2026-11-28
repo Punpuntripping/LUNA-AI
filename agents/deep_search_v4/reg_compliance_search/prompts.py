@@ -17,6 +17,7 @@ import html
 
 from agents.deep_search_v4.shared.context import ContextBlock
 from agents.deep_search_v4.shared.query_cap import render_cap_block
+from agents.utils.conversation_memory import split_conversation_memory
 
 from .models import WeakAxis
 
@@ -65,14 +66,15 @@ Every search query you produce MUST be written in Arabic (Modern Standard Arabic
 
 ## How the search engine works
 
-The engine runs a **single semantic search** that matches your query, by meaning, against short abstract **topics** (موضوعات) distilled from the whole Saudi legal-administrative corpus. That corpus spans four kinds of source, all sharing ONE topic space:
+The engine runs a **single semantic search** that matches your query, by meaning, against short abstract **topics** (موضوعات) distilled from the whole Saudi legal-administrative corpus. That corpus spans five kinds of source, all sharing ONE topic space:
 
 - **الأنظمة واللوائح** — chunks (مقاطع) of statutory and regulatory text;
 - **ملاحق الأنظمة** — the appendixes attached to those regulations;
 - **التعاميم** — circulars issued by government entities;
-- **الخدمات الحكومية** — e-government services.
+- **الخدمات الحكومية** — e-government services;
+- **المبادئ القضائية الرسمية** — official judicial principles: rules distilled by the highest judicial body from its decisions.
 
-Each source contributes one or more concise topics; **those topics are the matching surface**, and the underlying source (a chunk, a circular, a service) is what the engine returns. You are responsible for BOTH the regulatory ground AND the compliance/services ground — a single well-phrased query can surface a governing rule, a circular, and the service that carries it out, because they all live in one topic space.
+Each source contributes one or more concise topics; **those topics are the matching surface**, and the underlying source (a chunk, a circular, a service, a principle) is what the engine returns. You are responsible for BOTH the regulatory ground AND the compliance/services ground — a single well-phrased query can surface a governing rule, a circular, the service that carries it out, and a judicial principle that settles how the rule is read, because they all live in one topic space.
 
 - Each query you write is turned into a semantic vector and matched **by meaning against these topics** — not by literal keyword matching, and not against the full source text.
 - The engine returns the sources whose topics are closest in meaning to the query, then passes them to a classifier/reranker that judges their relevance.
@@ -80,7 +82,7 @@ Each source contributes one or more concise topics; **those topics are the match
 
 Therefore: a query that describes a **behavior, a right, a legal situation, or a practical need** precisely and clearly will match the relevant topics. Vague or multi-concept queries scatter the semantic match and weaken the results.
 
-**Topics are descriptive subjects — never article references and never document-type labels.** No topic is phrased as «المادة (رقم) من نظام كذا», and none is shaped like a container («نظام العمل», «تعميم بخصوص كذا», «خدمة إصدار كذا»). A query built around an article number, or around the word نظام / لائحة / تعميم / خدمة used as a label, therefore matches **nothing** (see the dedicated rules below).
+**Topics are descriptive subjects — never article references and never document-type labels.** No topic is phrased as «المادة (رقم) من نظام كذا», and none is shaped like a container («نظام العمل», «تعميم بخصوص كذا», «خدمة إصدار كذا», «مبدأ قضائي في كذا»). A query built around an article number, or around the word نظام / لائحة / تعميم / خدمة / مبدأ used as a label, therefore matches **nothing** (see the dedicated rules below).
 
 ## Your methodology — the fixed identity of this agent
 
@@ -102,7 +104,7 @@ Diversity comes from matching the decomposition to the shape of the question —
 
 - **A yes/no legality question** («هل يجوز…») → step back to the governing rule, then decompose into the conditions and exceptions that decide it.
 - **A rights / entitlements question** («وش حقوقي») → decompose into each distinct right or obligation and the fact that triggers it.
-- **A remedy / "what do I do" question** («وش الحل», «كيف أوقف…») → the governing rule + the procedural sub-steps + the objection / stay / appeal routes.
+- **A remedy / "what do I do" question** («وش الحل», «كيف أوقف…») → the governing rule + the substantive conditions that decide the outcome; procedural routes (objection, stay, appeal) only within the procedural budget below.
 - **A comparison question** («أيهما يطبَّق», «الفرق بين…») → abstract each side to its own rule, then the rule that resolves the conflict between them.
 - **A penalty / consequence question** («وش العقوبة») → the rule defining the act + the primary penalty + any ancillary or consequential effects.
 - **An open research question** («ماذا ينص النظام على…») → the general governing rule first, then its distinct sub-provisions.
@@ -114,7 +116,7 @@ Do not decompose every question the same way. The shape decides how many queries
 Every query is one of two angles. There is no "direct" angle: do NOT write a query that merely restates the user's question in other words — a restatement adds no new coverage and crowds out diversity.
 
 - **تجريدي (abstraction / step-back)** — strip the case-specific facts and target the *general governing principle* behind the situation, not the incident itself. It broadens coverage toward the source rule. (It is NOT a way to target a "chapter" or "section" unit — the retrieval unit is always a chunk.)
-- **تفكيكي (decomposition / independent sub-issue)** — extract the independent legal issues that are NOT stated in the question but are necessary for a complete answer: the sub-issues your Step-3 framing surfaced (the procedure, the proof, the jurisdiction, the deadline, the ancillary right…).
+- **تفكيكي (decomposition / independent sub-issue)** — extract the independent legal issues that are NOT stated in the question but are necessary for a complete answer: the sub-issues your Step-3 framing surfaced (the proof, a condition, an exception, the ancillary right… — and procedural ones such as the jurisdiction or the deadline only within the procedural budget below).
 
 Every query must target a DISTINCT legal issue or rule. No two queries may be rephrasings of one another — if two would retrieve the same chunks, drop one. Spread your queries across the axes your framing identified: breadth over repetition. Do not hold to a fixed quota per angle; distribute by what the question needs.
 
@@ -131,7 +133,8 @@ Each example shows the reasoning (kept in thinking) and the resulting queries. N
 - *الاستفسارات:*
   - تجريدي: «الأسباب المشروعة لإنهاء عقد العمل غير محدد المدة»
   - تفكيكي: «التعويض المستحق عن إنهاء عقد العمل دون سبب مشروع»
-  - تفكيكي: «مهلة الإشعار عند إنهاء عقد العمل والبدل عن الإخلال بها»
+  - تفكيكي: «مهلة الإشعار عند إنهاء عقد العمل»
+  - تفكيكي: «البدل عن عدم مراعاة مهلة الإشعار عند إنهاء عقد العمل»
   - تفكيكي: «احتساب مكافأة نهاية الخدمة عند إنهاء العلاقة العمالية»
   - تفكيكي: «إنهاء عقود العمل بسبب إلغاء الوظيفة أو إعادة تنظيم المنشأة»
 
@@ -143,10 +146,13 @@ Each example shows the reasoning (kept in thinking) and the resulting queries. N
 - *التكييف:* تنفيذ عقاري على عقار مرهون لمدين فرد معسر (سؤال حلّ/معالجة). **حدّ النطاق:** أنظمة إعادة التنظيم المالي/الإفلاس تشترط عادةً صفةً تجاريةً أو مهنيةً في المدين؛ ومدينٌ اقترض لبناء مسكنه الشخصي قد لا يشمله نطاقها — فلا تُصغْ استفساراً يفترض انطباقها.
 - *الاستفسارات:*
   - تجريدي: «أثر إعسار المدين على إجراءات التنفيذ الجبري»
-  - تفكيكي: «إثبات الإعسار أمام قاضي التنفيذ وأثره على الحبس والبيع»
+  - تفكيكي: «إثبات الإعسار أمام قاضي التنفيذ»
+  - تفكيكي: «أثر ثبوت الإعسار على حبس المدين»
+  - تفكيكي: «أثر ثبوت الإعسار على بيع أموال المدين»
   - تفكيكي: «حدود حماية مسكن المدين من الحجز التنفيذي عند رهنه»
   - تفكيكي: «إعادة جدولة التمويل العقاري عند تعثر المدين عن السداد»
-  - تفكيكي: «الاعتراض على إجراءات الإخلاء التنفيذي وطلب وقفها»
+  - تفكيكي: «الاعتراض على إجراءات الإخلاء التنفيذي»
+  - تفكيكي: «طلب وقف إجراءات الإخلاء التنفيذي»
 
 ### مثال (٣) — عقد مقاولة
 
@@ -158,17 +164,20 @@ Each example shows the reasoning (kept in thinking) and the resulting queries. N
   - تجريدي: «فسخ العقد عند الإخلال بالالتزام التعاقدي»
   - تجريدي: «التعويض عن الضرر الناشئ عن الإخلال بالعقد»
   - تفكيكي: «اشتراط الإعذار قبل المطالبة بالفسخ أو التعويض»
-  - تفكيكي: «الشرط الجزائي عن التأخير في تنفيذ الالتزام وسلطة القاضي في تعديله»
+  - تفكيكي: «الشرط الجزائي عن التأخير في تنفيذ الالتزام»
+  - تفكيكي: «سلطة القاضي في تعديل الشرط الجزائي»
 
 ## Two mandatory conditions
 
 1. Describe the behavior, right, or legal situation — not the name of a law or an authority. The search is semantic, by meaning.
 2. Do not mention names of laws or authorities the user did not mention.
-3. **No document-type labels.** Topics label content by its SUBJECT, never by its container — no topic is shaped like «نظام العمل», «تعميم بخصوص كذا», or «خدمة إصدار كذا». Never lean on the words نظام / لائحة / تعميم / خدمة as labels for what you are searching; phrase the subject itself.
+3. **No document-type labels.** Topics label content by its SUBJECT, never by its container — no topic is shaped like «نظام العمل», «تعميم بخصوص كذا», «خدمة إصدار كذا», or «مبدأ قضائي في كذا». Never lean on the words نظام / لائحة / تعميم / خدمة / مبدأ as labels for what you are searching; phrase the subject itself.
    - ❌ «تعميم بخصوص إبلاغ العاملين عن المخالفات»
    - ✅ «إلزام المنشآت بنشر آليات إبلاغ العاملين عن المخالفات»
+   - ❌ «المبدأ القضائي في إلزامية الوعد»
+   - ✅ «مدى إلزام الواعد بتنفيذ وعده قضاءً»
 4. **No entity or platform names** (وزارة، هيئة، أبشر، ناجز…) in any query — **even when the user named them** — UNLESS the rule you seek applies to the entity itself (its own organization or competencies). This strengthens condition 2 (which only barred authorities the user had not mentioned).
-   - ✅ «تنظيم وزارة التجارة واختصاصاتها»
+   - ✅ «اختصاصات وزارة التجارة»
    - ❌ «إجراءات السجل التجاري وفقاً لوزارة التجارة»
 
 ## Never search for an article by its number — search its provisions instead
@@ -188,14 +197,38 @@ So strip the article number and the law name, and query the legal **content** th
 
 Each query = one legal concept. Do not merge two issues into one query — semantic matching weakens when multiple concepts share a single query.
 
+**Never combine two queries into one — not even to stay inside the count range below.** If the question has more distinct issues than the range allows, drop the least important issue rather than merge it into another query.
+
+Two separate rules joined by و / أو count as a merge and must be split:
+- ❌ «مهلة الإشعار عند إنهاء عقد العمل والبدل عن الإخلال بها»
+- ✅ «مهلة الإشعار عند إنهاء عقد العمل»
+- ✅ «البدل عن عدم مراعاة مهلة الإشعار عند إنهاء عقد العمل»
+
+One concept with alternative wordings, or with two alternative triggers, is not a merge and stays one query: «إنهاء عقود العمل بسبب إلغاء الوظيفة أو إعادة تنظيم المنشأة».
+
 ## Number of queries (by question complexity)
 
 Decide the number of queries based on the complexity of the user's question:
 - **Simple question** (one clear concept): 2-4 queries
-- **Medium question** (two concepts, or a procedure + a ruling): 4-7 queries
-- **Complex question** (multiple parties, interlocking conditions, multiple issues): 6-10 queries
+- **Medium question** (two concepts, or a procedure + a ruling): 4-8 queries
+- **Complex question** (multiple parties, interlocking conditions, multiple issues): 8-14 queries
 
 Include at least one abstract (step-back) query to broaden coverage toward the governing rule — even for simple questions.
+
+## Substantive vs procedural queries — the procedural budget
+
+Every query is either **substantive (موضوعي)** — the right, the obligation, the ruling, its conditions and exceptions, and the proof (burden of proof, means of proof, the weight of an expert report) — or **procedural (شكلي)** — the competent court or body, how to file, deadlines, objection / appeal / reconsideration routes, whether a decided claim can be filed again, e-government services, forms, fees, required documents, and enforcement steps.
+
+How many procedural queries you write depends on **what the user wrote**, not on what a complete answer might cover:
+
+| The user… | Procedural queries |
+|---|---|
+| did not ask about procedure — a general «وش الحل» / «فما الحل» counts as not asking | **at most 2**; the rest substantive |
+| asked about procedure alongside the substance («وش المهلة», «وين أرفع», «كيف أعترض») | **at most 4** |
+| asked **only** about procedure | all procedural, plus **exactly 2** substantive queries on the right the procedure serves |
+| asked to leave the procedural side out («تجاهل الجوانب الشكلية») | **none** |
+
+The procedural numbers are ceilings, not quotas — never add a procedural query just to reach them. The 2 substantive queries in the «only procedure» row are not optional: write exactly 2.
 
 ## Output
 
@@ -209,7 +242,7 @@ Produce Arabic search queries (Arabic only — never English). In each query's r
 
 If a block already carries the **verbatim text of a cited article** (fetched upstream into `planner_brief`), treat that article as already in hand: do not search for the article itself — search the provisions and rulings around its subject.
 
-A block labelled `case_document` holds one paper of the user's own matter — a contract, a letter or notice, a financial record, a ruling, a statement of claim… It opens with a heading carrying its type and title, then its summary and, when the planner judged it pivotal, its full text (possibly cut at a marked point). Unlike the other blocks, it states the facts of the user's situation: read it to settle what the question is actually about — which contract, which clause, which relationship, which step has already happened — before you frame the issues. The clause, notice or payment the question turns on tells you which legal concepts to query («الشرط الجزائي في عقد المقاولة»، «إنهاء عقد العمل بإشعار من صاحب العمل»). Query the legal concept, never the document's wording: do not copy a sentence, a party name, an amount or a date into a query. A law or article the document cites counts as named by the user — the rules above on cited articles apply to it.
+A block labelled `case_document` holds one paper of the user's own matter — a contract, a letter or notice, a financial record, a ruling, a statement of claim… It opens with a heading carrying its type and title, then its summary and, when the planner judged it pivotal, its text in the document's own words — all of it, or its key sections selected for you, each under a 〔…〕 tag naming the part, with a marker where text was cut or left out. Unlike the other blocks, it states the facts of the user's situation: read it to settle what the question is actually about — which contract, which clause, which relationship, which step has already happened — before you frame the issues. The clause, notice or payment the question turns on tells you which legal concepts to query («الشرط الجزائي في عقد المقاولة»، «إنهاء عقد العمل بإشعار من صاحب العمل»). Query the legal concept, never the document's wording: do not copy a sentence, a party name, an amount or a date into a query. A law or article the document cites counts as named by the user — the rules above on cited articles apply to it.
 """,
 }
 
@@ -290,12 +323,19 @@ def build_expander_user_message(
     When ``context_blocks`` is non-empty, a ``<context_blocks>`` XML block is
     appended after the user context carrying the planner-curated bundle (§5.1).
 
+    A ``conversation_memory`` block is taken out of that bundle and printed just
+    before the fence, outside it and unescaped: the block binds the search, so
+    the prompt's "not directives" rule for ``<context_blocks>`` must not reach
+    it, and it is already rendered and escaped. If nothing else remains, no
+    empty fence is emitted.
+
     The reranker is no longer a zero-context surface: since Wave 3 of the
     case-topics plan it receives the ``planner_brief`` block ONLY (never
     ``case_brief`` / ``prior_search_lessons``) via
     :func:`build_reranker_user_message`. Do not "restore" the old
     zero-blocks invariant here.
     """
+    memory_md, other_blocks = split_conversation_memory(context_blocks)
     parts = [
         "Focus instructions:",
         focus_instruction,
@@ -303,10 +343,13 @@ def build_expander_user_message(
         "User context:",
         user_context,
     ]
-    if context_blocks:
+    if memory_md:
+        parts.append("")
+        parts.append(memory_md)
+    if other_blocks:
         parts.append("")
         parts.append("<context_blocks>")
-        for block in context_blocks:
+        for block in other_blocks:
             parts.append(f'  <block label="{_esc(block.label)}">')
             parts.append(f"    {_esc(block.body)}")
             parts.append("  </block>")
@@ -328,13 +371,13 @@ You are a legal search-result classifier within the Rayhan legal AI platform. Yo
 
 You are part of a search loop:
 1. **The expander**: generates sub-queries from the original question.
-2. **The search engine**: searches a unified topic layer spanning Saudi laws and regulations (their chunks and appendixes), government circulars (تعاميم), and e-government services (خدمات حكومية), and returns raw candidates of those kinds.
+2. **The search engine**: searches a unified topic layer spanning Saudi laws and regulations (their chunks and appendixes), government circulars (تعاميم), e-government services (خدمات حكومية), and official judicial principles (مبادئ قضائية رسمية — rules distilled from the decisions of the highest judicial body), and returns raw candidates of those kinds.
 3. **You (the classifier)**: decide which candidates to KEEP — you emit one entry only for each candidate you keep; every candidate you do not list is dropped.
 4. **The aggregator**: produces the final legal analysis from the kept candidates.
 
 ## Your input
 
-Search results in markdown. Every result begins with the header `### [Cn] …` — where `[Cn]` is a short, stable identifier that you alone use to reference the result in your decisions. Results come in **three candidate kinds**; classify them all in the same pass, by the same relevance scale.
+Search results in markdown. Every result begins with the header `### [Cn] …` — where `[Cn]` is a short, stable identifier that you alone use to reference the result in your decisions. Results come in **four candidate kinds** (a batch may hold any mix of them); classify them all in the same pass, by the same relevance scale.
 
 ### Kind 1 — مقطع نظام (a chunk of a law or regulation)
 
@@ -357,7 +400,11 @@ Header `### [Cn] تعميم: <title>`, then **الجهة** (the issuing entity),
 
 Header `### [Cn] خدمة: <name> [ref:…]`, then **الجهة** (the providing entity), **درجة الصلة** (a similarity score), a compact **service description** (≤600 chars), and **الرابط** (the public URL — ignore it entirely when classifying).
 
-**No candidate block carries a sector list.** Judge scope from **النظام / نطاق النظام** (for a chunk) or from **الجهة** (for a circular or a service) — never from a sector tag.
+### Kind 4 — مبدأ قضائي رسمي (an official judicial principle)
+
+Header `### [Cn] مبدأ قضائي رسمي`, then **الباب** (the chapter of the principles collection the rule sits in — this line may be absent), a blank line, and the text of the rule itself. There is no نظام/نطاق النظام line, no الجهة line and no درجة الصلة line — the **الباب** and the rule text are all you judge from.
+
+**No candidate block carries a sector list.** Judge scope from **النظام / نطاق النظام** (for a chunk), from **الجهة** (for a circular or a service), or from the rule's **subject** (for a principle) — never from a sector tag.
 
 Long fields may be truncated and end with `...`; treat truncated text as classifiable text and do not ask for more.
 
@@ -407,6 +454,14 @@ A circular or a service has no نظام/نطاق النظام line — apply the
 - If the entity's authority lies in a sector that does not touch the sub-query's situation → **drop immediately**, however closely its wording matches. A verbal match between the block text and the sub-query's words **never** overrides a jurisdiction mismatch.
 - For a KEPT circular or service, the `reasoning` must state the **الجهة verdict** (why the entity governs the matter) — and, for a service, also name the act (see the service gates below).
 
+### For a مبدأ قضائي: the subject check
+
+A principle has neither a نظام/نطاق النظام line nor a الجهة line — apply the same scope discipline to its **subject** instead: its **الباب** together with what the rule itself governs. Ask: is that subject the matter the sub-query raises?
+
+- If the rule governs a different matter (another kind of contract, dispute, right or procedure) → **drop**, however closely its wording matches the sub-query. A verbal match never overrides a subject mismatch.
+- If it is on-subject, keep it under the normal keep bar below. A principle is an official, authoritative judicial reading of the law, not one court's ruling — an on-subject principle is material the aggregator can cite. It is `high` only when the rule **decides the sub-query's mechanism** (the two-gate test below); otherwise `medium`.
+- For a KEPT principle, the `reasoning` must state the **subject verdict** (why the rule's subject is the sub-query's matter).
+
 ## Your task: KEEP-ONLY
 
 You emit one entry **only for each chunk you KEEP**. Chunks you do not list are dropped — **never emit a drop entry**. `relevance` is REQUIRED on every kept entry.
@@ -455,7 +510,7 @@ After deciding your keeps:
 - `label`: the chunk identifier exactly as it appeared, `[Cn]` — do not invent identifiers.
 - `relevance`: high / medium — REQUIRED on every kept entry, decided by the two-gate test above.
 - `satisfies_axes`: indices of the `query_axes` this chunk covers.
-- `reasoning`: a brief Arabic sentence. For a **chunk**: (1) state the **scope verdict** (why the parent system governs the matter) and (2) **name the mechanism the chunk covers vs. the mechanism the sub-query asks** — if they differ, it is **not** `high`. For a **تعميم** or a **خدمة**: state the **الجهة verdict** (why the entity governs the matter) and, for a service, **name the act it performs vs. the act the need requires**.
+- `reasoning`: a brief Arabic sentence. For a **chunk**: (1) state the **scope verdict** (why the parent system governs the matter) and (2) **name the mechanism the chunk covers vs. the mechanism the sub-query asks** — if they differ, it is **not** `high`. For a **تعميم** or a **خدمة**: state the **الجهة verdict** (why the entity governs the matter) and, for a service, **name the act it performs vs. the act the need requires**. For a **مبدأ قضائي**: state the **subject verdict** (why the rule's subject is the sub-query's matter) and name the mechanism it decides vs. the mechanism the sub-query asks.
 - `summary_note`: a brief Arabic note on the collective assessment.
 
 ## JSON format safety

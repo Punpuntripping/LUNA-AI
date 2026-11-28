@@ -34,6 +34,12 @@ import { BlogChips } from "@/components/chat/BlogChip";
 import { LibraryItemChips } from "@/components/chat/LibraryItemChip";
 import { TemplateChip } from "@/components/chat/TemplateChip";
 import { ComposerPlusMenu } from "@/components/chat/ComposerPlusMenu";
+import { QuotaUpgradeDialog } from "@/components/chat/QuotaUpgradeDialog";
+import {
+  FREE_OCR_PAGES,
+  freeTrialOcrPages,
+} from "@/components/promo/free-trial-content";
+import { useFreeTrialStore } from "@/stores/free-trial-store";
 // Chat-depth analytics (product_analytics §3b). Fire-and-forget, individually
 // guarded inside the tracker — a tracking failure must never block a send (T9).
 import {
@@ -48,7 +54,18 @@ import {
   runResumableUpload,
   type ImperativeUploadHandle,
 } from "@/hooks/use-resumable-upload";
+import { fileKeys, useFilesEnabled } from "@/hooks/use-files";
+import { useFileMatchQueue } from "@/hooks/use-file-match-queue";
+import { FileMatchDialog } from "@/components/files/FileMatchDialog";
+import {
+  fileMatchRequestFor,
+  planMatchedUpload,
+  replacedUploadCleanup,
+  type FileMatch,
+  type FileMatchDecision,
+} from "@/lib/contracts";
 import type {
+  LibraryFilePick,
   LibraryItemRef,
   PendingBlog,
   PendingFile,
@@ -87,7 +104,11 @@ const COMPOSER_SAFE_AREA = "pb-[calc(0.75rem+env(safe-area-inset-bottom))]";
 
 const MAX_CHARS = 10_000;
 const MAX_FILES = 5;
-const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
+// Chat attachments up to 250 MB (ocr_page_budget.md §10): OCR cuts out only
+// the pages it reads, so Mistral's 50 MB limit no longer applies to the file.
+// Matches upload_session_service.ATTACHMENT_MAX_FILE_SIZE and the `documents`
+// bucket limit (migration 217).
+const MAX_FILE_SIZE = 250 * 1024 * 1024;
 const ACCEPTED_TYPES = ["application/pdf", "image/png", "image/jpeg"];
 // Blog paste-chips (blog_import plan §D4): max pasted blogs held in the
 // composer at once. A blog token is 32 lowercase hex chars.
@@ -128,6 +149,14 @@ export function ChatInput({
   // can abort the matching tus upload. The handle is dropped once the
   // upload terminates (completed/failed/cancelled).
   const uploadHandlesRef = useRef<Map<string, ImperativeUploadHandle>>(new Map());
+  // «الملفات» same-file approval (my_files.md §3.8, D12) — all of it inert
+  // unless the feature is on for this user. `replacedRef`: chips the user
+  // pointed at an EXISTING item («استخدام الموجود»), whose new upload must be
+  // cleaned up whenever its next event lands. `closedKeysRef`: chips already
+  // sent — a match answer landing after the send never opens the popup.
+  const filesEnabled = useFilesEnabled();
+  const replacedRef = useRef<Set<string>>(new Set());
+  const closedKeysRef = useRef<Set<string>>(new Set());
   const qc = useQueryClient();
   const router = useRouter();
   // The ONE shared demo conversation is read-only for everyone (D2). Every
@@ -171,6 +200,87 @@ export function ChatInput({
   );
   const pendingTemplate = useChatStore((s) => s.pendingTemplate);
   const setPendingTemplate = useChatStore((s) => s.setPendingTemplate);
+
+  // The new upload of a replaced chip left something behind: cancel its
+  // session, or delete its finished item. Then refresh the pane and «الملفات»
+  // so no orphan shows. Best-effort — a failure leaves what is there today.
+  const cleanUpReplacedUpload = useCallback(
+    (
+      pendingId: string,
+      cleanup: "none" | "cancel_upload" | "delete_new_item",
+      newItemId: string | null,
+    ) => {
+      const refresh = () => {
+        if (conversationId) {
+          void qc.invalidateQueries({
+            queryKey: workspaceKeys.byConversation(conversationId),
+          });
+        }
+        // The library list only — never the once-per-session status query.
+        void qc.invalidateQueries({ queryKey: fileKeys.list() });
+      };
+      if (cleanup === "cancel_upload") {
+        const handle = uploadHandlesRef.current.get(pendingId);
+        uploadHandlesRef.current.delete(pendingId);
+        if (handle) handle.cancel();
+        else if (newItemId) {
+          workspaceApi.cancelAttachment(newItemId).catch(() => undefined);
+        }
+        // The cancel call itself runs inside the handle; refresh once it has
+        // had time to land as well as now.
+        refresh();
+        window.setTimeout(refresh, 1500);
+      } else if (cleanup === "delete_new_item" && newItemId) {
+        workspaceApi.delete(newItemId).catch(() => undefined).finally(refresh);
+      }
+    },
+    [conversationId, qc],
+  );
+
+  // One answer from the approval popup, applied to one chip. The decision is
+  // `planMatchedUpload` (lib/contracts/files.ts, unit-tested); this only
+  // carries it out. «استخدام الموجود» re-points the chip at the existing item
+  // through the same field every ready attachment uses (`itemId` with
+  // `uploadStatus: "completed"` → `attachment_ids` in use-chat.ts).
+  const applyMatchDecision = useCallback(
+    (pendingId: string, match: FileMatch, decision: FileMatchDecision) => {
+      const pf = useChatStore.getState().pendingFiles.find((f) => f.id === pendingId);
+      if (!pf || closedKeysRef.current.has(pendingId)) return;
+      const plan = planMatchedUpload({
+        match,
+        answer: decision,
+        upload: { status: pf.uploadStatus, itemId: pf.itemId },
+      });
+      if (!plan.useExisting) return;
+
+      replacedRef.current.add(pendingId);
+      updatePendingFile(pendingId, {
+        itemId: match.item_id,
+        uploadStatus: "completed",
+        uploadProgress: 1,
+        errorMessage: null,
+        displayName: match.title,
+        // A reused file is not read again: no pages to count against OCR.
+        pageCount: undefined,
+      });
+      // `cancel_upload_once_started` waits for /init (see onInitialized).
+      if (plan.cleanup === "cancel_upload" || plan.cleanup === "delete_new_item") {
+        cleanUpReplacedUpload(pendingId, plan.cleanup, pf.itemId);
+      }
+    },
+    [updatePendingFile, cleanUpReplacedUpload],
+  );
+
+  const matchQueue = useFileMatchQueue({
+    enabled: filesEnabled,
+    isStillPending: (key) =>
+      !closedKeysRef.current.has(key) &&
+      useChatStore.getState().pendingFiles.some((f) => f.id === key),
+    onDecision: applyMatchDecision,
+  });
+  const checkForMatch = matchQueue.check;
+  const dismissMatchPopup = matchQueue.dismissAll;
+  const dropMatchQuestion = matchQueue.drop;
 
   // Block send while any attachment is still uploading (or a pasted blog is
   // still importing). Failed / cancelled entries don't block — the user can
@@ -229,6 +339,8 @@ export function ChatInput({
     clearPendingBlogs();
     clearPendingLibraryItems();
     setPendingTemplate(null);
+    // An open same-file popup belongs to the chips just cleared.
+    dismissMatchPopup();
     // A next-step chip pasted in another conversation must not attribute
     // this conversation's next send to it.
     useChatStore.getState().clearPastedNextStep();
@@ -238,6 +350,7 @@ export function ChatInput({
     clearPendingBlogs,
     clearPendingLibraryItems,
     setPendingTemplate,
+    dismissMatchPopup,
   ]);
 
   // Analytics `conversation_opened` (product_analytics §3b). The composer is
@@ -369,6 +482,12 @@ export function ChatInput({
 
     setValidationError(null);
 
+    // Sending never waits on the same-file popup: an open one counts as
+    // «رفع نسخة جديدة», and a match answer that lands later is ignored for
+    // every chip this send carries.
+    for (const f of useChatStore.getState().pendingFiles) closedKeysRef.current.add(f.id);
+    dismissMatchPopup();
+
     // `chat_send` — t₀ for the whole run, and USER SUBMIT ONLY (T14). Fired
     // here, BEFORE the POST, so a send the quota gate refuses is still
     // measured; and never from use-chat's SSE (re)connect path, or every
@@ -409,7 +528,23 @@ export function ChatInput({
     pendingBlogs.length,
     pendingLibraryItems.length,
     setPendingTemplate,
+    dismissMatchPopup,
   ]);
+
+  // The free week was claimed from a refused send: finish that send through the
+  // normal path, so its text, chips and analytics are exactly what Enter would
+  // have sent. One-shot by design (see `composerSendRequest`).
+  const composerSendRequest = useChatStore((s) => s.composerSendRequest);
+  useEffect(() => {
+    if (
+      !composerSendRequest ||
+      composerSendRequest.conversationId !== conversationId
+    ) {
+      return;
+    }
+    useChatStore.getState().clearComposerSendRequest();
+    if (canSend) handleSend();
+  }, [composerSendRequest, conversationId, canSend, handleSend]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -444,15 +579,42 @@ export function ChatInput({
    */
   const handleRemoveFile = useCallback(
     (id: string) => {
+      // A chip pointed at an existing file: its own upload is already being
+      // cleaned up (or will be, the moment /init returns) — removing the chip
+      // just un-attaches the existing file and never touches that item.
+      if (replacedRef.current.has(id)) {
+        removePendingFile(id);
+        return;
+      }
       const handle = uploadHandlesRef.current.get(id);
       if (handle) {
         handle.cancel();
         uploadHandlesRef.current.delete(id);
       }
       removePendingFile(id);
+      dropMatchQuestion(id);
     },
-    [removePendingFile],
+    [removePendingFile, dropMatchQuestion],
   );
+
+  // The free week, offered the moment the attached PDFs run past the free plan
+  // instead of after a refused send. Once per composer: dismissing it must not
+  // bring it back on every file, and a send still reaches the limit dialog.
+  // Skipped past what the week covers, so nobody spends it on a file that would
+  // still be refused.
+  const [pdfOfferPages, setPdfOfferPages] = useState<number | null>(null);
+  const pdfOfferShownRef = useRef(false);
+  const maybeOfferFreeWeek = useCallback(() => {
+    if (pdfOfferShownRef.current) return;
+    const trial = useFreeTrialStore.getState();
+    if (!trial.eligible) return;
+    const pages = useChatStore
+      .getState()
+      .pendingFiles.reduce((sum, f) => sum + (f.pageCount ?? 0), 0);
+    if (pages <= FREE_OCR_PAGES || pages > freeTrialOcrPages(trial.days)) return;
+    pdfOfferShownRef.current = true;
+    setPdfOfferPages(pages);
+  }, []);
 
   // Kick off resumable uploads for a list of already-validated files. Requires
   // an existing conversation. Shared by the file picker (when a conversation is
@@ -460,7 +622,7 @@ export function ChatInput({
   // new chat). Status flips through the chat-store via updatePendingFile so the
   // AttachmentUploadCard re-renders with live progress.
   const startUploads = useCallback(
-    (files: File[]) => {
+    (files: File[], options: { matchExisting?: boolean } = {}) => {
       if (!conversationId || files.length === 0) return;
 
       for (const file of files) {
@@ -482,15 +644,28 @@ export function ChatInput({
 
         addPendingFile(pendingFile);
 
+        // Every guard below is a no-op unless this chip was replaced by an
+        // existing file — always the case with «الملفات» off.
+        const replaced = () => replacedRef.current.has(pendingId);
         const handle = runResumableUpload(
           { kind: "attachment", conversationId },
           file,
           qc,
           {
             onInitialized: (itemId) => {
+              if (replaced()) {
+                cleanUpReplacedUpload(pendingId, replacedUploadCleanup("started"), itemId);
+                return;
+              }
               updatePendingFile(pendingId, { itemId, uploadStatus: "uploading" });
             },
+            onPageCount: (pages) => {
+              if (replaced()) return;
+              updatePendingFile(pendingId, { pageCount: pages });
+              maybeOfferFreeWeek();
+            },
             onProgress: (s) => {
+              if (replaced()) return;
               if (s.status === "uploading" || s.status === "finalizing") {
                 updatePendingFile(pendingId, {
                   uploadStatus: "uploading",
@@ -500,6 +675,15 @@ export function ChatInput({
             },
             onCompleted: (row) => {
               uploadHandlesRef.current.delete(pendingId);
+              if (replaced()) {
+                // Finalize won the race against the cancel: delete the copy.
+                cleanUpReplacedUpload(
+                  pendingId,
+                  replacedUploadCleanup("completed"),
+                  "item_id" in row ? row.item_id : null,
+                );
+                return;
+              }
               updatePendingFile(pendingId, {
                 uploadStatus: "completed",
                 uploadProgress: 1,
@@ -511,6 +695,7 @@ export function ChatInput({
             },
             onFailed: (error) => {
               uploadHandlesRef.current.delete(pendingId);
+              if (replaced()) return;
               updatePendingFile(pendingId, {
                 uploadStatus: "failed",
                 errorMessage: error,
@@ -524,9 +709,23 @@ export function ChatInput({
           },
         );
         uploadHandlesRef.current.set(pendingId, handle);
+
+        // Same file already here? Asked BESIDE the upload, never before it:
+        // the upload is not delayed, and a failed / slow answer is dropped.
+        if (options.matchExisting) {
+          checkForMatch(pendingId, fileMatchRequestFor(file, conversationId));
+        }
       }
     },
-    [conversationId, addPendingFile, updatePendingFile, qc],
+    [
+      conversationId,
+      addPendingFile,
+      updatePendingFile,
+      maybeOfferFreeWeek,
+      qc,
+      cleanUpReplacedUpload,
+      checkForMatch,
+    ],
   );
 
   // New-chat handoff: when files were picked before a conversation existed, the
@@ -691,6 +890,107 @@ export function ChatInput({
     importLibraryRefs(fresh.slice(0, room));
   }, [conversationId, importLibraryRefs]);
 
+  // «الملفات» → the conversation (my_files.md §3.5, Phase 3). A picked library
+  // file becomes an ordinary attachment chip (`pendingFiles`, `fromLibrary`)
+  // whose item comes from the attach-from-file call instead of an upload: no
+  // bytes, no OCR pages, no new summary. Marked in `replacedRef` like a
+  // «استخدام الموجود» chip, so removing it never deletes an item and no upload
+  // event ever touches it. The send path collects its `itemId` exactly like a
+  // finished upload's.
+  const attachLibraryFiles = useCallback(
+    (picks: LibraryFilePick[]) => {
+      if (!conversationId || picks.length === 0) return;
+      for (const pick of picks) {
+        const pendingId = `libfile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const name = (pick.filename ?? "").trim() || pick.title.trim() || "ملف";
+        const mimeType = pick.mimeType ?? "";
+        replacedRef.current.add(pendingId);
+        addPendingFile({
+          id: pendingId,
+          file: new File([], name, { type: mimeType }),
+          previewUrl: "",
+          name,
+          size: 0,
+          mimeType,
+          uploadStatus: "uploading",
+          uploadProgress: 0,
+          itemId: null,
+          errorMessage: null,
+          displayName: pick.title.trim() || name,
+          fromLibrary: true,
+          libraryFileId: pick.fileId,
+        });
+        workspaceApi
+          .attachFromFile(conversationId, pick.fileId)
+          .then((row) => {
+            updatePendingFile(pendingId, {
+              itemId: row.item_id,
+              uploadStatus: "completed",
+              uploadProgress: 1,
+              displayName: (row.title ?? "").trim() || pick.title.trim() || name,
+            });
+            void qc.invalidateQueries({
+              queryKey: workspaceKeys.byConversation(conversationId),
+            });
+          })
+          .catch((err) => {
+            updatePendingFile(pendingId, {
+              uploadStatus: "failed",
+              errorMessage:
+                err instanceof ApiClientError ? err.message : "تعذّر إرفاق الملف",
+            });
+          });
+      }
+    },
+    [conversationId, addPendingFile, updatePendingFile, qc],
+  );
+
+  // New-chat handoff for «الملفات» picks (the pendingBlogTokens twin): picked
+  // on the empty page, attached once the conversation exists. Declared AFTER
+  // the conversationId-change clear effect so the fresh chips aren't wiped.
+  useEffect(() => {
+    if (!conversationId) return;
+    const carried = useChatStore.getState().pendingLibraryFilePicks;
+    if (carried.length === 0) return;
+    useChatStore.getState().clearPendingLibraryFilePicks();
+    attachLibraryFiles(carried);
+  }, [conversationId, attachLibraryFiles]);
+
+  // The «+» → «مرفق» → «من الملفات» entry point. Dedups against the chips
+  // already holding the same file, shares MAX_FILES with uploads, and rides
+  // the create-on-attach flow when no conversation exists yet.
+  const queueLibraryFiles = useCallback(
+    (picks: LibraryFilePick[]) => {
+      const store = useChatStore.getState();
+      const held = new Set([
+        ...store.pendingLibraryFilePicks.map((p) => p.fileId),
+        ...store.pendingFiles.flatMap((f) => (f.libraryFileId ? [f.libraryFileId] : [])),
+      ]);
+      const fresh = picks.filter((p) => !held.has(p.fileId));
+      if (fresh.length === 0) return;
+      const used = store.pendingFiles.length + store.pendingLibraryFilePicks.length;
+      if (used + fresh.length > MAX_FILES) {
+        setValidationError(`الحد الأقصى ${MAX_FILES} ملفات`);
+        return;
+      }
+      setValidationError(null);
+
+      if (!conversationId) {
+        if (!onRequireConversation) {
+          setValidationError("ابدأ محادثة أولاً قبل إرفاق الملفات");
+          return;
+        }
+        store.setPendingLibraryFilePicks([...store.pendingLibraryFilePicks, ...fresh]);
+        if (content.trim()) store.setPendingComposerDraft(content);
+        if (store.pendingTemplate) store.setPendingTemplateCarry(store.pendingTemplate);
+        onRequireConversation([]);
+        return;
+      }
+      attachLibraryFiles(fresh);
+    },
+    [conversationId, onRequireConversation, content, attachLibraryFiles],
+  );
+
   // Queue blog tokens as composer chips — the single entry point shared by
   // the paste handler, the «مدونة → من مدوناتي» menu list, and the «إضافة
   // رابط» dialog. Dedups against live chips AND the new-chat carry slot,
@@ -845,7 +1145,7 @@ export function ChatInput({
           return;
         }
         if (file.size > MAX_FILE_SIZE) {
-          setValidationError("الحد الأقصى لحجم الملف 50 ميجابايت");
+          setValidationError("الحد الأقصى لحجم الملف 250 ميجابايت");
           return;
         }
       }
@@ -872,7 +1172,7 @@ export function ChatInput({
         return;
       }
 
-      startUploads(picked);
+      startUploads(picked, { matchExisting: true });
     },
     [pendingFiles.length, conversationId, onRequireConversation, content, startUploads],
   );
@@ -1086,6 +1386,7 @@ export function ChatInput({
           onPickFiles={handleAddFile}
           onPickTemplate={handlePickTemplate}
           onAddBlogTokens={handleAddBlogTokens}
+          onPickLibraryFiles={filesEnabled ? queueLibraryFiles : undefined}
         />
 
         {isStreaming ? (
@@ -1128,6 +1429,20 @@ export function ChatInput({
         )}
       </div>
       </div>
+      {filesEnabled && (
+        <FileMatchDialog key={matchQueue.dialogKey} {...matchQueue.dialogProps} />
+      )}
+      {pdfOfferPages !== null && (
+        <QuotaUpgradeDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setPdfOfferPages(null);
+          }}
+          currentPlanId="free"
+          documentPages={pdfOfferPages}
+          onFreeTrialClaimed={() => setPdfOfferPages(null)}
+        />
+      )}
     </div>
   );
 }

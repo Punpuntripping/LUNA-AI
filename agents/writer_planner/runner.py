@@ -261,6 +261,8 @@ async def _build_writer_planner_deps_from_input(
         # encode; the resume paths encode in _load_compaction_summary), so it is
         # forwarded verbatim — see WriterPlannerDeps.compaction_summary_md.
         compaction_summary_md=major_input.compaction_summary_md,
+        # Same contract as the compaction summary, on every entry: forwarded verbatim.
+        conversation_memory_md=major_input.conversation_memory_md,
         attached_items=list(major_input.attached_items),
         prior_artifacts=prior_artifacts,
         user_templates=user_templates,
@@ -327,6 +329,68 @@ async def _fetch_chosen_template(
     )
 
 
+#: First lines of the pinned-texts source: what it is and how a document uses it.
+#: The writer's own rules already allow citing what sits in <sources>; this says how.
+PINNED_SOURCE_NOTE_AR = (
+    "هذه نصوص رسمية من مكتبة ريحان ثُبّتت لهذه الصياغة بنصها الكامل. "
+    "عند الاستشهاد بها يُذكر النص باسمه (مثل: المادة 77 من نظام العمل) ويُنقل حرفيًا عند الاقتباس. "
+    "ليست مرفقًا من مرفقات المستخدم ولا مرجعًا مرقّمًا."
+)
+
+
+def _pinned_card_events(deps: WriterPlannerDeps) -> list[dict]:
+    """The «النصوص المثبّتة» card events of this leg, so the chat shows the card."""
+    if not getattr(deps, "completion_search", False):
+        return []
+    try:
+        from agents.tool_repository.completion_search_tool import card_events
+
+        return card_events(deps)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+async def _add_pinned_texts(package: WriterPackage, deps: WriterPlannerDeps, result: Any) -> None:
+    """Append the run's pinned official texts to ``package`` as one ``source`` item.
+
+    The item is the conversation's «النصوص المثبّتة» card (so it has a ``WI-N``
+    handle), but its body is only what THIS run pinned, in full. Never raises: a
+    draft without the extra source is better than no draft.
+    """
+    if not getattr(deps, "completion_search", False):
+        return
+    try:
+        from agents.tool_repository.completion_search_tool import collect_turn_pins, render_pins_block
+        from shared.workspace.pinned_texts import KIND, TITLE_AR
+
+        pins = await collect_turn_pins(deps, result.all_messages())
+        body = render_pins_block(pins)
+        if not body:
+            return
+        marker, _, sections = body.partition("\n\n")
+        body = f"{marker}\n{PINNED_SOURCE_NOTE_AR}\n\n{sections}"
+        rows = (
+            deps.supabase.table("workspace_items").select("item_id,wi_seq")
+            .eq("conversation_id", deps.conversation_id).eq("user_id", deps.user_id).eq("kind", KIND)
+            .is_("deleted_at", "null").limit(1).execute().data or []
+        )
+        card = rows[0] if rows else {}
+        words = len(body.split())
+        package.analyzed_items.append(AnalyzedItem(
+            item_id=str(card.get("item_id") or "pinned-texts"),
+            wi_seq=card.get("wi_seq"),
+            title=TITLE_AR,
+            kind=KIND,
+            role="source",
+            need="full",
+            body_md=body,
+            word_count_before=words,
+            word_count_after=words,
+        ))
+    except Exception:  # noqa: BLE001
+        logger.warning("writer_planner: could not add the pinned texts to the package", exc_info=True)
+
+
 async def _build_package_from_decision(
     decision: PlannerDecision,
     deps: WriterPlannerDeps,
@@ -389,6 +453,31 @@ def _aborted_result(decision: PlannerDecision) -> SpecialistResult:
     )
 
 
+WRITER_PAID_ONLY_REPLY_AR = (
+    "كتابة المستند متاحة في الباقات المدفوعة. هذه خطة المستند كما أعددتها "
+    "لك، وعند الاشتراك في إحدى الباقات المدفوعة أطلب الكتابة مرة أخرى "
+    "لأكتبه لك كاملاً."
+)
+
+
+def _paid_only_result(decision: PlannerDecision, access: Any) -> SpecialistResult:
+    """The reply for a draft the paid-only gate refused: the planner's plan
+    (the part these plans keep) under the upgrade line, plus the
+    ``paid_feature_gated`` event for the client's upgrade offer."""
+    plan_md = (decision.plan_md or "").strip()
+    summary = WRITER_PAID_ONLY_REPLY_AR + (f"\n\n{plan_md}" if plan_md else "")
+    return SpecialistResult(
+        output_item_id=None,
+        chat_summary=summary,
+        key_findings=[],
+        sse_events=[{"type": "paid_feature_gated", **access.event_payload("writer")}],
+        model_used="writer_paid_only",
+        tokens_in=0,
+        tokens_out=0,
+        per_phase_stats={"paid_only": True},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Public entrypoint
 # ---------------------------------------------------------------------------
@@ -439,7 +528,13 @@ async def handle_writer_planner_turn(
         )
 
         # --- 2. Run agent (fresh or resume) -------------------------------
-        agent = create_writer_planner_decider()
+        # The argument is passed only when Completion Search is on for this
+        # user, so with the flag off this is today's call, unchanged.
+        agent = (
+            create_writer_planner_decider(completion_search=True)
+            if getattr(deps, "completion_search", False)
+            else create_writer_planner_decider()
+        )
         run_kwargs: dict[str, Any] = {
             "deps": deps,
             "usage_limits": WRITER_PLANNER_LIMITS,
@@ -588,6 +683,23 @@ async def handle_writer_planner_turn(
                 result=_aborted_result(decision),
             )
 
+        # --- 4b. Paid-only gate (owner 2026-11-25) -----------------------
+        # Writing the document belongs to the paid plans. A free or marketing_*
+        # user still gets the planner's plan; the executor (the costly step)
+        # never runs for them. Fails open inside paid_feature_access.
+        from shared.quota import paid_feature_access
+
+        access = await paid_feature_access(supabase, major_input.user_id)
+        if not access.allowed:
+            logger.info(
+                "writer_planner: paid-only gate refused the draft (plan=%s)",
+                access.plan_id,
+            )
+            return WriterPlannerTurnResult(
+                kind="completed",
+                result=_paid_only_result(decision, access),
+            )
+
         # --- 5. Resolve WI-{seq} aliases → UUIDs (alias protocol) --------
         # The decider speaks aliases (selected_wis is list[WI-{seq}],
         # role_assignments is dict[WI-{seq}, role]); walkers + DB queries
@@ -651,6 +763,12 @@ async def handle_writer_planner_turn(
             templates=[chosen_template_ref] if chosen_template_ref else None,
         )
 
+        # --- 6b. The official texts pinned in this run (completion_search.md §4.4)
+        # travel to the writer as ONE extra source. Rebuilt from the run's whole
+        # message history, so a text pinned before the plan-approval pause is
+        # still there after it. No-op when the flag is off or nothing was pinned.
+        await _add_pinned_texts(package, deps, result)
+
         # --- 7. Run the writing executor on the package ------------------
         from agents.responder.wiring import responder_unified
 
@@ -670,6 +788,7 @@ async def handle_writer_planner_turn(
             ),
             detail_level=deps.style.detail_level,
             tone=deps.style.tone,
+            conversation_memory_md=major_input.conversation_memory_md,
             # رسائل الترحيب — set only when this is the user's opening turn, in
             # which case the executor's chat_summary is their first ever reply.
             # Unified responder (plan unified_responder.md §5.3): the greeting
@@ -759,7 +878,7 @@ async def handle_writer_planner_turn(
         # «القوالب المستخدمة في الكتابة» — the templates the draft was built on,
         # as recorded on the WI (metadata.templates_used). Always emitted on a
         # fresh draft so the chat can say «لم يُستخدم قالب» when the list is empty.
-        sse_events = list(writer_output.sse_events or [])
+        sse_events = _pinned_card_events(deps) + list(writer_output.sse_events or [])
         if decision.edit_mode == "fresh":
             sse_events.append({
                 "type": "templates_used",
@@ -905,6 +1024,8 @@ async def _writing_voice(
                 # Headless / resume: the package (intent + plan + draft) is what
                 # the executor had — no wider conversation context.
                 fallback_context=None,
+                # A field of its own: `router_context` is None on a resume leg.
+                conversation_memory_md=major_input.conversation_memory_md,
                 welcome=getattr(major_input, "welcome", None),
                 welcome_instruction=major_input.welcome_instruction,
                 profession_group=load_profession_group(supabase, major_input.user_id),

@@ -10,7 +10,7 @@ pause.** It is rebuilt fresh by :func:`build_writer_planner_deps` on every
 entry, including the resume path. Only ``agent_runs.message_history`` (the
 decider's bytes) crosses the pause boundary. On resume, the orchestrator
 re-loads attached_items + prior_artifacts + recent_messages +
-compaction_summary_md.
+compaction_summary_md + conversation_memory_md.
 
 **Core invariant — see writer_planner.md § Core invariant** — this deps shape
 intentionally does NOT expose any ``content_md`` field. The planner LLM
@@ -68,10 +68,9 @@ class WriterPlannerDeps:
     case_brief: str | None = None
 
     # The latest ``convo_context`` compaction summary (workspace_items.content_md
-    # written by ``convo_compactor``). ``recent_messages`` is a fixed-size tail of
-    # the conversation and is NOT filtered by ``compacted_through_message_id`` —
-    # so after a compaction the turns behind the cutoff are invisible here unless
-    # this stands in for them. Mirrors the router's
+    # written by ``convo_compactor``). ``recent_messages`` holds every
+    # message AFTER ``compacted_through_message_id`` (the router's window), so the
+    # turns behind the cutoff reach the planner only through this summary. Mirrors the router's
     # ``RouterDeps.compaction_summary_md`` / ``inject_compaction_summary``.
     #
     # وضع السرية: stored REAL in the DB; the ORCHESTRATOR encodes it with the turn
@@ -80,6 +79,12 @@ class WriterPlannerDeps:
     # prompts.py treats it as prompt-ready — unlike attached_items /
     # prior_artifacts, which are encoded at render.
     compaction_summary_md: str | None = None
+
+    # The <conversation_memory> block, from ``MajorAgentInput.conversation_memory_md``.
+    # Already rendered, encoded with the turn codec and escaped, so prompts.py
+    # prints it as it is: no encode, no escape, no truncation. ``None`` when the
+    # conversation has no entries or the feature is off.
+    conversation_memory_md: str | None = None
 
     # Router-selected workspace_items for THIS turn. The planner sees
     # (item_id, kind, title, summary, word_count) — never content_md.
@@ -121,6 +126,16 @@ class WriterPlannerDeps:
     # --- SSE event sink --------------------------------------------------
     emit_sse: Callable[[dict], None] | None = None
     _events: list[dict] = field(default_factory=list)
+
+    # --- Completion Search (.claude/plans/completion_search.md §4.4) ------
+    # ``completion_search``: this user's planner has ``complete_search`` /
+    # ``keep_results`` (COMPLETION_SEARCH_ENABLED). ``_turn_pins``: the texts
+    # pinned this turn, full text, keyed by identity — they reach the writer
+    # as one extra source. ``_pending_pins``: medium results awaiting
+    # ``keep_results``.
+    completion_search: bool = False
+    _turn_pins: dict = field(default_factory=dict)
+    _pending_pins: dict = field(default_factory=dict)
 
     # -- alias resolver ----------------------------------------------------
     def resolve_wi_alias(self, alias: str) -> str | None:
@@ -177,12 +192,18 @@ class WriterPlannerDeps:
             "recent_messages": len(self.recent_messages),
             "case_brief_present": self.case_brief is not None,
             "compaction_summary_present": bool(self.compaction_summary_md),
+            "conversation_memory_present": bool(self.conversation_memory_md),
             "detail_level": self.style.detail_level,
             "present_count": self.present_count,
         }
 
     def tracking_input_full(self) -> dict[str, Any]:
-        """Verbatim view — env-gated span event only."""
+        """Verbatim view — env-gated span event only.
+
+        Leaves out ``conversation_memory_md`` on purpose: our own events carry
+        counts only. Memory text reaches Logfire on LLM spans only, as every
+        prompt does.
+        """
         return {
             "intent": self.intent,
             "recent_messages": [getattr(m, "text", str(m)) for m in self.recent_messages],
@@ -260,6 +281,7 @@ def build_writer_planner_deps(
     recent_messages: list[ChatMessageSnapshot] | None = None,
     case_brief: str | None = None,
     compaction_summary_md: str | None = None,
+    conversation_memory_md: str | None = None,
     attached_items: list[WorkspaceItemSnapshot] | None = None,
     prior_artifacts: list[ArtifactSummaryView] | None = None,
     user_templates: list[UserTemplateTitle] | None = None,
@@ -275,7 +297,10 @@ def build_writer_planner_deps(
     attached_list = list(attached_items or [])
     prior_list = list(prior_artifacts or [])
     template_list = list(user_templates or [])
+    from agents.utils.citation_pin_flags import completion_search_enabled
+
     return WriterPlannerDeps(
+        completion_search=completion_search_enabled(user_id),
         supabase=supabase,
         http_client=http_client,
         user_id=user_id,
@@ -286,6 +311,7 @@ def build_writer_planner_deps(
         recent_messages=list(recent_messages or []),
         case_brief=case_brief,
         compaction_summary_md=compaction_summary_md or None,
+        conversation_memory_md=conversation_memory_md or None,
         attached_items=attached_list,
         prior_artifacts=prior_list,
         wi_alias_map=_compute_wi_alias_map(attached_list, prior_list),

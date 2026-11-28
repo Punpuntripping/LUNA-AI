@@ -5,7 +5,9 @@ import {
   type Attachment,
   type Message,
   type MessageListResponse,
+  type MessageMetadata,
   type NextStep,
+  type PlanChoicePayload,
   type SendMessagePayload,
   type SSETypedEvent,
   type TemplateUsed,
@@ -89,6 +91,10 @@ export interface SendParams {
   /** `message_start` (or an adopted send): the server took the send — release
    *  the composer chips now, never earlier. */
   onCommitted?: () => void;
+  /** «بحث شامل» plan-card button (`SendMessagePayload.plan_choice`): `content`
+   *  is then the button's label. Sent with no attachments; a refusal hands no
+   *  text back (it was never typed — the card's buttons come back instead). */
+  planChoice?: PlanChoicePayload | null;
 }
 
 export type RefusalReason = "quota" | "parallel_limit" | "duplicate";
@@ -161,6 +167,12 @@ interface SendCtx {
   nextSteps: NextStep[];
   templatesUsed: TemplateUsed[] | undefined;
   outcome: SendResult | null;
+  /** «بحث شامل» run (`data.searches` seen on its progress). Its reports land one by
+   *  one as their searches end: the first raises the sheet, later ones only refresh
+   *  the list (the sheet never swaps under the reader); the merged answer
+   *  (subtype `extended_synthesis`) always does. Web use-chat, same rule. */
+  shamil: boolean;
+  shamilReportOpened: boolean;
 }
 
 interface RecoveryWatch {
@@ -169,6 +181,24 @@ interface RecoveryWatch {
 }
 
 const ARABIC_LETTER = /[؀-ۿ]/;
+
+/** A plan-card answer looks like the row the backend saves for it
+ *  (`{kind: "agent_answer", run_id, plan_choice}`): the bubble shows «(جواب)»
+ *  and a failed send retries with the same choice (web use-chat runSend). */
+function planAnswerMetadata(choice: PlanChoicePayload | null | undefined): MessageMetadata | undefined {
+  return choice ? { kind: "agent_answer", run_id: choice.run_id, plan_choice: choice.option } : undefined;
+}
+
+/** The choice a failed plan-card answer carried (its optimistic metadata). */
+function planChoiceOf(message: Message): PlanChoicePayload | null {
+  const meta = message.metadata;
+  const option = meta?.plan_choice;
+  return meta?.kind === "agent_answer" &&
+    typeof meta.run_id === "string" &&
+    (option === "plan" || option === "cheaper" || option === "ordinary")
+    ? { run_id: meta.run_id, option }
+    : null;
+}
 
 function arabicOr(value: unknown, fallback: string): string {
   return typeof value === "string" && ARABIC_LETTER.test(value) ? value.trim() : fallback;
@@ -236,7 +266,9 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     release(ctx);
     cache.setMessages(ctx.conversationId, (d) => removeMessage(d, ctx.optimisticId));
     store.setNotice(ctx.conversationId, notice);
-    return { status: "refused", reason, notice, restoreText: ctx.params.content.trim() ? ctx.params.content : null };
+    // A plan-card click was never typed: nothing goes back into the composer.
+    const restoreText = ctx.params.content.trim() && !ctx.params.planChoice ? ctx.params.content : null;
+    return { status: "refused", reason, notice, restoreText };
   };
 
   const watch = (conversationId: string, assistantId: string) => {
@@ -356,6 +388,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
             attachments: ctx.attachments,
             conversationId: conv,
             createdAt: new Date(now()).toISOString(),
+            metadata: planAnswerMetadata(ctx.params.planChoice),
           }),
         );
         store.start(conv, sid, d.assistant_message_id);
@@ -377,6 +410,13 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       case "parallel_limit":
         ctx.outcome = refuse(ctx, "parallel_limit", { kind: "parallel_limit", info: ev.data });
         return true;
+      case "deep_search_gated":
+        // The plan gate refused to START a deep search (web use-chat parity).
+        // NOT a refusal of the send: the turn is saved, the Arabic refusal
+        // streams in as tokens and `done` follows — keep reading. Only the
+        // banner is set (`begin` already cleared this conversation's last one).
+        store.setNotice(conv, { kind: "deep_search_gated", info: ev.data });
+        return false;
       case "error": {
         const message = arabicOr(ev.data.detail, MSG_RUN_FAILED);
         ctx.outcome = fail(ctx, message);
@@ -424,6 +464,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         store.finish(conv, sid);
         return false;
       case "agent_progress":
+        if (ev.data.data?.searches) ctx.shamil = true;
         store.progress(conv, sid, ev.data);
         if (ev.data.stage === "done" && ctx.assistantId) store.seal(conv, sid, ctx.assistantId);
         return false;
@@ -442,7 +483,10 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       case "workspace_item_created": {
         cache.invalidateWorkspace(conv);
         const { item_id: itemId, kind } = ev.data;
-        if (itemId && kind && AUTO_OPEN_KINDS.has(kind)) {
+        const shamilReport = ctx.shamil && ev.data.subtype !== "extended_synthesis";
+        const laterShamilReport = shamilReport && ctx.shamilReportOpened;
+        if (shamilReport) ctx.shamilReportOpened = true;
+        if (itemId && kind && AUTO_OPEN_KINDS.has(kind) && !laterShamilReport) {
           store.requestAutoOpen(conv, { itemId, kind: kind as AutoOpenKind, title: ev.data.title ?? "" });
         }
         return false;
@@ -482,6 +526,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     const before = cache.getMessages(conv);
     ctx.knownIds = messageIds(before);
     ctx.hasBaseline = !!before;
+    const metadata = planAnswerMetadata(ctx.params.planChoice);
     const optimistic: Message = {
       message_id: ctx.optimisticId,
       conversation_id: conv,
@@ -489,6 +534,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       content: ctx.content,
       attachments: ctx.attachments,
       created_at: new Date(now()).toISOString(),
+      ...(metadata ? { metadata } : {}),
       isOptimistic: true,
     };
     cache.setMessages(conv, (d) => addOptimistic(d, optimistic));
@@ -497,11 +543,12 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
 
     let body: ReadableStream<Uint8Array>;
     try {
-      body = await openStream(
-        conv,
-        { content: ctx.content, attachment_ids: ctx.params.attachmentIds?.length ? ctx.params.attachmentIds : null },
-        ctx.stream.signal,
-      );
+      const payload: SendMessagePayload = {
+        content: ctx.content,
+        attachment_ids: ctx.params.attachmentIds?.length ? ctx.params.attachmentIds : null,
+      };
+      if (ctx.params.planChoice) payload.plan_choice = ctx.params.planChoice;
+      body = await openStream(conv, payload, ctx.stream.signal);
     } catch (err) {
       if (ctx.cancelled) return onCancelled(ctx);
       if (err instanceof StreamNotSentError) return fail(ctx, err.message || MSG_UNKNOWN);
@@ -572,6 +619,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         nextSteps: [],
         templatesUsed: undefined,
         outcome: null,
+        shamil: false,
+        shamilReportOpened: false,
       };
       active.set(conv, ctx);
       store.begin(conv, ctx.sendId);
@@ -601,6 +650,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         content: failed.content,
         attachmentIds: ids.length ? ids : undefined,
         optimisticAttachments: failed.attachments,
+        // A failed plan-card click retries as the same choice.
+        planChoice: planChoiceOf(failed),
       });
       if (result.status !== "refused" || result.reason === "duplicate") return result;
       // Not optimistic (same as markFailed): an adopt merge drops optimistic rows.

@@ -1,6 +1,8 @@
 """Convert DB message rows to Pydantic AI ModelMessage list."""
 from __future__ import annotations
 
+import re
+
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -34,6 +36,44 @@ _KIND_LABEL_AR: dict[str, str] = {
 }
 
 
+#: Prompts say a 〔[نظام] …〕 line comes from the app, and nothing else may write one.
+#: The small forms read the same to a model.
+_SYSTEM_LINE_BRACKETS = str.maketrans("〔〕﹝﹞", "()()")
+#: A title sits in «…» inside such a line, so a title's own » would let the rest of
+#: it read as the app's words.
+_TITLE_QUOTES = str.maketrans("«»", '""')
+
+
+_SYSTEM_TAG_RE = re.compile(r"〔\[نظام\][^〔〕]*〕[ \t]*\n?")
+
+
+def strip_system_tags(text: str) -> str:
+    """``text`` without any 〔[نظام] …〕 marker a model copied into its reply.
+
+    The markers are written by the app into what agents read; a reply that
+    imitates one (seen 2026-11-16: «〔[نظام] هذا الردّ يستوضح المقصود قبل
+    البحث〕») would show the user a system line. Unchanged when there is none.
+    """
+    if not text or "〔[نظام]" not in text:
+        return text
+    return _SYSTEM_TAG_RE.sub("", text).strip()
+
+
+def neutralize_system_brackets(text: str) -> str:
+    """``text`` unable to open or close a system line. Otherwise unchanged.
+
+    For everything the app did not write itself: message bodies, pasted text and
+    file names reach prompts inside or beside those lines. Call it BEFORE the app's
+    own tag is added, which is why it lives with the tag builders.
+    """
+    return text.translate(_SYSTEM_LINE_BRACKETS)
+
+
+def _tag_title(title: str | None) -> str:
+    """A title as it goes inside a system line. A file name is raw user input."""
+    return neutralize_system_brackets((title or "").strip()).translate(_TITLE_QUOTES)
+
+
 def build_user_attachment_tag(
     document_ids: list[str],
     wi_provenance: dict[str, tuple[int | None, str, str]],
@@ -61,7 +101,7 @@ def build_user_attachment_tag(
             continue
         alias = f"WI-{int(wi_seq)}"
         label = _KIND_LABEL_AR.get(str(kind or ""))
-        name = (title or "").strip()
+        name = _tag_title(title)
         part = f"{alias} «{name}»" if name else alias
         if label:
             part = f"{part} ({label})"
@@ -70,6 +110,19 @@ def build_user_attachment_tag(
         return ""
     rendered = "، ".join(entries)
     return f"〔[نظام] أرفق المستخدم مع هذه الرسالة: {rendered}〕"
+
+
+def provenance_item_ids(row: dict) -> list:
+    """The items a reply answers for: those it made, else those it quoted.
+
+    A reply built from prior reports publishes nothing, but a follow-up to it is
+    still a follow-up to those reports, so it carries the same marker.
+    """
+    made = row.get("artifact_ids") or []
+    meta = row.get("metadata")
+    if not made and isinstance(meta, dict) and meta.get("prior_report"):
+        return list(row.get("referenced_item_ids") or [])
+    return list(made)
 
 
 def build_provenance_tag(
@@ -100,7 +153,7 @@ def build_provenance_tag(
         wi_seq, kind, title = prov
         if wi_seq is None:
             continue
-        entries.append((f"WI-{int(wi_seq)}", (title or "").strip()))
+        entries.append((f"WI-{int(wi_seq)}", _tag_title(title)))
         fam = _KIND_TO_FAMILY.get(str(kind or ""))
         if fam:
             families.add(fam)
@@ -111,6 +164,46 @@ def build_provenance_tag(
         f"{alias} «{title}»" if title else alias for alias, title in entries
     )
     return f"〔[نظام] أنتج هذا الردّ متخصصٌ{fam_part} وأنشأ العنصر {rendered}〕"
+
+
+def build_pause_question_tag(row: dict) -> str:
+    """Marker for a specialist's paused question or plan, or ``""`` for any other row.
+
+    An ``agent_question`` row is stored with role ``assistant``, but a planner
+    wrote it, not the router. The router's prompt says an untagged assistant
+    turn is its own direct answer, so without this marker it would read a
+    planner's question as something it asked. Older rows may lack
+    ``agent_family``; the marker then omits it.
+    """
+    metadata = row.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("kind") != "agent_question":
+        return ""
+    family = str(metadata.get("agent_family") or "").strip()
+    fam_part = f" (agent_family={family})" if family else ""
+    # approve_plan: the writer's plan; extended_plan: the «بحث شامل» plan card.
+    if metadata.get("pause_reason") in ("approve_plan", "extended_plan"):
+        return f"〔[نظام] هذه خطة عرضها متخصصٌ{fam_part} أثناء مهمته〕"
+    return f"〔[نظام] هذا سؤال طرحه متخصصٌ{fam_part} أثناء مهمته〕"
+
+
+#: Leads the router's reply that explored a request the deep_search planner
+#: handed back as too general to search. Read by the router, the planners and
+#: the responder (``responder/context.py::HISTORY_LEGEND`` explains it).
+HANDBACK_TAG = (
+    "〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث لأنه عامّ، "
+    "فهذا الردّ يستوضح الطلب قبل البحث〕"
+)
+
+
+def is_handback_reply(row: dict) -> bool:
+    """True for the router's reply written after a planner hand-back."""
+    metadata = row.get("metadata")
+    return isinstance(metadata, dict) and bool(metadata.get("planner_handback"))
+
+
+def build_handback_tag(row: dict) -> str:
+    """:data:`HANDBACK_TAG` for a hand-back reply, ``""`` for any other row."""
+    return HANDBACK_TAG if is_handback_reply(row) else ""
 
 
 def build_next_steps_note(next_steps: list[dict] | None) -> str | None:
@@ -129,7 +222,7 @@ def build_next_steps_note(next_steps: list[dict] | None) -> str | None:
             labels.append(label)
     if not labels:
         return None
-    return f"〔[نظام] اقتُرح على المستخدم: {' · '.join(labels)}〕"
+    return f"〔[نظام] اقتُرح على المستخدم: {neutralize_system_brackets(' · '.join(labels))}〕"
 
 
 def _row_next_steps(row: dict) -> list[dict] | None:
@@ -152,16 +245,16 @@ def build_follow_up_note(question: str | None) -> str | None:
 
     Plan ``unified_responder.md`` §6.4 / D10. The question is captured in
     ``messages.metadata.follow_up_question`` — it is NOT an ``agent_question``
-    (that kind is a blocking pause and is filtered out of router history), so
-    without this note an agent reading history cannot tell that the user's next
-    message («نعم، يوجد شرط جزائي») is an answer. Returns ``None`` when empty.
+    (that kind is a blocking pause with its own message row), so without this
+    note an agent reading history cannot tell that the user's next message
+    («نعم، يوجد شرط جزائي») is an answer. Returns ``None`` when empty.
     """
     text = " ".join(str(question or "").split())
     if not text:
         return None
     if len(text) > FOLLOW_UP_NOTE_MAX:
         text = text[:FOLLOW_UP_NOTE_MAX].rstrip() + "…"
-    return f"〔[نظام] سُئل المستخدم: {text}〕"
+    return f"〔[نظام] سُئل المستخدم: {neutralize_system_brackets(text)}〕"
 
 
 def _row_follow_up_question(row: dict) -> str | None:
@@ -171,6 +264,29 @@ def _row_follow_up_question(row: dict) -> str | None:
         return None
     q = metadata.get("follow_up_question")
     return q if isinstance(q, str) else None
+
+
+def append_quote_refs(content: str, row: dict) -> str:
+    """``content`` with the quotes its ``[n]`` markers open, as the user can read them.
+
+    A reply built from a prior report keeps its quotes in
+    ``messages.metadata.quote_refs`` and the bubble opens each from its number. An
+    agent reading history gets them back under the body, numbered the same, the way
+    the body printed them before. A row without refs is returned unchanged.
+    """
+    metadata = row.get("metadata")
+    refs = metadata.get("quote_refs") if isinstance(metadata, dict) else None
+    if not isinstance(refs, list):
+        return content
+    lines: list[str] = []
+    for ref in refs:
+        if not isinstance(ref, dict) or not str(ref.get("text") or "").strip():
+            continue
+        text = neutralize_system_brackets(str(ref["text"]).strip())
+        source = neutralize_system_brackets(str(ref.get("source") or "").strip())
+        line = f"[{ref.get('n')}] «{text}»"
+        lines.append(f"{line}\n— {source}" if source else line)
+    return "\n\n".join([content, *lines]) if lines else content
 
 
 def append_next_steps_note(content: str, row: dict) -> str:
@@ -254,6 +370,13 @@ def messages_to_history(
     reply), so a typed «نعم» after an offer stays resolvable. Callers must
     select ``metadata`` for this to fire.
 
+    ``agent_question`` rows get the :func:`build_pause_question_tag` marker
+    prepended, so the router can tell a specialist's question from its own
+    reply. ``agent_answer`` rows are ordinary user turns. The router's reply
+    after a planner hand-back gets :data:`HANDBACK_TAG`. The responder runs on
+    this same list, so ``responder/context.py::HISTORY_LEGEND`` explains both
+    markers too.
+
     Identifier masking (وضع السرية): the router's prior-turn history comes
     through here (via ``load_router_context``), NOT through the orchestrator's
     ``_load_recent_messages``. Each fully-assembled message (the provenance tag
@@ -283,6 +406,7 @@ def messages_to_history(
         content = row.get("content", "")
         if not content:
             continue
+        content = neutralize_system_brackets(content)
 
         if role == "user":
             text = content
@@ -296,11 +420,18 @@ def messages_to_history(
         elif role == "assistant":
             text = content
             if wi_provenance:
-                artifact_ids = row.get("artifact_ids") or []
+                artifact_ids = provenance_item_ids(row)
                 if artifact_ids:
-                    tag = build_provenance_tag(list(artifact_ids), wi_provenance)
+                    tag = build_provenance_tag(artifact_ids, wi_provenance)
                     if tag:
                         text = f"{tag}\n{content}"
+            pause_tag = build_pause_question_tag(row)
+            if pause_tag:
+                text = f"{pause_tag}\n{text}"
+            handback_tag = build_handback_tag(row)
+            if handback_tag:
+                text = f"{handback_tag}\n{text}"
+            text = append_quote_refs(text, row)
             # Chips offered under this turn (metadata.next_steps) — independent
             # of wi_provenance; encoded with the rest of the surface below.
             text = append_next_steps_note(text, row)

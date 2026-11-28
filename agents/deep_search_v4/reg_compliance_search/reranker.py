@@ -5,7 +5,8 @@ Architecture: a classification-only LLM (no tools). Per sub-query,
 
 1. Renders each search-result row as a labelled markdown block, dispatched on
    ``source_type``: regulation/appendix chunks render PRECISE (top rank band) or
-   SIMPLE, while circulars and services render as flat one-hop blocks. The mode
+   SIMPLE, while circulars, services and official judicial principles render as
+   flat one-hop blocks. The mode
    is decided by ``search.py`` and carried on each row as ``_mode``; the reranker
    does the actual unfold + render here so it owns the ``label -> row`` map.
 2. Asks the LLM, in a SINGLE pass, to emit one entry only for each chunk it
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from pydantic_ai import Agent, TextOutput
@@ -47,6 +49,11 @@ from agents.utils.agent_models import get_agent_model, primary_model_of_slot
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 from agents.utils.structured_output import make_json_salvager
 from shared.config import get_settings
+from shared.library.supersession import (
+    load_supersessions,
+    riyadh_today,
+    takes_extra_slot,
+)
 from supabase import Client as SupabaseClient
 
 from . import decider_rules
@@ -58,19 +65,28 @@ from .models import (
 from .prompts import build_reranker_user_message, get_reranker_prompt
 from .unfold_reranker import (
     _format_circular_block,
+    _format_principle_block,
     _format_service_block,
     format_chunk,
+    principle_title,
     unfold_chunk_precise,
     unfold_chunk_simple,
 )
 
 # Source types that flow through the chunk unfold path (regulation body +
-# appendix). Circular / service rows are flat and take their own block builders.
+# appendix). Circular / service / principle rows are flat and take their own
+# block builders.
 _CHUNK_SOURCE_TYPES = ("regulation", "appendix", "chunk")
 
 # Content snippet cap for the forensic ``RerankedResult.content`` on flat
 # (circular/service) rows — logging only; the URA stage re-fetches full content.
+# A principle's rule text is short (≤ ~860 chars) and is kept whole.
 _FLAT_CONTENT_SNIPPET = 1_000
+
+# Old-law chunks kept ON TOP of ``max_keep`` while a law is in transition. They
+# are capped apart from everything else, so the lean stays toward the new law,
+# old text still reaches the aggregator, and no other chunk's fate changes.
+TRANSITION_EXTRA_KEEP = 3
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +157,8 @@ def create_reranker_agent(
 #     "label":       "C7",                 stable handle shown to the LLM
 #     "chunk":       {content row},         the fetched row (chunk / circular /
 #                                           service) incl. merged RPC provenance
-#     "source_type": "regulation"|"appendix"|"circular"|"service",
+#     "source_type": "regulation"|"appendix"|"circular"|"service"|
+#                    "official_principle",
 #     "mode":        "precise" | "simple" | "flat",
 #     "rrf":         float,
 #     "unfolded":    {dict from unfold_chunk_*} | None (None for flat rows),
@@ -149,8 +166,9 @@ def create_reranker_agent(
 #   }
 #
 # The block builder dispatches on the row's ``source_type`` (set by search.py):
-# chunk rows go through the two-shape unfold; circular / service rows are flat
-# (the row IS the reranker view) and take their dedicated block formatters.
+# chunk rows go through the two-shape unfold; circular / service / principle
+# rows are flat (the row IS the reranker view) and take their dedicated block
+# formatters.
 
 
 def _make_block(
@@ -159,15 +177,31 @@ def _make_block(
     label: str,
     mode: str,
     rrf: float,
+    **old_chunk_gate: Any,
 ) -> dict[str, Any]:
     """Unfold + render one content row into a labelled reranker block (blocking).
 
-    Dispatches on ``row["source_type"]``: circular/service rows render flat via
-    their block builders (no DB hop); regulation/appendix rows go through the
-    chunk unfold path (precise/simple per ``mode``).
+    Dispatches on ``row["source_type"]``: circular/service/principle rows render
+    flat via their block builders (no DB hop); regulation/appendix rows go
+    through the chunk unfold path (precise/simple per ``mode``).
+    ``old_chunk_gate`` is ``supersessions`` / ``sub_query`` / ``today``,
+    forwarded to the unfolders.
     """
     rrf = float(rrf or 0.0)
     source_type = row.get("source_type", "regulation")
+
+    if source_type == "official_principle":
+        # The rule text + its الباب only — no score in the block (D4); ``rrf``
+        # still rides on the block for the cap sort.
+        return {
+            "label": label,
+            "chunk": row,
+            "source_type": source_type,
+            "mode": "flat",
+            "rrf": rrf,
+            "unfolded": None,
+            "markdown": _format_principle_block(row, label),
+        }
 
     if source_type == "circular":
         return {
@@ -192,10 +226,10 @@ def _make_block(
 
     # Regulation / appendix chunk → two-shape unfold.
     if mode == "precise":
-        unfolded = unfold_chunk_precise(supabase, row)
+        unfolded = unfold_chunk_precise(supabase, row, **old_chunk_gate)
     else:
         mode = "simple"
-        unfolded = unfold_chunk_simple(supabase, row)
+        unfolded = unfold_chunk_simple(supabase, row, **old_chunk_gate)
     unfolded["_score"] = rrf
     return {
         "label": label,
@@ -232,13 +266,17 @@ def _dropped_row(
     row = block.get("chunk", {})
     unfolded = block.get("unfolded") or {}
     source_type = block.get("source_type", "chunk")
-    title = (
-        unfolded.get("title")
-        or row.get("title")
-        or row.get("service_name_ar")
-        or row.get("intro_title")
-        or ""
-    )
+    if source_type == "official_principle":
+        # A principle row has no ``title`` column; «المبدأ رقم N — {الباب}».
+        title = principle_title(row)
+    else:
+        title = (
+            unfolded.get("title")
+            or row.get("title")
+            or row.get("service_name_ar")
+            or row.get("intro_title")
+            or ""
+        )
     return {
         "db_id": row.get("id", "") or "",
         "title": title,
@@ -254,8 +292,9 @@ def _assemble_result(block: dict[str, Any], decision: dict[str, Any]) -> Reranke
     Dispatches on the block's ``source_type``. Regulation/appendix chunks keep
     the legacy ``source_type="chunk"`` shape (the existing ``reg_compliance_to_rqr`` path is
     unchanged; the regulation-vs-appendix distinction rides on ``source_row``).
-    Circular/service rows carry their own ``source_type`` and the full fetched
-    row in ``source_row`` for Wave 2a's type-aware adapter.
+    Circular/service/principle rows carry their own ``source_type`` and the full
+    fetched row in ``source_row`` for Wave 2a's type-aware adapter. A principle's
+    ``content`` is its rule text; ``regulation_title`` stays empty (no parent law).
     """
     row = block["chunk"]
     source_type = block.get("source_type", "chunk")
@@ -289,6 +328,17 @@ def _assemble_result(block: dict[str, Any], decision: dict[str, Any]) -> Reranke
             rrf=rrf,
             source_row=dict(row),
         )
+    if source_type == "official_principle":
+        return RerankedResult(
+            source_type="official_principle",
+            title=principle_title(row),
+            content=(row.get("text") or "").strip(),
+            relevance=relevance,
+            reasoning=reasoning,
+            db_id=db_id,
+            rrf=rrf,
+            source_row=dict(row),
+        )
 
     # Regulation / appendix chunk.
     unfolded = block.get("unfolded") or {}
@@ -306,6 +356,38 @@ def _assemble_result(block: dict[str, Any], decision: dict[str, Any]) -> Reranke
         db_id=db_id,
         rrf=rrf,
         source_row=dict(row),
+    )
+
+
+# -- Keep cap ------------------------------------------------------------------
+
+
+def _cap_sort_key(p: tuple[dict, dict]) -> tuple[int, float, float]:
+    """High-relevance ahead of medium, then decider score, then rrf (both desc).
+
+    The decider score is 0 for every qwen keep, so qwen's order is (tier, -rrf).
+    """
+    block, dec = p
+    rel = dec.get("relevance") or "medium"
+    return (0 if rel == "high" else 1, -float(dec.get("score") or 0.0), -block["rrf"])
+
+
+def _apply_keep_cap(
+    kept: list[tuple[dict, dict]],
+    max_keep: int,
+    is_old_chunk: Callable[[dict], bool],
+) -> tuple[list[tuple[dict, dict]], list[tuple[dict, dict]]]:
+    """Split the kept chunks into ``(capped, cut)``.
+
+    Everything that isn't an old chunk is sorted and capped at ``max_keep`` as
+    if the old chunks weren't there. Up to ``TRANSITION_EXTRA_KEEP`` old chunks
+    then follow it, best first. With no old chunk this is one flat cap.
+    """
+    rest = sorted((p for p in kept if not is_old_chunk(p[0])), key=_cap_sort_key)
+    old = sorted((p for p in kept if is_old_chunk(p[0])), key=_cap_sort_key)
+    return (
+        rest[:max_keep] + old[:TRANSITION_EXTRA_KEEP],
+        rest[max_keep:] + old[TRANSITION_EXTRA_KEEP:],
     )
 
 
@@ -334,13 +416,15 @@ async def _run_decider(
     user_msg: str,
     labels: list[str],
     models: list[str],
+    principle_labels: frozenset[str] = frozenset(),
 ) -> tuple[_decider.DeciderReply, RegRerankerClassification, dict[str, float]] | None:
     """One decider request for the sub-query → ``(reply, classification, scores)``.
 
     ``None`` = every decider failed (or answered malformed) → the caller runs
     qwen. Never raises: a decider bug must cost speed, not the sub-query.
+    ``principle_labels`` get the principle clause on their questions.
     """
-    questions, required = decider_rules.build_questions(labels)
+    questions, required = decider_rules.build_questions(labels, principle_labels)
     try:
         reply = await _decider.decide(user_msg, questions, required=required, models=models)
         if reply is None:
@@ -385,7 +469,8 @@ async def run_reranker_for_query(
             RPC similarity score). Chunk rows additionally carry the
             ``unfold_reranker.CHUNK_SELECT`` columns (+ ``corpus``).
         supabase: Supabase client for the candidate-view render hops.
-        max_keep: Per-sub-query keep cap — a single flat cap (default 8).
+        max_keep: Per-sub-query keep cap — a single flat cap (default 8). Up to
+            ``TRANSITION_EXTRA_KEEP`` eligible old-law chunks are added on top.
         model_override: Optional model registry key.
         round_trace: Optional list; one trace dict appended for the pass.
         planner_brief: Optional planner-distilled background (the
@@ -426,12 +511,18 @@ async def run_reranker_for_query(
             [],
         )
 
+    # Supersession pairs: cached and fail-open, so a law with no pair costs no
+    # query per chunk and its block is unchanged.
+    supersessions = await asyncio.to_thread(load_supersessions, supabase)
+    today = riyadh_today()
+
     first_labels = [_next_label() for _ in valid_chunks]
     active_blocks: list[dict[str, Any]] = list(
         await asyncio.gather(*[
             asyncio.to_thread(
                 _make_block, supabase, ch, lbl,
                 ch.get("_mode", "simple"), ch.get("_rrf", 0.0),
+                supersessions=supersessions, sub_query=query, today=today,
             )
             for ch, lbl in zip(valid_chunks, first_labels)
         ])
@@ -470,7 +561,13 @@ async def run_reranker_for_query(
     # including its zero-keep reconsider retry (D4). ``None`` → qwen, unchanged.
     decider_models = _decider_models(engine, model_override)
     if decider_models:
-        decided = await _run_decider(query, user_msg, list(by_label), decider_models)
+        principle_labels = frozenset(
+            lbl for lbl, b in by_label.items()
+            if b["source_type"] == "official_principle"
+        )
+        decided = await _run_decider(
+            query, user_msg, list(by_label), decider_models, principle_labels,
+        )
         if decided is not None:
             reply, classification, decider_scores = decided
             usage_entries.append(reply.usage_entry)
@@ -647,24 +744,23 @@ async def run_reranker_for_query(
     all_kept = list(by_id.values())
 
     # -- Apply the per-sub-query keep cap (single flat cap) -------------------
-    # One flat cap over all kept chunks. Within the cap, high-relevance chunks
-    # are ordered ahead of medium; then the decider score (descending; 0 for
-    # every qwen keep, so qwen's order is unchanged); ties broken by rrf score
-    # (descending).
-    def _cap_sort_key(p: tuple[dict, dict]) -> tuple[int, float, float]:
-        block, dec = p
-        rel = dec.get("relevance") or "medium"
-        return (0 if rel == "high" else 1, -float(dec.get("score") or 0.0), -block["rrf"])
+    # One flat cap over all kept chunks, except that eligible old chunks take
+    # the extra slots instead.
+    def _is_old_chunk(block: dict[str, Any]) -> bool:
+        row = block["chunk"]
+        return takes_extra_slot(
+            supersessions, {"id": row.get("regulation_id")}, row.get("chunk_ref"),
+            query, today,
+        )
 
-    all_kept.sort(key=_cap_sort_key)
-    truncated = max(0, len(all_kept) - max_keep)
-    all_kept_capped = all_kept[:max_keep]
+    all_kept_capped, cut = _apply_keep_cap(all_kept, max_keep, _is_old_chunk)
+    truncated = len(cut)
     total_dropped += truncated
 
     if truncated > 0:
         # Cap-truncated chunks were keep-worthy to the LLM — record them as
         # forensic drops (reason "cap", no per-item reasoning).
-        for block, _dec in all_kept[max_keep:]:
+        for block, _dec in cut:
             all_dropped.append(_dropped_row(block, "", "cap"))
         logger.info(
             "Reranker [%s]: cap truncated %d results (max_keep=%d)",

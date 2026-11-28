@@ -56,6 +56,7 @@ from supabase import Client as SupabaseClient
 # module docstring of ``case_summary``. This is that rule applied to the library.
 from agents.deep_search_v4.shared.case_summary import strip_pipeline_sections
 from backend.app.errors import LunaHTTPException, ErrorCode
+from backend.app.middleware import guard_signals
 # The public blog wing owns its own visibility predicate (migrations 153/154);
 # the ``blog-subjects`` sitemap section reuses it rather than restating it.
 # Import-safe: ``public_blog_service`` reaches only ``errors`` + ``blog_service``.
@@ -92,6 +93,9 @@ from shared.library.chunk_images import (
     place_images,
 )
 from shared.library.courts import COURT_ORDER, COURT_VARIANTS, slug_for_court
+# The exposure budget lives in shared/ since the WI preview lock spends it from
+# agents/ too (wi_preview_lock.md §4). Re-exported here under the same names.
+from shared.library.gate_budget import GateBudget, free_budget
 from shared.library.entities import ENTITY_ORDER
 from shared.library.entities import slug_for_name as slug_for_provider
 from shared.library.sectors import SECTOR_SLUGS, slug_for_sector
@@ -606,7 +610,8 @@ def get_item_meta(
     Keyed on the composite PK ``(content_type, content_id)`` (migration 095).
     ``content_id`` is TEXT in the schema; callers pass whatever key shape the
     corpus uses (uuid, reg_ref, derived article key). Returns the row dict
-    (``slug``, ``seo_tier``, ``gate_override``, ``updated_at``) or ``None``.
+    (``slug``, ``seo_tier``, ``gate_override``, ``indexable``, ``updated_at``) or
+    ``None``.
 
     Read-only, no side effects. A query error is swallowed to ``None`` so a
     sidecar blip degrades to "no override" (→ section default) rather than a 500.
@@ -616,7 +621,10 @@ def get_item_meta(
     try:
         result = (
             supabase.table("seo_item_meta")
-            .select("content_type, content_id, slug, seo_tier, gate_override, updated_at")
+            .select(
+                "content_type, content_id, slug, seo_tier, gate_override, "
+                "indexable, updated_at"
+            )
             .eq("content_type", content_type)
             .eq("content_id", str(content_id))
             .limit(1)
@@ -1218,18 +1226,9 @@ def project_images(
 # then SPENT across its sections in reading order. Callers must not re-derive it.
 
 
-@dataclass(frozen=True)
-class GateBudget:
-    """A wing's exposure dial. ``ratio`` is the policy; the bounds keep it sane.
-
-    ``floor`` exists for SEO — thin content ranks badly, and an over-tight gate
-    costs the traffic these pages are published for. ``ceiling`` exists for the
-    opposite reason: a 45k-char نظام must not leak 7k just because it is long.
-    """
-
-    ratio: float
-    floor: int
-    ceiling: int
+# ``GateBudget`` + ``free_budget`` are defined in ``shared/library/gate_budget.py``
+# (imported at the top) — moved so the workspace preview lock can spend the same
+# budget from agents/ without importing backend/.
 
 
 # «gated» has to MEAN something. A document that cannot clear both of these after
@@ -1237,14 +1236,6 @@ class GateBudget:
 # `gate_decision` either cuts it deeper or marks it honestly open.
 MIN_WITHHELD_RATIO = 0.5
 MIN_WITHHELD_CHARS = 800
-
-
-def free_budget(total_chars: int, budget: GateBudget) -> int:
-    """The document-wide free allowance in characters. Pure, no DB."""
-    return min(
-        max(round(budget.ratio * max(0, int(total_chars))), budget.floor),
-        budget.ceiling,
-    )
 
 
 def gate_decision(
@@ -2060,6 +2051,7 @@ async def resolve_access(
             reason="already_unlocked" if outcome == "conflict" else "ledger_unavailable",
             used=state.used, limit=state.limit, resets_at=state.resets_at,
         )
+    guard_signals.report_unlock_written(str(user_id), ct, cost)
     return AccessDecision(
         may_unlock=True, charged=True, reason="granted", cost=cost,
         used=state.used + cost, limit=state.limit, resets_at=state.resets_at,
@@ -4142,7 +4134,7 @@ def get_regulation_doc(
     try:
         meta = (
             supabase.table("seo_item_meta")
-            .select("content_id")
+            .select("content_id, indexable")
             .eq("content_type", "regulation")
             .eq("slug", slug)
             .limit(1)
@@ -4154,6 +4146,7 @@ def get_regulation_doc(
         content_id = meta_rows[0].get("content_id")
         if not content_id:
             return None
+        indexable = bool(meta_rows[0].get("indexable", True))
 
         reg_res = (
             supabase.table("regulations_v2")
@@ -4451,6 +4444,7 @@ def get_regulation_doc(
         "metadata": _reg_metadata(reg),
         "summary_md": reg.get("llm_summary") or reg.get("summary"),
         "gate": gate,
+        "indexable": indexable,
         "toc": toc,
         # article_index links each مادة page from the doc TOC (empty until the
         # seo_articles index is built for this regulation). Additive — existing
@@ -5342,6 +5336,7 @@ def get_regulation_article(
             "status": map_reg_status(reg.get("status_class")),
         },
         "gate": gate,
+        "indexable": bool(pub_meta.get("indexable", True)),
         "is_fallback_body": is_fallback_body,
         "context_title": chunk.get("title"),
         "text": cut["text"],
@@ -5394,6 +5389,7 @@ def sitemap_article_urls(
             .select("content_id, slug, updated_at", count="exact")
             .eq("content_type", "article")
             .not_.is_("slug", "null")
+            .eq("indexable", True)
             .order("updated_at", desc=True)
             .order("content_id", desc=False)
             .range(offset, offset + page_size - 1)
@@ -5807,7 +5803,7 @@ def get_circular_doc(
     try:
         meta = (
             supabase.table("seo_item_meta")
-            .select("content_id")
+            .select("content_id, indexable")
             .eq("content_type", "circular")
             .eq("slug", slug)
             .limit(1)
@@ -5819,6 +5815,7 @@ def get_circular_doc(
         content_id = meta_rows[0].get("content_id")
         if not content_id:
             return None
+        indexable = bool(meta_rows[0].get("indexable", True))
 
         circ_res = (
             supabase.table("circulars")
@@ -5888,6 +5885,7 @@ def get_circular_doc(
         "official_sources": official_sources,
         "metadata": metadata,
         "gate_effective": gate_effective,
+        "indexable": indexable,
         "text": cut["visible_text"],
         "is_truncated": cut["is_truncated"],
         "hidden_placeholder_lines": cut["hidden_placeholder_lines"],

@@ -7,10 +7,35 @@ import { ShareArtifactDialog } from "./ShareArtifactDialog";
 import { SaveAsBlogDialog } from "./SaveAsBlogDialog";
 import { AgentOutputDisclaimer } from "./AgentOutputDisclaimer";
 import { WorkspaceItemActionBar } from "./WorkspaceItemActionBar";
+import { WiPreviewWall } from "./WiPreviewWall";
+import {
+  ExtendedSynthesisLead,
+  ExtendedSynthesisTrail,
+} from "./ExtendedSynthesisSections";
 import { useSetWorkspaceItemFeedback } from "@/hooks/use-workspace";
-import { useWorkspaceItemReferences } from "@/hooks/use-workspace-item-references";
+import {
+  useWorkspaceItemReferences,
+  useWorkspaceItemReferencesHiddenCount,
+  useWorkspaceItemReferencesPaidLockedCount,
+} from "@/hooks/use-workspace-item-references";
+import { useWorkspaceItemFileRefs } from "@/hooks/use-workspace-item-file-refs";
 import { DEMO_DISABLED_HINT } from "@/hooks/use-demo-conversation";
+import { FileRefChip } from "./FileRefChip";
+import { FileRefList } from "./FileRefList";
+import { FileRefSectionDialog } from "./FileRefSectionDialog";
+import {
+  canonicalFileRef,
+  findFileRefTags,
+  type FileRefRow,
+} from "@/lib/contracts/file-refs";
+import {
+  isWiPreviewLocked,
+  wiPreviewVisibleContent,
+} from "@/lib/contracts/wi-preview";
+import { parseExtendedSynthesis } from "@/lib/contracts/extended-synthesis";
 import type { WorkspaceFeedback, WorkspaceItem } from "@/types";
+
+const NO_FILE_REFS: FileRefRow[] = [];
 
 interface AgentSearchViewerProps {
   item: WorkspaceItem;
@@ -54,6 +79,24 @@ interface AgentSearchViewerProps {
  *
  * Both flows feed ReferencePanel via a single coalesced ``focusedN`` value.
  * Whichever fires most recently wins; ``onFlashDone`` clears BOTH.
+ *
+ * WI preview lock (wi_preview_lock.md §7): a free user's locked report renders
+ * the visible part only (``wiPreviewVisibleContent`` — the server's legacy line
+ * stripped), ``WiPreviewWall`` right after it, the server-filtered reference
+ * list with its hidden-count line, and NO مشاركة / حفظ كمدونة / PDF — نسخ
+ * stays and copies the visible part. Without ``preview`` nothing changes.
+ *
+ * «بحث شامل» (``metadata.subtype === "extended_synthesis"``, the merger's
+ * merged answer): the same body, references and action bar, plus its own
+ * sections from the metadata — ``ExtendedSynthesisLead`` above the body
+ * (chip + meta line, «نقاط القوة والضعف», «الجواب») and
+ * ``ExtendedSynthesisTrail`` after it (settled disagreements, gaps, angles left
+ * out, the child reports — each opens that report in the pane). Every other
+ * subtype renders exactly as before.
+ *
+ * «من مستنداتك» (aggregator_file_refs.md §4.6): the body's ``[F1·S7]`` / ``[F1]``
+ * tags render as neutral ``FileRefChip`` squares, the cited parts are listed
+ * under «المراجع» (``FileRefList``), and both open ``FileRefSectionDialog``.
  */
 export function AgentSearchViewer({
   item,
@@ -61,9 +104,45 @@ export function AgentSearchViewer({
   onFlashDone,
   isDemo = false,
 }: AgentSearchViewerProps) {
+  const previewLocked = isWiPreviewLocked(item);
+  const visibleContent = wiPreviewVisibleContent(item);
+  const referenceOpts = { locked: previewLocked };
   const { data: references = [], isLoading: isLoadingReferences } =
-    useWorkspaceItemReferences(item.item_id);
+    useWorkspaceItemReferences(item.item_id, referenceOpts);
+  const hiddenReferenceCount = useWorkspaceItemReferencesHiddenCount(
+    item.item_id,
+    referenceOpts,
+  );
+  const paidLockedReferenceCount = useWorkspaceItemReferencesPaidLockedCount(
+    item.item_id,
+    referenceOpts,
+  );
+  // «من مستنداتك» (aggregator_file_refs.md §4.6): the rows behind the body's
+  // ``[F1·S7]`` / ``[F1]`` tags. A tag with no row — still loading, a failed
+  // read, or a ref the publisher did not resolve — is hidden (display only).
+  const { data: fileRefRows } = useWorkspaceItemFileRefs(item.item_id);
+  const fileRefs = fileRefRows ?? NO_FILE_REFS;
+  const fileRefByRef = useMemo(
+    () => new Map(fileRefs.map((row) => [canonicalFileRef(row.ref_id) ?? row.ref_id, row])),
+    [fileRefs],
+  );
+  // A preview-locked report lists only the parts its visible text cites.
+  const listedFileRefs = useMemo(() => {
+    if (!previewLocked) return fileRefs;
+    const shown = new Set(findFileRefTags(visibleContent).flatMap((t) => t.refs));
+    return fileRefs.filter((row) => shown.has(canonicalFileRef(row.ref_id) ?? row.ref_id));
+  }, [fileRefs, previewLocked, visibleContent]);
+  const [openFileRef, setOpenFileRef] = useState<string | null>(null);
+  const renderFileRef = useCallback(
+    (ref: string) => {
+      const row = fileRefByRef.get(ref);
+      return row ? <FileRefChip row={row} onOpen={setOpenFileRef} /> : null;
+    },
+    [fileRefByRef],
+  );
   const setFeedback = useSetWorkspaceItemFeedback();
+  // null for every subtype but «بحث شامل» — those render exactly as before.
+  const extended = useMemo(() => parseExtendedSynthesis(item.metadata), [item.metadata]);
   const [localFocusedN, setLocalFocusedN] = useState<number | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [saveBlogOpen, setSaveBlogOpen] = useState(false);
@@ -100,9 +179,12 @@ export function AgentSearchViewer({
   // this the user would copy [n] markers with no titles to resolve them.
   // ``appendReferencesForCopy`` (ReferencePanel) builds the «المراجع» block —
   // one ``{n}-{referenceCopyLabel}`` line each; the writer editor shares it.
+  // A preview copies its visible part only (never the legacy wall line).
+  // File-ref tags copy as «(القسم 7 من …)»; one with no row is dropped, as on
+  // screen (aggregator_file_refs.md §4.7).
   const copyContent = useMemo(
-    () => appendReferencesForCopy(item.content_md ?? "", references),
-    [item.content_md, references],
+    () => appendReferencesForCopy(visibleContent, references, fileRefs),
+    [visibleContent, references, fileRefs],
   );
 
   return (
@@ -114,14 +196,41 @@ export function AgentSearchViewer({
       data-tour="wi-body"
     >
       <ArtifactPreview
-        content={item.content_md ?? ""}
+        // «بحث شامل» only: a fresh scroll viewport per item, so opening a
+        // child report from the bottom of the merged answer (or coming back to
+        // it) starts at the top. Other items keep the shared key — unchanged.
+        key={extended ? `extended-${item.item_id}` : undefined}
+        content={visibleContent}
         copyContent={copyContent}
         hideToolbar
         onCitationClick={handleBodyCitationClick}
+        renderFileRef={renderFileRef}
+        header={
+          extended ? (
+            <ExtendedSynthesisLead
+              data={extended}
+              refCount={
+                !isLoadingReferences && references.length > 0
+                  ? references.length
+                  : extended.ref_count
+              }
+            />
+          ) : undefined
+        }
         footer={
           <>
+            {previewLocked && item.preview && (
+              <WiPreviewWall preview={item.preview} contentType={item.kind} />
+            )}
+            {extended && (
+              <ExtendedSynthesisTrail
+                data={extended}
+                conversationId={item.conversation_id}
+              />
+            )}
             <ReferencePanel
               references={references}
+              layout="grid"
               // Access-tiers Phase C: source bodies no longer ride the list.
               // The panel needs the WI id to fetch ONE source on demand from
               // ``/workspace/{item_id}/references/{n}/source``; without it no
@@ -130,7 +239,10 @@ export function AgentSearchViewer({
               focusedReferenceN={focusedN}
               onFlashDone={handleFlashDone}
               isLoading={isLoadingReferences}
+              hiddenCount={previewLocked ? hiddenReferenceCount : undefined}
+              paidLockedCount={paidLockedReferenceCount}
             />
+            <FileRefList rows={listedFileRefs} onOpen={setOpenFileRef} />
             <AgentOutputDisclaimer />
           </>
         }
@@ -138,10 +250,12 @@ export function AgentSearchViewer({
       <WorkspaceItemActionBar
         floating
         copyText={copyContent}
-        // «PDF» export (PDF / Word) of the same payload نسخ copies.
-        exportTitle={item.title}
-        onShare={() => setShareOpen(true)}
-        onSaveBlog={() => setSaveBlogOpen(true)}
+        // «PDF» export (PDF / Word) of the same payload نسخ copies. Never
+        // offered for a preview (§9.4) — nor مشاركة / حفظ كمدونة, which the
+        // server would refuse with 402 anyway.
+        exportTitle={previewLocked ? undefined : item.title}
+        onShare={previewLocked ? undefined : () => setShareOpen(true)}
+        onSaveBlog={previewLocked ? undefined : () => setSaveBlogOpen(true)}
         publishDisabledHint={isDemo ? DEMO_DISABLED_HINT : undefined}
         // Omitting `onFeedback` is what HIDES the thumbs (the bar keys the
         // pair off that prop) — the shared-column reason is on `isDemo`.
@@ -149,16 +263,29 @@ export function AgentSearchViewer({
         onFeedback={isDemo ? undefined : handleFeedback}
         feedbackPending={setFeedback.isPending}
       />
-      <ShareArtifactDialog
+      {!previewLocked && (
+        <ShareArtifactDialog
+          itemId={item.item_id}
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+        />
+      )}
+      <FileRefSectionDialog
         itemId={item.item_id}
-        open={shareOpen}
-        onOpenChange={setShareOpen}
+        row={
+          openFileRef
+            ? fileRefByRef.get(canonicalFileRef(openFileRef) ?? openFileRef) ?? null
+            : null
+        }
+        onClose={() => setOpenFileRef(null)}
       />
-      <SaveAsBlogDialog
-        itemId={item.item_id}
-        open={saveBlogOpen}
-        onOpenChange={setSaveBlogOpen}
-      />
+      {!previewLocked && (
+        <SaveAsBlogDialog
+          itemId={item.item_id}
+          open={saveBlogOpen}
+          onOpenChange={setSaveBlogOpen}
+        />
+      )}
     </div>
   );
 }
