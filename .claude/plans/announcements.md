@@ -30,6 +30,15 @@ Types: `frontend/lib/contracts/announcements.ts` (web `@/lib/contracts`, app `@c
 | Web | `lib/api.ts` `announcementsApi`, `hooks/use-announcements.ts`, `components/announcements/{AnnouncementsBell,AnnouncementPopup,MessagesPage,AnnouncementBody}.tsx`, `app/messages/{layout,page}.tsx`, bell in `SidebarFooter.tsx`, popup in `ChatLayoutClient.tsx`, `/messages` in robots disallow. |
 | App | bell beside the home-header settings button, popup host in the `(app)` layout, `app/(app)/messages.tsx`. |
 
+## Web layout — design ب «المسار» (owner pick 2026-11-28)
+
+Popup + /messages row share `components/announcements/` (`AnnouncementBody.tsx` pieces, `AnnouncementArt.tsx` drawings, `announcement-parts.ts` rules + `__tests__/`).
+
+- `body_md` stays plain markdown (the app renders it as is). The web reads its shape: text before the first line that is ONLY a link → prose; that run of link-only lines → tiles (first = green, others = mauve); text after → the centred footer note. `link_label`/`link_url`, if set, is one more tile. No link-only line → all prose (older messages unchanged).
+- Tile/prose links: `/path` → same tab (Next `Link`) + closes the popup (= read); `https://` → new tab; `//host`, `/\host` and anything else are never treated as in-app. `MarkdownRenderer` is untouched (chat links still open a new tab).
+- Drawing: `announcementArt()` — a body linking to `/learn/comprehensive-search` gets the «البحث الشامل» drawing; every other message gets the generic bell. Extend by adding a page → drawing row there. No DB column.
+- The popup focuses itself on open (not its first button); closes with X, a tap outside or Esc — no «حسناً».
+
 ## Popup rules (both clients)
 
 - Only for a signed-in user, after the list has loaded, never on the messages page itself.

@@ -1,18 +1,27 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  AnnouncementLink,
-  AnnouncementMarkdown,
+  ANNOUNCEMENT_PROSE_CLASS,
+  AnnouncementNewPill,
+  AnnouncementNote,
+  AnnouncementProse,
+  AnnouncementTile,
   formatAnnouncementDate,
 } from "@/components/announcements/AnnouncementBody";
+import { AnnouncementIcon } from "@/components/announcements/AnnouncementArt";
+import {
+  announcementArt,
+  splitAnnouncementBody,
+} from "@/components/announcements/announcement-parts";
 import {
   useAnnouncements,
   useMarkAnnouncementsRead,
 } from "@/hooks/use-announcements";
 import { cn } from "@/lib/utils";
+import type { Announcement } from "@/lib/contracts";
 
 function MessagesSkeleton() {
   return (
@@ -34,13 +43,19 @@ export function MessagesPage() {
   const { data, isLoading, isError, refetch, isFetching } = useAnnouncements();
   const markRead = useMarkAnnouncementsRead();
   const [freshIds, setFreshIds] = useState<ReadonlySet<string> | null>(null);
+  // Snapshot ONCE. Guarded by a ref, not by `freshIds`: the optimistic flip
+  // re-renders this page at a higher priority, from the committed state where
+  // `freshIds` may still be null — the effect would then run again on the
+  // already-flipped list and overwrite the snapshot with "nothing is new".
+  const snapshotTaken = useRef(false);
 
   useEffect(() => {
-    if (!data || freshIds !== null) return;
+    if (!data || snapshotTaken.current) return;
+    snapshotTaken.current = true;
     const unread = data.items.filter((i) => !i.read).map((i) => i.announcement_id);
     setFreshIds(new Set(unread));
     if (unread.length > 0) markRead.mutate(unread);
-  }, [data, freshIds, markRead]);
+  }, [data, markRead]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden" dir="rtl">
@@ -75,49 +90,79 @@ export function MessagesPage() {
             </div>
           ) : (
             <ul className="space-y-3">
-              {data.items.map((item) => {
-                const fresh = freshIds?.has(item.announcement_id) ?? !item.read;
-                return (
-                  <li
-                    key={item.announcement_id}
-                    className={cn(
-                      "rounded-xl border bg-card p-5",
-                      fresh ? "border-primary/40 bg-primary/5" : "border-border",
-                    )}
-                    data-testid="announcement-item"
-                  >
-                    <div className="flex items-start gap-2">
-                      {fresh && (
-                        <span
-                          className="mt-2 h-2 w-2 shrink-0 rounded-full bg-primary"
-                          aria-label="جديدة"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <h2 className="text-base font-bold text-foreground">
-                          {item.title}
-                        </h2>
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          {formatAnnouncementDate(item.published_at)}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-3">
-                      <AnnouncementMarkdown item={item} />
-                    </div>
-                    <AnnouncementLink
-                      item={item}
-                      variant="outline"
-                      size="sm"
-                      className="mt-4"
-                    />
-                  </li>
-                );
-              })}
+              {data.items.map((item) => (
+                <AnnouncementRow
+                  key={item.announcement_id}
+                  item={item}
+                  fresh={freshIds?.has(item.announcement_id) ?? !item.read}
+                />
+              ))}
             </ul>
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * One message on /messages — design ب «المسار»: the message's small icon (its
+ * subject's glyph, or the generic bell), «جديد» + date, the title, the prose,
+ * the actions as compact tiles (side by side from `sm`) and the note. Only a
+ * fresh message gets the green first tile; an older one stays quiet.
+ */
+function AnnouncementRow({ item, fresh }: { item: Announcement; fresh: boolean }) {
+  const { lead, actions, note } = splitAnnouncementBody(item);
+  const art = announcementArt(item);
+
+  return (
+    <li
+      className={cn(
+        "rounded-2xl border bg-card p-5",
+        fresh ? "border-primary/40 shadow-sm" : "border-border",
+      )}
+      data-testid="announcement-item"
+    >
+      <div className="flex items-center gap-3.5">
+        <span
+          className={cn(
+            "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border",
+            fresh ? "border-file-ref-border bg-surface-2" : "border-border bg-muted/50",
+          )}
+        >
+          <AnnouncementIcon art={art} muted={!fresh} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            {fresh && <AnnouncementNewPill />}
+            {formatAnnouncementDate(item.published_at)}
+          </p>
+          <h2 className="mt-0.5 text-base font-bold leading-7 text-foreground [text-wrap:balance]">
+            {item.title}
+          </h2>
+        </div>
+      </div>
+
+      <AnnouncementProse markdown={lead} className={cn("mt-4", ANNOUNCEMENT_PROSE_CLASS)} />
+
+      {actions.length > 0 && (
+        <div className={cn("mt-4 grid gap-2.5", actions.length > 1 && "sm:grid-cols-2")}>
+          {actions.map((action, i) => (
+            <AnnouncementTile
+              key={`${action.href}-${i}`}
+              action={action}
+              primary={fresh && i === 0}
+              compact
+            />
+          ))}
+        </div>
+      )}
+
+      {note && (
+        <div className="mt-4">
+          <AnnouncementNote markdown={note} />
+        </div>
+      )}
+    </li>
   );
 }
