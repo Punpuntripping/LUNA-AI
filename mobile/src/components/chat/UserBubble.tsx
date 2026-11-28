@@ -29,7 +29,7 @@ export const MAX_MESSAGE_CHARS = 10_000;
 
 export const UserBubble = memo(function UserBubble({ message }: { message: Message }) {
   const { colours, radius } = useTheme();
-  const { conversationId, isDemo, editAndResend, setEditingMessage, retry } = useChatRow();
+  const { conversationId, isDemo, editAndResend, setEditingMessage, onInputFocus, onInputBlur, retry } = useChatRow();
   const running = useIsConversationRunning(conversationId);
   const name = useSession((s) => s.user?.call_name?.trim() || s.user?.full_name_ar?.trim() || "أنت");
   const [menu, setMenu] = useState(false);
@@ -91,6 +91,9 @@ export const UserBubble = memo(function UserBubble({ message }: { message: Messa
             testID="user-message-edit-input"
             value={draft}
             onChangeText={setDraft}
+            onFocus={onInputFocus}
+            onPressIn={onInputFocus}
+            onBlur={onInputBlur}
             multiline
             autoFocus
             maxLength={MAX_MESSAGE_CHARS}

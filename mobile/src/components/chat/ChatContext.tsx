@@ -21,6 +21,11 @@ export interface ChatRowActions {
    *  the screen keeps that row in view above the keyboard (QA F3). Closing
    *  only clears the screen's state if it still points at this message. */
   setEditingMessage: (messageId: string, editing: boolean) => void;
+  /** The inline editor's input focus (and press) / blur — the list follows the
+   *  keyboard only while the composer or this editor owns it
+   *  (chat/keyboard-freeze.ts). */
+  onInputFocus: () => void;
+  onInputBlur: () => void;
   retry: (userMessageId: string) => void;
   regenerate: (assistantMessageId: string) => void;
   openCitation: (artifactId: string, n: number) => void;

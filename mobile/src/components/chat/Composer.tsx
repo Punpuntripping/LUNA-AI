@@ -95,6 +95,13 @@ export interface ComposerProps {
   /** Bumped when the screen adds a قالب or مدونة — clears the attachment
    *  error line like the web's `setValidationError(null)` on those picks. */
   errorResetKey?: number;
+  /** The input's focus / press / blur (the chat list follows the keyboard only
+   *  while the composer owns it — chat/keyboard-freeze.ts). A press matters on
+   *  its own: Android's back key hides the keyboard but keeps the focus, so
+   *  the next tap reopens it without a focus event. */
+  onFocus?: () => void;
+  onPressIn?: () => void;
+  onBlur?: () => void;
 }
 
 export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
@@ -116,6 +123,9 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
     sendableWithoutText = false,
     blockSend = false,
     errorResetKey = 0,
+    onFocus,
+    onPressIn,
+    onBlur,
   },
   ref,
 ) {
@@ -361,6 +371,9 @@ export const Composer = forwardRef<TextInput, ComposerProps>(function Composer(
           testID="composer-input"
           value={value}
           onChangeText={onChangeText}
+          onFocus={onFocus}
+          onPressIn={onPressIn}
+          onBlur={onBlur}
           multiline
           maxLength={MAX_MESSAGE_CHARS}
           placeholder="اكتب سؤالك القانوني…"

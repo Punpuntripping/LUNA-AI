@@ -1,7 +1,7 @@
-import { Dimensions, StyleSheet, Text, type TextProps } from "react-native";
+import { StyleSheet, Text, type TextProps } from "react-native";
 
 import { useReadingTextStyle } from "@/components/reading/ReadingText";
-import { createFontScaleStore, useFontScale } from "@/theme/font-scale";
+import { useLayoutFontScale } from "@/theme/font-scale-store";
 import { fontFamilyFor, type FontWeight } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { MAX_FONT_SCALE, typeVariants, type TypeVariant } from "@/theme/typography";
@@ -14,15 +14,6 @@ export interface AppTextProps extends TextProps {
   tone?: TextTone;
   align?: "auto" | "center";
 }
-
-/** The OS font scale — one Dimensions listener for every AppText. */
-const fontScaleStore = createFontScaleStore({
-  read: () => Dimensions.get("window").fontScale,
-  listen: (onChange) => {
-    const subscription = Dimensions.addEventListener("change", onChange);
-    return () => subscription.remove();
-  },
-});
 
 /** The only Text the app renders: Noto Naskh Arabic, theme colours, RTL base
  *  direction. Alignment stays `auto` — the paragraph's direction decides, so
@@ -37,10 +28,12 @@ export function AppText({
   ...rest
 }: AppTextProps) {
   const { colours } = useTheme();
-  // Keyed by the OS font scale: a font-size change while the app is open
-  // leaves mounted text measured at the old scale (theme/font-scale.ts) — a
-  // new Text is measured at the new one.
-  const fontScale = useFontScale(fontScaleStore);
+  // Keyed by the settled OS font scale: a font-size change while the app is
+  // open leaves mounted text measured at the old scale (theme/font-scale.ts) —
+  // a Text created once the change has settled is measured at the new one.
+  // Screens remount whole (FontScaleBoundary); this covers text outside them
+  // (headers, toasts, root popups).
+  const fontScale = useLayoutFontScale();
   const colour = {
     primary: colours.textPrimary,
     secondary: colours.textSecondary,

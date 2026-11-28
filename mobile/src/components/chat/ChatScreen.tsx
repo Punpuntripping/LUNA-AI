@@ -36,7 +36,13 @@ import {
 import { useConversationDetail, useCreateConversation, useDeleteConversation } from "@/chat/use-conversations";
 import { useMessages } from "@/chat/use-messages";
 import { useParallelGate } from "@/chat/use-parallel-cap";
-import { MODAL_SETTLE_MS, modalCoordinator, useAnyModalOpen } from "@/lib/modal-coordinator";
+import {
+  INITIAL_KEYBOARD_FROZEN,
+  KEYBOARD_OPEN_WAIT_MS,
+  keyboardFrozenAfter,
+  type KeyboardFreezeEvent,
+} from "@/chat/keyboard-freeze";
+import { modalCoordinator, useAnyModalOpen } from "@/lib/modal-coordinator";
 import { clearVisibleConversation, setVisibleConversation } from "@/push/handling";
 import { useArtifactInfo, useArtifactKinds } from "@/chat/use-workspace-lookup";
 import { AppText } from "@/components/AppText";
@@ -84,10 +90,8 @@ const OPEN_PIN_SETTLE_MS = 1_200;
 /** `c/new` waits this long for `message_start` before showing `c/{id}` anyway
  *  (a gate refusal comes back well before; this only bounds a slow start). */
 const FIRST_SEND_WAIT_MS = 4_000;
-/** After the last modal over the chat is gone, its dismissal's synthetic
- *  keyboard event still has to pass before the list listens again (QA F3). */
-const MODAL_FREEZE_TAIL_MS = MODAL_SETTLE_MS + 200;
-/** A keyboard that does not report hidden by then is frozen over anyway. */
+/** A keyboard dismissed for a modal that does not report hidden by then is
+ *  frozen over anyway. */
 const KEYBOARD_DISMISS_WAIT_MS = 1_000;
 
 /** While a user bubble is edited inline the list must NOT lift with the
@@ -222,6 +226,48 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     const sub = KeyboardEvents.addListener("keyboardDidShow", () => revealEdited(editingId));
     return () => sub.remove();
   }, [editingId, revealEdited]);
+
+  // ---- the list vs. keyboard events (QA F3, F1b — chat/keyboard-freeze.ts) ----
+  // Frozen by default: Android's Modal show/dismiss sends the list a synthetic
+  // keyboard «close» that scrolled it to the top, and a freeze set when a modal
+  // is noticed arrives after it. The composer's and the inline editor's focus
+  // or press unfreeze (before the IME animates, so the lift and its padding
+  // work); a finished hide freezes again. Only JS writes the shared value — the
+  // ref mirrors it (no UI-thread read).
+  const keyboardFrozen = useSharedValue(INITIAL_KEYBOARD_FROZEN);
+  const keyboardFrozenNow = useRef(INITIAL_KEYBOARD_FROZEN);
+  const applyFreeze = useCallback(
+    (event: KeyboardFreezeEvent) => {
+      const next = keyboardFrozenAfter(keyboardFrozenNow.current, event);
+      if (next === keyboardFrozenNow.current) return;
+      keyboardFrozenNow.current = next;
+      keyboardFrozen.set(next);
+    },
+    [keyboardFrozen],
+  );
+  const openWait = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (openWait.current) clearTimeout(openWait.current);
+    },
+    [],
+  );
+  const onInputFocus = useCallback(() => {
+    applyFreeze({ kind: "inputFocus" });
+    if (openWait.current) clearTimeout(openWait.current);
+    openWait.current = setTimeout(() => {
+      openWait.current = null;
+      applyFreeze({ kind: "openWaitOver", keyboardVisible: KeyboardController.isVisible() });
+    }, KEYBOARD_OPEN_WAIT_MS);
+  }, [applyFreeze]);
+  const onInputBlur = useCallback(
+    () => applyFreeze({ kind: "inputBlur", keyboardVisible: KeyboardController.isVisible() }),
+    [applyFreeze],
+  );
+  useEffect(() => {
+    const sub = KeyboardEvents.addListener("keyboardDidHide", () => applyFreeze({ kind: "keyboardDidHide" }));
+    return () => sub.remove();
+  }, [applyFreeze]);
 
   /** `typed` = what goes back into the composer on a refusal — the user's own
    *  text, never the template directive line appended to `content`. */
@@ -441,6 +487,8 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
         setTimeout(() => inputRef.current?.focus(), 50);
       },
       setEditingMessage,
+      onInputFocus,
+      onInputBlur,
       editAndResend: (text) => {
         if (!conversationId) return;
         startSend(conversationId, text);
@@ -467,7 +515,19 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
         await sending.catch(() => undefined);
       },
     }),
-    [conversationId, isDemo, artifactKinds, artifactInfo, draftKey, setDraft, setEditingMessage, startSend, scrollToEnd],
+    [
+      conversationId,
+      isDemo,
+      artifactKinds,
+      artifactInfo,
+      draftKey,
+      setDraft,
+      setEditingMessage,
+      onInputFocus,
+      onInputBlur,
+      startSend,
+      scrollToEnd,
+    ],
   );
 
   // ---- auto-open agent outputs over the chat (owner decision 2026-10-15) ----
@@ -482,59 +542,35 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     if (conversationId && autoOpen) streamStore.consumeAutoOpen(conversationId, autoOpen.itemId);
   }, [conversationId, autoOpen, openedItemId]);
 
-  // ---- modals over the chat vs. the list's keyboard handling (QA F3) ----
-  // react-native-keyboard-controller re-syncs the keyboard whenever an RN Modal
-  // is shown or dismissed on Android (ModalAttachedWatcher): a bare onMove +
-  // onEnd of height 0, with no onStart. KeyboardChatScrollView then scrolls to
-  // «offset captured at the last keyboard open» — 0 if the keyboard was never
-  // opened in this visit — so closing the output sheet in a long conversation
-  // threw the chat to its first messages (and to a stale spot otherwise).
-  // While the sheet or the conversation menu is up — and for the tail of its
-  // dismissal — the list ignores keyboard events (the library's `freeze`, made
-  // for exactly this). A keyboard that is open when a modal comes up is
-  // dismissed first and handled normally, so no keyboard padding is left
-  // frozen into the list.
+  // ---- modals over the chat (QA F3, F1b) ----
+  // Without a keyboard the list is already frozen (see «the list vs. keyboard
+  // events» above) — nothing to race. A keyboard that is up when a modal
+  // comes up (the ⋯ menu, the output sheet, a row's sheet) is dismissed and
+  // its hide handled normally — padding reset, then frozen by its
+  // keyboardDidHide — so no keyboard padding is left frozen into the list.
+  // The coordinator's notify covers a row's own sheet a render earlier, and
+  // both freeze at once if an input held focus without a soft keyboard.
   const [menuOpen, setMenuOpen] = useState(false);
   const sheetItemId = openedItemId ?? autoOpen?.itemId ?? null;
-  // Row long-press / copy menus are Modals too (shared Sheet registers with the
-  // modal coordinator) — they trigger the same keyboard re-sync on dismiss.
   const anyModalOpen = useAnyModalOpen();
   const modalOverChat = sheetItemId !== null || menuOpen || anyModalOpen;
-  const keyboardFrozen = useSharedValue(false);
   useEffect(() => {
-    if (!modalOverChat) {
-      const tail = setTimeout(() => keyboardFrozen.set(false), MODAL_FREEZE_TAIL_MS);
-      return () => clearTimeout(tail);
-    }
-    if (!KeyboardController.isVisible()) {
-      keyboardFrozen.set(true);
-      return undefined;
-    }
-    let cancelled = false;
-    const freeze = () => {
-      if (!cancelled) keyboardFrozen.set(true);
-    };
-    void KeyboardController.dismiss().then(freeze);
-    const fallback = setTimeout(freeze, KEYBOARD_DISMISS_WAIT_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(fallback);
-    };
-  }, [modalOverChat, keyboardFrozen]);
-  // A row's own sheet («افتح المصادر», copy / long-press menus) registers in the
-  // commit that shows it, but `anyModalOpen` reaches the effect above only
-  // after this whole screen (and the list) re-rendered — by then Android had
-  // shown the dialog, the re-sync above scrolled the list to the top, the row
-  // left the render window and FlashList recycled its cell, sheet and all (QA
-  // 2026-11-28 F1). Freeze in the coordinator's notify instead: the same flush
-  // as the sheet's commit, like the ⋯ menu's own state. A keyboard that is up
-  // still goes the effect's way (dismissed first, then frozen).
+    if (!modalOverChat) return undefined;
+    const keyboardVisible = KeyboardController.isVisible();
+    applyFreeze({ kind: "modalShown", keyboardVisible });
+    if (!keyboardVisible) return undefined;
+    void KeyboardController.dismiss();
+    const fallback = setTimeout(() => applyFreeze({ kind: "keyboardDidHide" }), KEYBOARD_DISMISS_WAIT_MS);
+    return () => clearTimeout(fallback);
+  }, [modalOverChat, applyFreeze]);
   useEffect(
     () =>
       modalCoordinator.subscribe(() => {
-        if (modalCoordinator.openCount() > 0 && !KeyboardController.isVisible()) keyboardFrozen.set(true);
+        if (modalCoordinator.openCount() > 0) {
+          applyFreeze({ kind: "modalShown", keyboardVisible: KeyboardController.isVisible() });
+        }
       }),
-    [keyboardFrozen],
+    [applyFreeze],
   );
 
   // ---- scrolling ----
@@ -684,6 +720,9 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
           ref={inputRef}
           value={draft}
           onChangeText={(text) => setDraft(draftKey, text)}
+          onFocus={onInputFocus}
+          onPressIn={onInputFocus}
+          onBlur={onInputBlur}
           onSend={() => void onSend()}
           onStop={onStop}
           running={running}

@@ -91,11 +91,10 @@ export const OpenArtifactButton = memo(function OpenArtifactButton({
           title="افتح المصادر"
           actions={ids.map((id) => {
             const entry = info.get(id);
-            const rowLabel = entry?.title || definiteArtifactName(entry);
-            const rowAlias = wiAlias(entry?.wiSeq);
             return {
               key: id,
-              label: rowAlias ? `${rowLabel} ${rowAlias}` : rowLabel,
+              // Web: the title alone — the alias is the trailing pill only.
+              label: entry?.title || definiteArtifactName(entry),
               icon: "deepSearch",
               // What tells «WI-2» from «WI-3» before opening either (web).
               trailing: <WiBadge seq={entry?.wiSeq} />,

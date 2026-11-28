@@ -4,6 +4,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { useSession } from "@/auth/session-store";
 import { useChatResumeOnForeground } from "@/chat/use-messages";
 import { AnnouncementPopupHost } from "@/components/announcements/AnnouncementPopupHost";
+import { fontScaleScreenLayout } from "@/components/FontScaleBoundary";
 import { ProfessionPromptHost } from "@/components/profession/ProfessionPromptHost";
 import { StackHeader } from "@/components/StackHeader";
 import { ToastHost } from "@/components/ToastHost";
@@ -28,6 +29,8 @@ export const unstable_settings = { anchor: "index" };
 // AnnouncementPopupHost: unread «رسائل ريحان» pop up one at a time (not on
 // the blocking restore screen). ProfessionPromptHost: «وش أقرب وصف لك؟»
 // (web OnboardingDialog) — it claims the screen before the messages do.
+// screenLayout: a live system font-size change remounts each screen's content
+// once it has settled (FontScaleBoundary) — never this navigator.
 export default function AppLayout() {
   const { colours } = useTheme();
   const deletionPending = useSession((s) => s.user?.deletion_pending === true);
@@ -36,6 +39,7 @@ export default function AppLayout() {
   return (
     <KeyboardProvider>
       <Stack
+        screenLayout={fontScaleScreenLayout}
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: colours.canvas },
