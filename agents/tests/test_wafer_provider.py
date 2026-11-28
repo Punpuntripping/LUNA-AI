@@ -32,7 +32,7 @@ OPENROUTER = "or-deepseek-v4-flash"
 SYNTHESIS = ("aggregator", "agent_writer")
 WAFER_HEADED = (
     "router", "reg_compliance_expander", "case_search_expander", "artifact_analyzer", *SYNTHESIS,
-    "extended_planner", "extended_merger", "deep_planner",
+    "extended_planner", "extended_merger", "extended_merger_many", "deep_planner",
 )
 
 

@@ -130,7 +130,7 @@ def _references_block(msg: str) -> str:
 
 
 def test_prompt_version():
-    assert PROMPT_VERSION == "merger-v2"
+    assert PROMPT_VERSION == "merger-v2.2"
 
 
 def test_system_prompt_is_the_mergers_own():
