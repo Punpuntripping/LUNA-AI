@@ -30,6 +30,9 @@ export interface DeepSearchSummary {
   sources: number;
   elapsedMs: number;
   log: string[];
+  /** «بحث شامل» run (`data.searches` seen) — the chip then says so (web
+   *  chat-store `DeepSearchSummary.extended`). */
+  extended: boolean;
 }
 
 const MAX_LOG = 200;
@@ -135,5 +138,10 @@ export function isSealable(run: DeepSearchProgressState | null | undefined): run
 }
 
 export function sealSummary(run: DeepSearchProgressState, nowMs: number): DeepSearchSummary {
-  return { sources: run.sources, elapsedMs: Math.max(0, nowMs - run.startedAt), log: run.log };
+  return {
+    sources: run.sources,
+    elapsedMs: Math.max(0, nowMs - run.startedAt),
+    log: run.log,
+    extended: run.searches !== null,
+  };
 }

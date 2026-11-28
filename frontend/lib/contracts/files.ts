@@ -116,6 +116,24 @@ export interface FilePinnedText {
   text: string;
 }
 
+/**
+ * A pinned article's wording as plain text («الإحالات»). The library stores
+ * each article with a markdown heading line naming it («### المادة العشرون
+ * بعد المائة:») and no other markdown (checked on the pinned articles
+ * 2026-11-27). The text is shown plain, so the heading marks are dropped and
+ * the words kept; its paragraphs are separated by blank lines, which would
+ * print as wide gaps, so each run of blank lines becomes one line break.
+ *
+ * Port of the web's `components/files/PinnedTexts.tsx` helper (the web keeps
+ * its own copy — change both together).
+ */
+export function plainArticleText(text: string): string {
+  return text
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]*/gm, "")
+    .replace(/\n[ \t]*(?:\n[ \t]*)+/g, "\n")
+    .trim();
+}
+
 /** `GET /files/{item_id}`. */
 export interface LibraryFileDetail extends LibraryFile {
   /** Full markdown summary. */
@@ -153,6 +171,16 @@ export interface FileMatch {
 
 export interface FileMatchResponse {
   match: FileMatch | null;
+}
+
+/**
+ * `POST /conversations/{conversation_id}/workspace/attachments/from-file`
+ * (Phase 3, migration 227) → 201 `WorkspaceItem`. `file_id` = the row's
+ * `file_id` when the backend sends one, else its `item_id` (web
+ * ComposerPlusMenu `file.file_id ?? file.item_id`). Idempotent per conversation.
+ */
+export interface AttachFromFileRequest {
+  file_id: string;
 }
 
 // ------------------------------------------

@@ -7,6 +7,7 @@ import { AnnouncementPopupHost } from "@/components/announcements/AnnouncementPo
 import { ProfessionPromptHost } from "@/components/profession/ProfessionPromptHost";
 import { StackHeader } from "@/components/StackHeader";
 import { ToastHost } from "@/components/ToastHost";
+import { ANGLES_COPY, FILES_COPY } from "@/files/copy";
 import { BasicEndedPromptHost } from "@/purchases/use-basic-ended-prompt";
 import { PushRuntime } from "@/push/PushRuntime";
 import { useTheme } from "@/theme/ThemeProvider";
@@ -53,6 +54,11 @@ export default function AppLayout() {
           {/* «مساحة العمل» + one item (2b) — they draw their own header (WI-n badge). */}
           <Stack.Screen name="workspace/[conversationId]" />
           <Stack.Screen name="workspace/item/[itemId]" />
+          {/* «الملفات» (web /files, plan 10): the library, one file, one «الخيوط» map. The
+              screens may set their own title / header (`<Stack.Screen options>` inside the route). */}
+          <Stack.Screen name="files/index" options={{ headerShown: true, title: FILES_COPY.pageTitle }} />
+          <Stack.Screen name="files/[itemId]" options={{ headerShown: true, title: FILES_COPY.pageTitle }} />
+          <Stack.Screen name="files/angles/[mapId]" options={{ headerShown: true, title: ANGLES_COPY.viewAngles }} />
           {/* Source reader (citation `[n]` taps) — owned by the source module; it sets its own title. */}
           <Stack.Screen name="source/[itemId]/[n]" options={{ headerShown: true, title: "المصدر" }} />
           <Stack.Screen name="settings" options={{ headerShown: true, title: "الإعدادات" }} />

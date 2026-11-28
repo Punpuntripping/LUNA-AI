@@ -417,6 +417,18 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         // banner is set (`begin` already cleared this conversation's last one).
         store.setNotice(conv, { kind: "deep_search_gated", info: ev.data });
         return false;
+      case "paid_feature_gated":
+        // A paid-only feature was refused (owner 2026-11-25; web use-chat).
+        // Like `deep_search_gated` the turn is saved and the Arabic reply
+        // streams in as tokens — keep reading; only the plans offer rides here.
+        store.setNotice(conv, { kind: "paid_feature_gated", info: ev.data });
+        return false;
+      case "ocr_progress":
+        // «تجهيز المستندات»: a step on this turn's files before the answer
+        // (web use-chat → setExtractingDocuments). The notices are persisted
+        // on the reply (`metadata.ocr_notices`) and render with it.
+        store.ocrProgress(conv, sid, ev.data);
+        return false;
       case "error": {
         const message = arabicOr(ev.data.detail, MSG_RUN_FAILED);
         ctx.outcome = fail(ctx, message);

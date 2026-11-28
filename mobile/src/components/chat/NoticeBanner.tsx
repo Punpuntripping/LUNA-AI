@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { MSG_PAID_PLAN_REQUIRED } from "@/api/errors";
 import { streamStore, useChatError, useChatNotice, type ChatNotice } from "@/chat/stream-store";
 import { AppText } from "@/components/AppText";
 import { Icon } from "@/components/Icon";
@@ -43,6 +44,9 @@ export function noticeText(notice: ChatNotice): string {
     case "deep_search_gated":
       // The send went through — FALLBACK's «تعذّر إرسال رسالتك» would be false.
       return arabic(notice.info.message_ar) ?? DEEP_SEARCH_GATED_FALLBACK;
+    case "paid_feature_gated":
+      // Answered too — the server's line (`PAID_FEATURE_MESSAGE_AR`), shown verbatim.
+      return arabic(notice.info.message_ar) ?? MSG_PAID_PLAN_REQUIRED;
   }
 }
 

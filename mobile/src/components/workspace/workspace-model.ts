@@ -93,6 +93,10 @@ export const SUBTYPE_LABEL: Record<string, string> = {
   memory_file: "ذاكرة",
   legal_opinion: "رأي قانوني",
   legal_synthesis: "تحليل قانوني",
+  // The merged answer of «بحث شامل» (contracts/extended-synthesis.ts).
+  extended_synthesis: "بحث شامل",
+  // The «النصوص المثبّتة» card stores its kind as its subtype too (web).
+  pinned_texts: KIND_LABEL.pinned_texts,
   defense_brief: "مذكرة دفاع",
   letter: "خطاب",
   statement_of_claim: "صحيفة دعوى",
@@ -130,6 +134,7 @@ const DEFINITE_SUBTYPE: Record<string, string> = {
   memory_file: "الذاكرة",
   legal_opinion: "الرأي القانوني",
   legal_synthesis: "التحليل القانوني",
+  extended_synthesis: "البحث الشامل",
 };
 const DEFINITE_KIND: Record<WorkspaceItemKind, string> = {
   attachment: "المرفق",

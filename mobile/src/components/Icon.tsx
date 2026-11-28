@@ -95,6 +95,46 @@ const ICONS = {
   professionEntrepreneur: { ios: "briefcase", android: "rocket_launch" },
   professionSpecialist: { ios: "checkmark.seal", android: "verified" },
   professionIndividual: { ios: "person.2", android: "group" },
+  // «الملفات» / «الخيوط» / «من مستنداتك» / paid gates (web parity plan 10).
+  // SF names are SF Symbols 1.0 (iOS 13) — safe on the iOS 16.4 floor.
+  // Sidebar row, /files, composer «من الملفات» (web lucide FolderOpen).
+  files: { ios: "folder", android: "folder_open" },
+  // «رفع ملف» on /files (lucide Upload).
+  upload: { ios: "tray.and.arrow.up", android: "upload" },
+  // A file / a file ref chip / a section (lucide FileText).
+  document: { ios: "doc.text", android: "description" },
+  // A section row of an opened file.
+  section: { ios: "doc.plaintext", android: "article" },
+  // A file holding several documents — the per-document heading (lucide Files).
+  documents: { ios: "rectangle.stack", android: "library_books" },
+  // «مقسّم إلى أقسام» on a file card (lucide ListTree).
+  sections: { ios: "list.bullet.indent", android: "segment" },
+  // «النص المستخرج» toggle in the file viewer (lucide ScanText).
+  scanText: { ios: "doc.text.viewfinder", android: "document_scanner" },
+  // Same-file popup header (lucide FileCheck2).
+  fileCheck: { ios: "text.badge.checkmark", android: "task" },
+  // «الإحالات» / pinned texts.
+  pin: { ios: "pin", android: "push_pin" },
+  // «الخيوط» (lucide Compass) and «على الخريطة» (lucide MapPinned).
+  threads: { ios: "safari", android: "explore" },
+  mapPin: { ios: "mappin.and.ellipse", android: "pin_drop" },
+  // A conversation heading over its maps / «افتح المحادثة» (lucide MessagesSquare).
+  conversations: { ios: "bubble.left.and.bubble.right", android: "forum" },
+  // Gaps, OCR-suspect angles, a missing file (lucide AlertTriangle / FileWarning).
+  warning: { ios: "exclamationmark.triangle", android: "warning" },
+  // «توسيع الكل» / «طيّ الكل» over the sections (lucide ChevronsUpDown / ChevronsDownUp).
+  expandAll: { ios: "rectangle.expand.vertical", android: "unfold_more" },
+  collapseAll: { ios: "rectangle.compress.vertical", android: "unfold_less" },
+  // Open in full / back to the compact view (lucide Maximize2 / Minimize2) — symmetric.
+  expand: { ios: "arrow.up.left.and.arrow.down.right", android: "open_in_full" },
+  collapse: { ios: "arrow.down.right.and.arrow.up.left", android: "close_fullscreen" },
+  // A disclosure that is open (rotating `chevronDown` 180° is the same).
+  chevronUp: { ios: "chevron.up", android: "keyboard_arrow_up" },
+  // Deliberately physical, like `chevronForward`: points right = «back» in this RTL-only app.
+  chevronBack: { ios: "chevron.right", android: "chevron_right" },
+  // Paid-only sheet (web QuotaUpgradeDialog: lucide ShieldCheck, Zap).
+  shieldCheck: { ios: "checkmark.shield", android: "verified_user" },
+  bolt: { ios: "bolt", android: "bolt" },
 } as const satisfies Record<string, Exclude<SymbolName, string>>;
 
 export type IconName = keyof typeof ICONS;

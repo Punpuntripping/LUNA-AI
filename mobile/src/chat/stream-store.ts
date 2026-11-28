@@ -5,6 +5,8 @@ import type {
   AgentFamily,
   SSEAgentProgress,
   SSEDeepSearchGated,
+  SSEOcrProgress,
+  SSEPaidFeatureGated,
   SSEParallelLimit,
   SSEQuotaExceeded,
 } from "@contracts";
@@ -17,6 +19,9 @@ import {
   type DeepSearchProgressState,
   type DeepSearchSummary,
 } from "./deep-search-progress";
+import { applyOcrProgress, type ExtractingState } from "./extracting";
+
+export type { ExtractingState } from "./extracting";
 
 // Live state of in-flight sends, keyed per conversation (parallel
 // conversations never see each other). Server truth stays in TanStack Query;
@@ -47,6 +52,10 @@ export interface ConversationStream {
   progress: DeepSearchProgressState | null;
   /** Parked by `agent_run_finished` so `done` can still seal the chip. */
   sealable: DeepSearchProgressState | null;
+  /** «تجهيز المستندات» — a step on this turn's files is running before the
+   *  answer (`ocr_progress`); null when none runs. Lives with the live stream
+   *  only (like the web's), so a dropped stream falls back to «ريحان يفكّر». */
+  extracting: ExtractingState | null;
 }
 
 /** The last live state of a committed run whose stream dropped (background,
@@ -60,14 +69,17 @@ export interface ParkedRun {
   progress: DeepSearchProgressState | null;
 }
 
-/** `deep_search_gated` (web parity, migration 197) is the only kind set on a
- *  turn that was ANSWERED — the plan gate's refusal is the saved reply; the
- *  banner just repeats why. The rest are refused sends. */
+/** `deep_search_gated` (web parity, migration 197) and `paid_feature_gated`
+ *  (a paid-only feature — the writer / sources / PDF-Word — refused this turn,
+ *  owner 2026-11-25) are set on a turn that was ANSWERED: the refusal is the
+ *  saved reply; the banner just repeats why and carries the plans offer. The
+ *  rest are refused sends. */
 export type ChatNotice =
   | { kind: "quota"; info: SSEQuotaExceeded }
   | { kind: "parallel_limit"; info: SSEParallelLimit }
   | { kind: "duplicate"; detail: string }
-  | { kind: "deep_search_gated"; info: SSEDeepSearchGated };
+  | { kind: "deep_search_gated"; info: SSEDeepSearchGated }
+  | { kind: "paid_feature_gated"; info: SSEPaidFeatureGated };
 
 export type AutoOpenKind = "agent_search" | "agent_writing";
 
@@ -112,6 +124,9 @@ export interface StreamStore {
   agentFinished: (conversationId: string, sendId: number) => void;
   progress: (conversationId: string, sendId: number, event: SSEAgentProgress) => void;
   status: (conversationId: string, sendId: number, text: string) => void;
+  /** `ocr_progress`: a step on the files started (`phase: "extracting"`, its
+   *  `stage` — OCR when absent) or every step ended (`phase: "done"`). */
+  ocrProgress: (conversationId: string, sendId: number, event: Pick<SSEOcrProgress, "phase" | "stage">) => void;
   seal: (conversationId: string, sendId: number, messageId: string) => void;
   /** The stream of a committed run dropped: keep its agent + tracker for the
    *  placeholder (call BEFORE `finish`). */
@@ -217,6 +232,7 @@ export function createStreamStore(opts: StreamStoreOptions = {}): StreamStore {
             agentSubtype: null,
             progress: null,
             sealable: null,
+            extracting: null,
           },
         },
         // A new attempt replaces the previous banner of THIS conversation.
@@ -236,6 +252,7 @@ export function createStreamStore(opts: StreamStoreOptions = {}): StreamStore {
         content: "",
         progress: null,
         sealable: null,
+        extracting: null,
       }));
     },
 
@@ -279,6 +296,14 @@ export function createStreamStore(opts: StreamStoreOptions = {}): StreamStore {
 
     status: (conversationId, sendId, text) =>
       patch(conversationId, sendId, (cur) => ({ progress: applyStatus(cur.progress, text) })),
+
+    ocrProgress: (conversationId, sendId, event) => {
+      const cur = getState().streams[conversationId];
+      if (!cur || cur.sendId !== sendId) return;
+      const extracting = applyOcrProgress(cur.extracting, event, now());
+      if (extracting === cur.extracting) return;
+      patch(conversationId, sendId, () => ({ extracting }));
+    },
 
     seal: (conversationId, sendId, messageId) => {
       const cur = getState().streams[conversationId];
@@ -385,6 +410,11 @@ export function selectRunningAgent(s: StreamStoreState, conversationId: string):
   return s.parked[conversationId]?.agentFamily ?? null;
 }
 
+/** «تجهيز المستندات» of the live stream (null when no step runs). */
+export function selectExtracting(s: StreamStoreState, conversationId: string): ExtractingState | null {
+  return s.streams[conversationId]?.extracting ?? null;
+}
+
 /** The live tracker, else the last known one of a detached run (frozen). */
 export function selectDeepSearchProgress(s: StreamStoreState, conversationId: string): DeepSearchProgressState | null {
   const live = s.streams[conversationId];
@@ -399,6 +429,18 @@ export function useRunningAgent(conversationId: string): AgentFamily | null {
 /** Deep-search tracker — subscribe from the tracker component only. */
 export function useDeepSearchProgress(conversationId: string): DeepSearchProgressState | null {
   return useStreamSelector((s) => selectDeepSearchProgress(s, conversationId));
+}
+
+/** «تجهيز المستندات» — subscribe from the files card only (re-renders per step). */
+export function useExtracting(conversationId: string): ExtractingState | null {
+  return useStreamSelector((s) => selectExtracting(s, conversationId));
+}
+
+/** A step on this conversation's files is running now — for the typing
+ *  indicator and the pane's attachment cards (`workspaceAttachmentCardModel(item,
+ *  { extracting })`). Re-renders only when it flips. */
+export function useIsExtracting(conversationId: string): boolean {
+  return useStreamSelector((s) => selectExtracting(s, conversationId) !== null);
 }
 
 export function useDeepSearchSummary(messageId: string): DeepSearchSummary | null {

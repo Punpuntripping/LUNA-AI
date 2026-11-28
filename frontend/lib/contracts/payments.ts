@@ -75,10 +75,13 @@ export interface SubscriptionState {
   store_billing_issue?: boolean;
 }
 
-/** Why the paywall opened (analytics + copy). */
+/** Why the paywall opened (analytics + copy). `paid_feature`: a paid-only
+ *  feature (writer / sources / PDF-Word) was refused — SSE `paid_feature_gated`,
+ *  403 `PAID_PLAN_REQUIRED`, or a locked affordance (owner 2026-11-25). */
 export type PaywallReason =
   | "settings"
   | "quota"
   | "parallel_limit"
   | "basic_ended"
-  | "pricing_link";
+  | "pricing_link"
+  | "paid_feature";

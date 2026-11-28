@@ -30,6 +30,9 @@ export type ErrorCode =
   // Documents
   | "DOC_NOT_FOUND"
   | "FEATURE_OFF"
+  // 403 — a paid-only feature (the writer, the sources, PDF / Word) on a free
+  // or marketing_* plan (backend/app/services/paid_features.py). Arabic detail.
+  | "PAID_PLAN_REQUIRED"
   | "DOC_TOO_LARGE"
   | "DOC_INVALID_TYPE"
   | "DOC_EMPTY"

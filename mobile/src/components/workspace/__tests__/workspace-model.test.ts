@@ -124,6 +124,12 @@ describe("card labels (web WorkspaceCard)", () => {
     assert.equal(definiteArtifactName(undefined), "المصدر");
   });
 
+  test("«بحث شامل» merged answer + the pinned-texts card (web WorkspaceCard / MessageBubble)", () => {
+    assert.equal(cardLabel(item("agent_search", { metadata: { subtype: "extended_synthesis" } })), "بحث شامل");
+    assert.equal(definiteArtifactName({ kind: "agent_search", subtype: "extended_synthesis" }), "البحث الشامل");
+    assert.equal(cardLabel(item("pinned_texts", { metadata: { subtype: "pinned_texts" } })), "نصوص مثبّتة");
+  });
+
   test("WI-n alias: Latin, only for a positive integer", () => {
     assert.equal(wiAlias(3), "WI-3");
     assert.equal(wiAlias(12), "WI-12");

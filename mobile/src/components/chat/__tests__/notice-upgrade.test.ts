@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { SSEDeepSearchGated, SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
+import type { SSEDeepSearchGated, SSEPaidFeatureGated, SSEParallelLimit, SSEQuotaExceeded } from "@contracts";
 
 import { noticeUpgrade } from "../notice-upgrade";
 
@@ -75,5 +75,19 @@ describe("noticeUpgrade", () => {
       reason: "quota",
     });
     assert.equal(noticeUpgrade({ kind: "deep_search_gated", info: gate({ upgrade_options: [] }) }), null);
+  });
+
+  test("a paid-only refusal always offers «عرض الباقات» → paid_feature (web QuotaBanner)", () => {
+    const info: SSEPaidFeatureGated = {
+      feature: "writer",
+      plan_id: "free",
+      upgrade_options: ["basic", "pro", "max"],
+      message_ar: "كتابة المستندات متاحة في الباقات المدفوعة.",
+    };
+    assert.deepEqual(noticeUpgrade({ kind: "paid_feature_gated", info }), { label: "عرض الباقات", reason: "paid_feature" });
+    assert.deepEqual(noticeUpgrade({ kind: "paid_feature_gated", info: { ...info, plan_id: "marketing_x", upgrade_options: [] } }), {
+      label: "عرض الباقات",
+      reason: "paid_feature",
+    });
   });
 });

@@ -10,7 +10,7 @@ import { placeholderPollMs } from "@contracts";
 import { buildChatItems } from "../chat-items";
 import { chronological } from "../message-cache";
 import { MSG_SEND_FAILED } from "../run-send";
-import { selectDeepSearchProgress, selectRunningAgent } from "../stream-store";
+import { selectDeepSearchProgress, selectExtracting, selectRunningAgent } from "../stream-store";
 import { frame, harness, msg, tick } from "./helpers";
 
 const C1 = "c1";
@@ -137,6 +137,22 @@ describe("send — deep search progress around done", () => {
     assert.ok(summary);
     assert.equal(summary.sources, 14);
     assert.ok(summary.log.includes("بحث في الأنظمة: الشفعة"));
+    assert.equal(summary.extended, false, "an ordinary deep search");
+  });
+
+  test("a «بحث شامل» run (data.searches seen) seals an extended chip", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_run_started", { agent_family: "deep_search" }));
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 3, done: 0 } } }));
+    s.push(frame("agent_progress", { stage: "aggregating", text: "", data: { sources: 30, searches: { total: 3, done: 3 } } }));
+    s.push(frame("agent_progress", { stage: "done", text: "" }));
+    s.push(frame("token", { text: "نص" }));
+    s.push(frame("done", DONE));
+    await promise;
+    assert.equal(h.store.getState().summaries.a1?.extended, true);
   });
 
   test("agent_run_finished parks the run so done still seals; a late agent_progress is a no-op", async () => {
@@ -309,6 +325,128 @@ describe("send — deep_search_gated (plan gate, migration 197)", () => {
     });
     await startSend(h);
     assert.equal(h.store.getState().notices[C1], undefined);
+  });
+});
+
+describe("send — paid_feature_gated (paid-only features, owner 2026-11-25)", () => {
+  const info = {
+    feature: "writer" as const,
+    plan_id: "free",
+    upgrade_options: ["basic", "pro", "max"],
+    message_ar: "كتابة المستندات متاحة في الباقات المدفوعة.",
+  };
+
+  test("the turn is ANSWERED: the reply is saved, the user row kept, the banner set", async () => {
+    const h = harness();
+    const { promise, committed } = await startSend(h, "اكتب لي مذكرة دفاع");
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("paid_feature_gated", info));
+    s.push(frame("token", { text: "هذه خطة المذكرة." }));
+    s.push(frame("done", DONE));
+    const result = await promise;
+
+    assert.deepEqual(result, { status: "done", assistantMessageId: "a1" });
+    assert.equal(committed(), 1);
+    const [answer, user] = h.cache.rows(C1);
+    assert.equal(answer.content, "هذه خطة المذكرة.");
+    assert.equal(user.message_id, "u1");
+    assert.deepEqual(h.store.getState().notices[C1], { kind: "paid_feature_gated", info });
+    assert.equal(h.posts.length, 1, "never re-sent");
+  });
+
+  test("the next send clears the banner", async () => {
+    const h = harness();
+    h.store.setNotice(C1, { kind: "paid_feature_gated", info });
+    await startSend(h);
+    assert.equal(h.store.getState().notices[C1], undefined);
+  });
+
+  test("it is per conversation", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    h.streams[0].push(frame("message_start", START));
+    h.streams[0].push(frame("paid_feature_gated", info));
+    h.streams[0].push(frame("done", DONE));
+    await promise;
+    assert.equal(h.store.getState().notices[C2], undefined);
+  });
+});
+
+describe("send — ocr_progress («تجهيز المستندات»)", () => {
+  test("steps advance monotonically, each timed from when it was first seen; done clears", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    await tick();
+    assert.equal(selectExtracting(h.store.getState(), C1), null);
+
+    const t0 = h.clock.now;
+    s.push(frame("ocr_progress", { phase: "extracting" })); // older backend: no stage = OCR
+    await tick();
+    assert.deepEqual(selectExtracting(h.store.getState(), C1), {
+      stage: "extracting",
+      startedAt: t0,
+      stageStarts: { extracting: t0 },
+    });
+
+    h.clock.now += 4_000;
+    s.push(frame("ocr_progress", { phase: "extracting", stage: "arranging" }));
+    await tick();
+    h.clock.now += 1_000;
+    // Out of order (a repeated bare phase): the card never walks back.
+    s.push(frame("ocr_progress", { phase: "extracting" }));
+    await tick();
+    const mid = selectExtracting(h.store.getState(), C1);
+    assert.equal(mid?.stage, "arranging");
+    assert.equal(mid?.startedAt, t0);
+    assert.deepEqual(mid?.stageStarts, { extracting: t0, arranging: t0 + 4_000 });
+
+    s.push(frame("ocr_progress", { phase: "done", notices: ["استخرجنا 100 صفحة من أصل 606"] }));
+    await tick();
+    assert.equal(selectExtracting(h.store.getState(), C1), null);
+
+    s.push(frame("token", { text: "الجواب" }));
+    s.push(frame("done", DONE));
+    assert.deepEqual(await promise, { status: "done", assistantMessageId: "a1" });
+  });
+
+  test("a stage this build does not know keeps the current one (never an unknown key)", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("ocr_progress", { phase: "extracting", stage: "summarizing" }));
+    s.push(`event: ocr_progress
+data: {"phase":"extracting","stage":"reticulating"}
+
+`);
+    await tick();
+    assert.equal(selectExtracting(h.store.getState(), C1)?.stage, "summarizing");
+    s.push(frame("done", DONE));
+    await promise;
+  });
+
+  test("the live entry owns it: gone with the stream, per conversation, reset by a new send", async () => {
+    const h = harness();
+    const first = await startSend(h);
+    h.streams[0].push(frame("message_start", START));
+    h.streams[0].push(frame("ocr_progress", { phase: "extracting", stage: "threads" }));
+    await tick();
+    assert.equal(selectExtracting(h.store.getState(), C1)?.stage, "threads");
+    assert.equal(selectExtracting(h.store.getState(), C2), null);
+
+    // A dropped stream: the run is detached and the placeholder says «ريحان يفكّر».
+    h.streams[0].fail();
+    assert.deepEqual(await first.promise, { status: "detached" });
+    assert.equal(selectExtracting(h.store.getState(), C1), null);
+
+    const second = await startSend(h, "سؤال آخر");
+    assert.equal(selectExtracting(h.store.getState(), C1), null);
+    h.streams[1].push(frame("message_start", { ...START, user_message_id: "u2", assistant_message_id: "a2" }));
+    h.streams[1].push(frame("done", { ...DONE, message_id: "a2" }));
+    await second.promise;
   });
 });
 

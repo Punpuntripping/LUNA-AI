@@ -17,6 +17,7 @@ export interface NoticeUpgrade {
  *   user, «ترقية الباقة» for a paying one.
  * - `quota` with `reason: "parallel_reserve"`: not out of points — no pitch.
  * - `parallel_limit`: «عرض باقة «القصوى»» only when Max would lift the cap.
+ * - `paid_feature_gated`: always «عرض الباقات».
  * - `duplicate`: nothing to sell.
  */
 export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
@@ -35,6 +36,10 @@ export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
       if ((info.upgrade_options?.length ?? 0) === 0) return null;
       return { label: info.plan_id === "free" ? "عرض الباقات" : "ترقية الباقة", reason: "quota" };
     }
+    case "paid_feature_gated":
+      // Web QuotaBanner: a paid-only refusal always offers «عرض الباقات» —
+      // nothing was spent; the plans are the only way to the feature.
+      return { label: "عرض الباقات", reason: "paid_feature" };
     case "duplicate":
       return null;
   }

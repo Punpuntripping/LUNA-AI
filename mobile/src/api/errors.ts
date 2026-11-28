@@ -10,6 +10,10 @@ export const MSG_EDGE = "تعذّر الوصول إلى الخادم";
 export const MSG_UNKNOWN = "حدث خطأ غير متوقع، حاول مجدداً";
 export const MSG_UPDATE_REQUIRED = "يلزم تحديث التطبيق إلى أحدث إصدار للمتابعة";
 export const MSG_SERVICE_UNAVAILABLE = "الخدمة غير متاحة مؤقتاً، حاول مجدداً";
+/** 403 `PAID_PLAN_REQUIRED` without an Arabic detail (the backend always sends
+ *  one — `shared.quota.PAID_FEATURE_MESSAGE_AR`). Web ExportMenu's locked hint,
+ *  copied: the status fallback «لا تملك صلاحية…» would misstate the refusal. */
+export const MSG_PAID_PLAN_REQUIRED = "متاح في الباقات المدفوعة";
 
 const STATUS_FALLBACK: Record<number, string> = {
   400: "تعذّر تنفيذ الطلب",
@@ -55,6 +59,11 @@ function arabicOrNull(value: unknown): string | null {
   return typeof value === "string" && value.trim() && ARABIC_LETTER.test(value) ? value.trim() : null;
 }
 
+/** Code-specific fallbacks, used before the status one. */
+const CODE_FALLBACK: Partial<Record<ErrorCode, string>> = {
+  PAID_PLAN_REQUIRED: MSG_PAID_PLAN_REQUIRED,
+};
+
 export function fallbackForStatus(status: number): string {
   if (status >= 500) return MSG_SERVICE_UNAVAILABLE;
   return STATUS_FALLBACK[status] ?? MSG_UNKNOWN;
@@ -66,7 +75,10 @@ export function errorFromBody(status: number, body: unknown, requestId: string |
   const code = (env.error?.code as ErrorCode | undefined) ?? undefined;
   // A list-shaped `detail` (FastAPI 422) is never shown — only Arabic strings.
   const message =
-    arabicOrNull(env.error?.message) ?? arabicOrNull(env.detail) ?? fallbackForStatus(status);
+    arabicOrNull(env.error?.message) ??
+    arabicOrNull(env.detail) ??
+    (code ? CODE_FALLBACK[code] : undefined) ??
+    fallbackForStatus(status);
   return new ApiError({ kind: "http", status, code, message, requestId });
 }
 
@@ -81,4 +93,12 @@ export function errorMessage(err: unknown, fallback: string = MSG_UNKNOWN): stri
  *  caller also refetches the item so the wall and the read-only bar appear. */
 export function isWiPreviewLockedError(err: unknown): boolean {
   return err instanceof ApiError && err.code === "WI_PREVIEW_LOCKED";
+}
+
+/** 403 `PAID_PLAN_REQUIRED` (owner 2026-11-25): the writer, the sources or
+ *  PDF / Word on a free / marketing_* plan. Its Arabic message is shown as
+ *  usual; the caller may also lock the affordance and offer the plans
+ *  (`openPaywall("paid_feature")`). */
+export function isPaidPlanRequiredError(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "PAID_PLAN_REQUIRED";
 }
