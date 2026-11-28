@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useId, useMemo, type ReactNode } from "react";
+import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import { useConversationWorkspace } from "@/hooks/use-workspace";
@@ -41,18 +42,39 @@ import {
  *   «بحث n» chip) opens that child item in the pane through the chat store's
  *   `openWorkspaceItem`, like a workspace card.
  *
- * The references keep the viewer's ReferencePanel. Colours: the theme's status
- * families only, so light and dark come for free.
+ * The references keep the viewer's ReferencePanel. Colours: «الخيوط»'s two
+ * (globals.css `--thread-*`, light + dark) — mauve for the client (ثابت, soft:
+ * له ردّ), sky against them (في غير صالح الموكّل, soft: مفتوح); anything
+ * else neutral grey. Never the status traffic light.
  */
 
 /** Pill + tally/legend colour per scoreboard state. */
 const STATE_STYLE: Record<ExtendedAngleState, { pill: string; bar: string }> = {
-  supported: { pill: "bg-success text-success-fg", bar: "bg-success-fg" },
-  answered: { pill: "bg-info text-info-fg", bar: "bg-info-fg" },
-  open: { pill: "bg-warning text-warning-fg", bar: "bg-warning-fg" },
-  against: { pill: "bg-error text-error-fg", bar: "bg-error-fg" },
-  not_researched: { pill: "bg-surface-3 text-text-muted", bar: "bg-text-subtle" },
+  supported: { pill: "bg-thread-mauve-solid text-thread-mauve-solid-fg", bar: "bg-thread-mauve-line" },
+  answered: { pill: "bg-thread-mauve text-thread-mauve-ink", bar: "bg-thread-mauve-soft-line" },
+  open: { pill: "bg-thread-sky text-thread-sky-ink", bar: "bg-thread-sky-soft-line" },
+  against: { pill: "bg-thread-sky-solid text-thread-sky-solid-fg", bar: "bg-thread-sky-line" },
+  not_researched: { pill: "bg-surface-3 text-text-muted", bar: "bg-border-strong" },
 };
+
+/**
+ * The two groups' own look, so «نقاط قوتك» and «نقاط الخصم وما يجب الرد عليه»
+ * read apart at a glance: a tinted panel, an icon and a heading in the group's ink.
+ */
+const GROUP_STYLE = {
+  mine: {
+    Icon: ShieldCheck,
+    panel: "border-thread-mauve-line/30 bg-thread-mauve/45",
+    icon: "bg-thread-mauve-solid text-thread-mauve-solid-fg",
+    title: "text-thread-mauve-ink",
+  },
+  theirs: {
+    Icon: ShieldAlert,
+    panel: "border-thread-sky-line/35 bg-thread-sky/45",
+    icon: "bg-thread-sky-solid text-thread-sky-solid-fg",
+    title: "text-thread-sky-ink",
+  },
+} as const;
 
 const PILL = "shrink-0 whitespace-nowrap rounded-full px-2.5 text-xs font-semibold leading-6";
 const CHIP = "inline-flex items-center whitespace-nowrap rounded-full bg-pill px-2.5 text-xs leading-6 text-pill-fg";
@@ -128,8 +150,8 @@ function Scoreboard({ data }: { data: ExtendedSynthesis }) {
           the workspace pane is usually narrower than the viewport). */}
       <div className="[container-type:inline-size]">
         <div className="grid gap-3.5 [@container_(min-width:40rem)]:grid-cols-2">
-          <AngleGroup title={EXTENDED_SYNTHESIS_AR.mine} rows={board.mine} clientSide={data.client_side} />
-          <AngleGroup title={EXTENDED_SYNTHESIS_AR.theirs} rows={board.theirs} clientSide={data.client_side} />
+          <AngleGroup group="mine" title={EXTENDED_SYNTHESIS_AR.mine} rows={board.mine} clientSide={data.client_side} />
+          <AngleGroup group="theirs" title={EXTENDED_SYNTHESIS_AR.theirs} rows={board.theirs} clientSide={data.client_side} />
         </div>
       </div>
     </Block>
@@ -137,17 +159,26 @@ function Scoreboard({ data }: { data: ExtendedSynthesis }) {
 }
 
 function AngleGroup({
+  group,
   title,
   rows,
   clientSide,
 }: {
+  group: keyof typeof GROUP_STYLE;
   title: string;
   rows: ExtendedBoardRow[];
   clientSide: string;
 }) {
+  const style = GROUP_STYLE[group];
   return (
-    <div className="grid min-w-0 content-start gap-2">
-      <h3 className="text-sm font-semibold text-muted-foreground">{title}</h3>
+    <div className={cn("grid min-w-0 content-start gap-2 rounded-xl border p-2.5", style.panel)}>
+      <h3 className={cn("flex items-center gap-2 px-0.5 text-base font-bold", style.title)}>
+        <span className={cn("inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full", style.icon)}>
+          <style.Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        {title}
+        <span className="text-sm font-normal tabular-nums text-muted-foreground">{rows.length}</span>
+      </h3>
       {rows.length > 0 ? (
         rows.map((row) => <AngleCard key={row.angle.id} row={row} clientSide={clientSide} />)
       ) : (
@@ -379,7 +410,7 @@ function ReportCard({
         {report.ok ? (
           confidence && <span className={CHIP}>{confidence}</span>
         ) : (
-          <span className={cn(PILL, STATE_STYLE.against.pill)}>{EXTENDED_SYNTHESIS_AR.incomplete}</span>
+          <span className={cn(PILL, STATE_STYLE.not_researched.pill)}>{EXTENDED_SYNTHESIS_AR.incomplete}</span>
         )}
       </span>
       <span className="text-base font-semibold leading-7 text-foreground">{extendedReportTitle(report)}</span>

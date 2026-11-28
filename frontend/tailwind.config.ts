@@ -182,6 +182,21 @@ const config: Config = {
           hover: cssVar("--file-ref-hover"),
         },
 
+        // «الخيوط» + «بحث شامل» — mauve (for the client) + sky (against), two
+        // shades each (globals.css --thread-*)
+        thread: Object.fromEntries(
+          (["mauve", "mauve-soft", "sky", "sky-soft"] as const).map((f) => [
+            f,
+            {
+              DEFAULT: cssVar(`--thread-${f}-tint`),
+              ink: cssVar(`--thread-${f}-ink`),
+              line: cssVar(`--thread-${f}-line`),
+              solid: cssVar(`--thread-${f}-solid`),
+              "solid-fg": cssVar(`--thread-${f}-solid-fg`),
+            },
+          ]),
+        ),
+
         ring: cssVar("--ring"),
 
         // code block plane (warm dark in both modes)

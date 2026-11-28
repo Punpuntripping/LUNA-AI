@@ -90,6 +90,25 @@
     --file-ref-hover:  #E0DAE8;
     --file-ref-shadow: 0 1px 2px rgba(76, 65, 88, 0.18);
 
+    /* ---------- «الخيوط» + «بحث شامل» — TWO colours only (owner 2026-11-28) ----------
+       Mauve = what is FOR the user's client (the brand aubergine — the user's own bubble and
+       «من مستنداتك» chips; national-day aubergine card #EFEBF4 · #3D324A · #4C4158) ·
+       sky blue = what is AGAINST them (the muted national-day «كحلي» card blue #E5EDF6 ·
+       #1E394E · #3F576C — not the bright Tailwind sky). Each colour has a full and a soft shade;
+       anything else (OCR doubt, confidence, not researched) stays neutral grey. Each
+       family: tint (pill / panel fill) · ink (text) · line (map lines, edges, tally bar) ·
+       solid + solid-fg (the numbered circles).
+       mauve     = يقوّي / ثابت / الموكّل                     mauve-soft     = يطعن / له ردّ
+       sky   = يجب الرد / في غير صالح الموكّل / الخصم          sky-soft   = مفتوح */
+    --thread-mauve-tint:           #EFEBF4; --thread-mauve-ink:           #3D324A; --thread-mauve-line:           #7A6E8E;
+    --thread-mauve-solid:          #4C4158; --thread-mauve-solid-fg:          #FCF8F2;
+    --thread-mauve-soft-tint:      #F3F0F6; --thread-mauve-soft-ink:      #5A5070; --thread-mauve-soft-line:      #B3AAC2;
+    --thread-mauve-soft-solid:     #DAD3E4; --thread-mauve-soft-solid-fg:     #3D324A;
+    --thread-sky-tint:           #E5EDF6; --thread-sky-ink:           #1E394E; --thread-sky-line:           #6F8BA3;
+    --thread-sky-solid:          #3F576C; --thread-sky-solid-fg:          #FCF8F2;
+    --thread-sky-soft-tint:      #EDF2F8; --thread-sky-soft-ink:      #3F5A71; --thread-sky-soft-line:      #A9BCCD;
+    --thread-sky-soft-solid:     #CEDBE8; --thread-sky-soft-solid-fg:     #1E394E;
+
     /* ---------- Shape ---------- */
     --radius-sm:     4px;
     --radius-md:     6px;
@@ -350,6 +369,19 @@
     --file-ref-border: rgba(167, 156, 190, 0.32);
     --file-ref-hover:  rgba(167, 156, 190, 0.26);
     --file-ref-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+
+    /* «الخيوط» + «بحث شامل» — dark: mauve + sky. Full shade = veil + light ink +
+       mid line, solid = mid tone with dark ink; soft shade = fainter veil, greyer line,
+       solid = deep tone with light ink — so the two shades read apart in a circle as well
+       as a line. */
+    --thread-mauve-tint:           rgba(150, 135, 175, 0.20); --thread-mauve-ink:           #D0C6DF; --thread-mauve-line:           #9284A8;
+    --thread-mauve-solid:          #9C8FB3; --thread-mauve-solid-fg:          #17131C;
+    --thread-mauve-soft-tint:      rgba(167, 156, 190, 0.11); --thread-mauve-soft-ink:      #C3BBD0; --thread-mauve-soft-line:      #7A7089;
+    --thread-mauve-soft-solid:     #3A3344; --thread-mauve-soft-solid-fg:     #D2CADF;
+    --thread-sky-tint:           rgba(111, 139, 163, 0.20); --thread-sky-ink:           #BCCBDA; --thread-sky-line:           #7C9BB9;
+    --thread-sky-solid:          #8DA8C2; --thread-sky-solid-fg:          #101A24;
+    --thread-sky-soft-tint:      rgba(148, 162, 177, 0.11); --thread-sky-soft-ink:      #C4CED9; --thread-sky-soft-line:      #66798C;
+    --thread-sky-soft-solid:     #2C3A48; --thread-sky-soft-solid-fg:     #C4D1DE;
 
     /* Code block — warm-retoned (was raw cool zinc) */
     --code-bg:      #121110;
