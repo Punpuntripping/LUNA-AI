@@ -135,6 +135,21 @@ const ICONS = {
   // Paid-only sheet (web QuotaUpgradeDialog: lucide ShieldCheck, Zap).
   shieldCheck: { ios: "checkmark.shield", android: "verified_user" },
   bolt: { ios: "bolt", android: "bolt" },
+  // «الملفات» document types (web file-type-style FILE_TYPE_ICONS, lucide names).
+  // SF Symbols has no gavel / stamp / microscope / handshake — the nearest
+  // glyphs; `clipboardList` is SF Symbols 4.0 (iOS 16), the rest ≤ 2.0.
+  gavel: { ios: "hammer", android: "gavel" },
+  clipboardList: { ios: "list.bullet.clipboard", android: "assignment" },
+  scrollText: { ios: "scroll", android: "history_edu" },
+  handshake: { ios: "signature", android: "handshake" },
+  mail: { ios: "envelope", android: "mail" },
+  receipt: { ios: "banknote", android: "receipt_long" },
+  stamp: { ios: "seal", android: "approval" },
+  microscope: { ios: "doc.text.magnifyingglass", android: "biotech" },
+  stickyNote: { ios: "note.text", android: "sticky_note_2" },
+  // File card states (web FileCard STATUS_ICON: lucide Clock, FileX2).
+  clock: { ios: "clock", android: "schedule" },
+  fileX: { ios: "doc", android: "scan_delete" },
 } as const satisfies Record<string, Exclude<SymbolName, string>>;
 
 export type IconName = keyof typeof ICONS;

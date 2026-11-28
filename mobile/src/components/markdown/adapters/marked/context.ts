@@ -13,6 +13,10 @@ export interface RenderCtx {
   body: TypeVariant;
   selectable: boolean;
   onCitationPress?: (n: number) => void;
+  /** Per number: `false` → the inert, muted marker even with `onCitationPress`. */
+  isCitationPressable?: (n: number) => boolean;
+  /** `[n]`'s accessible name; default «فتح المرجع رقم n» (web CitationMarker). */
+  citationLabel?: (n: number) => string;
   /** «من مستنداتك»: a `fileref:` link → the host's chip (or nothing). */
   renderFileRef?: RenderFileRef;
   /** A web-checkout link (P6): the paywall when purchase entry points are

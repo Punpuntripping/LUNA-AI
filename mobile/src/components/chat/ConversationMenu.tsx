@@ -12,7 +12,8 @@ import { workspaceMenuLabel } from "@/components/workspace/workspace-model";
 import { showToast } from "@/stores/toast";
 
 // L4 / M9 — the conversation's menu (list long-press and the chat header):
-// «مساحة العمل (n)» (2b, W1) · تمييز / إلغاء التمييز · إعادة تسمية · حذف
+// «المخرجات (n)» (2b, W1 — the web's word for the pane) · تمييز / إلغاء
+// التمييز · إعادة تسمية · حذف
 // (confirmed). The shared demo conversation is read-only: besides its
 // (read-only) workspace its only action is «إخفاء» (DELETE on the demo hides
 // it for this user only — conversation_service.delete_conversation).

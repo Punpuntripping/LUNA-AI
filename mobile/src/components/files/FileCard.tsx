@@ -15,12 +15,10 @@ import { FileMetaLine } from "./parts";
 import { ReattachAdvice } from "./ReattachAdvice";
 
 // Web `STATUS_ICON` (lucide Clock / FileX2 / AlertCircle; Loader2 spins) on the
-// app's glyphs — `info` / `document` stand in until Integration adds `clock`
-// ({ ios: "clock", android: "schedule" }) and `fileX` ({ ios: "doc", android:
-// "scan_delete" }) to Icon.tsx. «processing» is a spinner.
+// app's glyphs. «processing» is a spinner.
 const STATUS_ICON: Record<"pending" | "empty" | "failed", IconName> = {
-  pending: "info",
-  empty: "document",
+  pending: "clock",
+  empty: "fileX",
   failed: "error",
 };
 

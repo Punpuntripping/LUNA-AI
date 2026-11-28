@@ -93,21 +93,6 @@ export function tabA11yLabel(label: string, count: number | undefined): string {
   return count === undefined ? label : `${label} (${count})`;
 }
 
-/**
- * The pane's «الخيوط» stack from the per-map queries, in list order (web
- * PaneFilesTab): a map still loading is `null` (a placeholder), a map that no
- * longer opens is left out; `allFailed` = every one failed.
- */
-export function stackedAngleMaps<T>(details: readonly { isError: boolean; data?: T | undefined }[]): {
-  maps: (T | null)[];
-  allFailed: boolean;
-} {
-  return {
-    maps: details.flatMap((q) => (q.isError ? [] : [q.data ?? null])),
-    allFailed: details.length > 0 && details.every((q) => q.isError),
-  };
-}
-
 // --- an opened file (web FileViewer / FileSections) ----------------------------
 
 /** A section's row title: its `what`, else «القسم n» (web SectionRow). */

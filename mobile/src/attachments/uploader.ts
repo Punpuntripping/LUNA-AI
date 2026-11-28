@@ -94,8 +94,9 @@ function readRange(uri: string, offset: number, length: number): Uint8Array {
   }
 }
 
-/** `pageCount` for `/init` (≥ 1) + the pages actually found (0 = unknown). */
-async function countPages(uri: string, size: number, signal: AbortSignal): Promise<{ pageCount: number; pagesFound: number }> {
+/** The pages found, for `/init` (`pageCount`, null = unknown) and the OCR
+ *  preview (`pagesFound`, 0 = unknown). */
+async function countPages(uri: string, size: number, signal: AbortSignal): Promise<{ pageCount: number | null; pagesFound: number }> {
   const counter = createPdfPageCounter();
   let complete = true;
   try {
@@ -112,12 +113,14 @@ async function countPages(uri: string, size: number, signal: AbortSignal): Promi
     }
   } catch (err) {
     if (err instanceof TusAbortedError) throw err;
-    // Estimate only: an unreadable scan falls back to the 1-page floor.
+    // Estimate only: an unreadable scan is an unknown count.
     complete = false;
   }
-  const pageCount = counter.end();
-  // A partial scan's count is no length to preview against.
-  return { pageCount, pagesFound: complete ? counter.found() : 0 };
+  counter.end();
+  // A partial scan's count is no length to plan or preview against. Unknown →
+  // `/init` sends no count and the server counts the file itself (web d8072dc).
+  const found = complete ? counter.found() : 0;
+  return { pageCount: found > 0 ? found : null, pagesFound: found };
 }
 
 async function toJpeg(uri: string): Promise<string> {

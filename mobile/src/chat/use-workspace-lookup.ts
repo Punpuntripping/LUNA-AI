@@ -20,6 +20,8 @@ export interface ArtifactInfo {
   kind: WorkspaceItemKind;
   subtype?: string;
   title: string;
+  /** `wi_seq` — the «WI-3» alias the reply text itself may cite (web `artifactLookup`). */
+  wiSeq: number | null;
 }
 export type ArtifactInfoMap = ReadonlyMap<string, ArtifactInfo>;
 
@@ -44,7 +46,12 @@ export function useArtifactInfo(conversationId: string | undefined, enabled: boo
     for (const item of data?.items ?? []) {
       if (!item.kind) continue;
       const subtype = (item.metadata as { subtype?: unknown } | undefined)?.subtype;
-      map.set(item.item_id, { kind: item.kind, subtype: typeof subtype === "string" ? subtype : undefined, title: item.title });
+      map.set(item.item_id, {
+        kind: item.kind,
+        subtype: typeof subtype === "string" ? subtype : undefined,
+        title: item.title,
+        wiSeq: item.wi_seq ?? null,
+      });
     }
     return map;
   }, [data]);

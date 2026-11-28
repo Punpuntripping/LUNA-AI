@@ -53,6 +53,9 @@ describe("limits", () => {
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf"), pick("a.zip", "application/zip")]), MSG_BAD_TYPE);
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf", MAX_ATTACHMENT_BYTES + 1)]), MSG_TOO_BIG);
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf", MAX_ATTACHMENT_BYTES)]), null);
+    // Web ChatInput MAX_FILE_SIZE (d8072dc): 250 MB, and its message.
+    assert.equal(MAX_ATTACHMENT_BYTES, 250 * 1024 * 1024);
+    assert.equal(MSG_TOO_BIG, "الحد الأقصى لحجم الملف 250 ميجابايت");
     assert.equal(validatePicks(0, [pick("a.jpg", "image/jpeg", null)]), null, "unknown size is measured later");
   });
 
@@ -367,6 +370,10 @@ function managerHarness() {
   const deps: UploadManagerDeps = {
     async prepare(p): Promise<PreparedFile> {
       if (p.name === "bad.heic") throw new AttachmentFailure("تعذّر تحويل الصورة — اختر صورة أخرى");
+      // A PDF whose pages the byte scan could not count (object streams).
+      if (p.name === "uncounted.pdf") {
+        return { uri: p.uri, name: p.name, size: 2000, mimeType: "application/pdf", pageCount: null, previewUri: null };
+      }
       return { uri: p.uri, name: p.name, size: 2000, mimeType: "application/pdf", pageCount: 4, previewUri: null };
     },
     async initAttachment(conversationId, body) {
@@ -422,6 +429,13 @@ describe("upload manager", () => {
     assert.equal(manager.hasInFlight("c1"), false);
     assert.equal(manager.sendableCount("c1"), 1);
     assert.deepEqual(log, ["init:c1:a.pdf:4", "upload:wi1", "finalize:wi1", "completed:c1"]);
+  });
+
+  test("a PDF of unknown length sends no page_count — the server counts it (web d8072dc)", async () => {
+    const { manager, log } = managerHarness();
+    manager.add("c1", [pick("uncounted.pdf", "application/pdf")]);
+    await tick();
+    assert.equal(log[0], "init:c1:uncounted.pdf:undefined");
   });
 
   test("takeForSend: ids + optimistic chips; chips stay until release (= message_start)", async () => {

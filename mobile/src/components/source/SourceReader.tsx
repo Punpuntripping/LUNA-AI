@@ -26,6 +26,7 @@ import { useTheme } from "@/theme/ThemeProvider";
 import {
   balanceCopy,
   failureCopy,
+  isPaidPlanRefusal,
   paidSourcesAction,
   paidSourcesCopy,
   readerCopy,
@@ -77,7 +78,7 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
 
   // A 403 from the reveal = `/auth/me` still said paid (the plan ended): re-read
   // it so the list's cache key — and the locks — follow.
-  const refusedPaid = result !== undefined && !result.ok && result.kind === "error" && result.status === 403;
+  const refusedPaid = isPaidPlanRefusal(result);
   useEffect(() => {
     if (refusedPaid) syncPaidFeatures();
   }, [refusedPaid]);

@@ -18,11 +18,14 @@ import { ActionChip } from "@/components/artifact/ActionChip";
 import { Icon } from "@/components/Icon";
 import { FILES_COPY } from "@/files/copy";
 import { libraryFileHref } from "@/files/hrefs";
-import { useAngleMapList, useFilesStatus, useLibraryFiles } from "@/files/use-files";
+import { useLibraryFiles } from "@/files/use-files";
 import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
 
-import { ANGLES_SLOT, type FilesView } from "./angles-slot";
+import { DEFAULT_FILES_VIEW, type FilesView } from "./angles/angles-model";
+import { AngleMapGroups } from "./angles/AnglesViews";
+import { FilesViewSwitch } from "./angles/FilesViewSwitch";
+import { useAngleMapSummaries } from "./angles/use-angles";
 import { DeleteFromLibrarySheet } from "./DeleteFromLibrarySheet";
 import { FileDocCard } from "./FileDocCard";
 import { activeTypeFilter, librarySubtitle, libraryRows, type LibraryRow } from "./files-model";
@@ -31,7 +34,8 @@ import { FilesSearchBox, FilterChip, SearchEmptyState, SkeletonBox } from "./par
 /**
  * `/files` — «الملفات», the user's file library (web FilesPage, phone layout):
  * the header line (count, or the empty line), the switch «الخيوط» | «الملفات»
- * once the user has a map (WP-C, through `ANGLES_SLOT`; open on «الملفات»),
+ * once the user has a map (open on «الملفات»; «الخيوط» = the maps grouped by
+ * conversation, `AngleMapGroups`),
  * the search box, the type chips («الكل» + only the types this user has),
  * then one column of document tiles — grouped under type headings when more
  * than 6 files span 2 or more types (`arrangeLibraryFiles`). One `GET /files`
@@ -46,18 +50,10 @@ export function FilesScreen() {
   // «الخيوط» | «الملفات» (owner, 2026-11-24): the switch shows once the user has
   // a map, open on «الملفات». Until the maps list is in, the page waits, so the
   // switch never pops in above the list.
-  const { angleMaps } = useFilesStatus();
-  const anglesQuery = useAngleMapList();
-  const { ViewSwitch, LibraryList } = ANGLES_SLOT;
-  const anglesUi = ViewSwitch !== null && LibraryList !== null;
-  const angleList = useMemo(
-    () => (angleMaps && anglesUi ? (anglesQuery.data?.maps ?? []) : []),
-    [angleMaps, anglesUi, anglesQuery.data],
-  );
-  const hasAngles = angleList.length > 0;
-  const [viewChoice, setViewChoice] = useState<FilesView>("files");
+  const { maps: angleList, hasAngles, isLoading: anglesLoading } = useAngleMapSummaries();
+  const [viewChoice, setViewChoice] = useState<FilesView>(DEFAULT_FILES_VIEW);
   const view: FilesView = hasAngles ? viewChoice : "files";
-  const isLoading = list.isPending || (angleMaps && anglesUi && anglesQuery.isLoading);
+  const isLoading = list.isPending || anglesLoading;
 
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -105,24 +101,24 @@ export function FilesScreen() {
     </View>
   );
 
-  const viewSwitch: ReactNode =
-    hasAngles && ViewSwitch ? (
-      <View style={styles.switch}>
-        <ViewSwitch value={view} onChange={setViewChoice} />
-      </View>
-    ) : null;
+  const viewSwitch: ReactNode = hasAngles ? (
+    <View style={styles.switch}>
+      <FilesViewSwitch value={view} onChange={setViewChoice} />
+    </View>
+  ) : null;
 
   const deleteSheet = <DeleteFromLibrarySheet file={pendingDelete} onClose={() => setPendingDelete(null)} />;
 
   const contentStyle = { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 32 + insets.bottom };
 
-  if (view === "angles" && LibraryList) {
+  // «الخيوط»: a plain list of map rows (no scroller of its own) under the header.
+  if (view === "angles") {
     return (
       <View style={[styles.root, { backgroundColor: colours.canvas }]}>
         <ScrollView contentContainerStyle={contentStyle} testID="files-angles">
           {pageHeader}
           {viewSwitch}
-          <LibraryList maps={angleList} />
+          <AngleMapGroups maps={angleList} />
         </ScrollView>
         {deleteSheet}
       </View>

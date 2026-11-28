@@ -1,5 +1,7 @@
 import { isWiPreviewLocked, wiPreviewVisibleContent, type WorkspaceItem, type WorkspaceItemKind } from "@contracts";
 
+import { FILES_COPY } from "@/files/copy";
+
 // Pure rules of the workspace screen — a port of the web's chat-pane
 // workspace (frontend/components/workspace/WorkspaceList, WorkspaceCard,
 // WiBadge, AttachmentRenderer, ConvoContextViewer, ReferencesRenderer,
@@ -202,10 +204,16 @@ export function groupItems(items: readonly WorkspaceItem[]): WorkspaceGroup[] {
   }));
 }
 
-/** The chat menu entry: «مساحة العمل (n)», n = what the list shows by default;
- *  no count while unknown. */
+/** The chat menu entry: «المخرجات (n)» — the web's word for the pane (its
+ *  chat-header button), n = what the list shows by default; no count while
+ *  unknown. */
 export function workspaceMenuLabel(count: number | null): string {
-  return count === null ? "مساحة العمل" : `مساحة العمل (${count})`;
+  return count === null ? "المخرجات" : `المخرجات (${count})`;
+}
+
+/** The pane's title (web WorkspacePane): «المخرجات» with «الملفات» on, else «العناصر». */
+export function workspacePaneTitle(filesOn: boolean): string {
+  return filesOn ? FILES_COPY.paneTitle : "العناصر";
 }
 
 export function toggleHiddenLabel(showHidden: boolean, count: number): string {

@@ -1,11 +1,12 @@
-// F2 — PDF page-count ESTIMATE for the OCR quota gate (memory
+// F2 — PDF page-count ESTIMATE for the OCR page budget (memory
 // project_ocr_gate_page_count): the web reads pdfjs `numPages`; the phone
 // counts page objects in the raw bytes — `/Type /Page`, never `/Type /Pages`
 // (the page-tree nodes). Pages inside compressed object streams are invisible
-// to a byte scan → 0 found → the 1-page floor, exactly what the server assumes
-// without a count. The post-OCR settle bills the true number either way.
+// to a byte scan → 0 found → unknown: `/init` then sends NO count and the
+// server counts the file itself (web d8072dc — it no longer plans for 1 page).
+// The post-OCR ledger bills the true number either way.
 //
-// Streaming: `feed()` takes the file in slices (a 50 MB PDF is never held in
+// Streaming: `feed()` takes the file in slices (a 250 MB PDF is never held in
 // memory at once); a match split across two slices is still counted once.
 // Pure — `npm test` covers it.
 

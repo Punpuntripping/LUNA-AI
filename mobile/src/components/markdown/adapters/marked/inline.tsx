@@ -94,8 +94,10 @@ function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string
   );
 }
 
-/** «[N]» marker (web CitationMarker): LTR-isolated, primary on a soft brand
- *  ground, muted and inert when the message has no search artifact.
+/** «[N]» marker (web CitationMarker / QuoteRefMarker): LTR-isolated, primary
+ *  on a soft brand ground; muted and inert when the message has no search
+ *  artifact, or when the host says this number opens nothing
+ *  (`isCitationPressable`).
  *
  *  Accessibility: the role must stay "link" — RN Android turns a NESTED Text
  *  into a focusable, activatable span only for that role (TextLayoutManager
@@ -105,11 +107,11 @@ function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string
  *  RCTParagraphComponentAccessibilityProvider), so the label below only takes
  *  effect if the marker ever becomes its own view. */
 function CitationPill({ n, ctx }: { n: number; ctx: RenderCtx }) {
-  const onPress = ctx.onCitationPress;
+  const onPress = ctx.onCitationPress && (ctx.isCitationPressable?.(n) ?? true) ? ctx.onCitationPress : undefined;
   return (
     <Text
       accessibilityRole={onPress ? "link" : undefined}
-      accessibilityLabel={`المصدر ${n}`}
+      accessibilityLabel={ctx.citationLabel?.(n) ?? `فتح المرجع رقم ${n}`}
       onPress={onPress ? () => onPress(n) : undefined}
       suppressHighlighting={false}
       style={{

@@ -78,16 +78,20 @@ export function paidSourcesAction(plansVisible: boolean): FailureAction {
   return plansVisible ? "plans" : "dismiss";
 }
 
+/** The reveal answered 403 `PAID_PLAN_REQUIRED` (paid-only sources). */
+export function isPaidPlanRefusal(result: ReferenceSourceResult | undefined): boolean {
+  return result !== undefined && !result.ok && result.kind === "error" && result.error === "paid_plan_required";
+}
+
 /**
  * A failed reveal → its card copy and the one action it offers. The refusal
  * CTAs are deliberately `null`: the app never links to web pricing, and the
  * in-app purchase screen does not exist yet (📏) — so the card closes with
  * «حسناً».
  *
- * A 403 is the paid-only gate (`require_paid_feature(…, "sources")` — the
- * reveal route's only 403; an expired session is a 401), so NOT «انتهت جلستك»:
- * it gets the paid-sources card and, while the app sells (`plansVisible`),
- * «عرض الباقات».
+ * A 403 `PAID_PLAN_REQUIRED` (`paid_plan_required`, the paid-only gate —
+ * `require_paid_feature(…, "sources")`) is NOT «انتهت جلستك»: it gets the
+ * paid-sources card and, while the app sells (`plansVisible`), «عرض الباقات».
  */
 export function failureCopy(
   result: Extract<ReferenceSourceResult, { ok: false }>,
@@ -96,7 +100,7 @@ export function failureCopy(
   copy: RefusalCardCopy;
   action: FailureAction;
 } {
-  if (result.kind === "error" && result.status === 403) {
+  if (isPaidPlanRefusal(result)) {
     return { copy: paidSourcesCopy, action: paidSourcesAction(opts.plansVisible === true) };
   }
   if (result.kind === "refusal") {

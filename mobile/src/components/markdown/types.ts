@@ -11,6 +11,15 @@ export interface MarkdownAdapterProps {
    *  Engine B only; the A spike (dev-markdown screen) ignores it. */
   breaks?: boolean;
   onCitationPress?: (n: number) => void;
+  /** Per number: does `[n]` take `onCitationPress`? Omitted = every one does.
+   *  A `false` renders the muted, inert marker (web CitationMarker with no
+   *  `onClick` — e.g. a prior-report reply's number with no quote behind it).
+   *  Keep it identity-stable: the markdown re-renders when it changes. */
+  isCitationPressable?: (n: number) => boolean;
+  /** Accessible name of `[n]` (default «فتح المرجع رقم n», web CitationMarker;
+   *  a quote marker says «عرض المرجع رقم n», web QuoteRefMarker).
+   *  Identity-stable, like the above. */
+  citationLabel?: (n: number) => string;
   /** «من مستنداتك» tags (`fileref:` links, `linkifyFileRefs`) → this; without
    *  it a `fileref:` link is its plain text. Engine B only. */
   renderFileRef?: RenderFileRef;

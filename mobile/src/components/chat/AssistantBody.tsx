@@ -10,19 +10,29 @@ import {
   type QuoteRef,
 } from "@contracts";
 
-import { useDeepSearchSummary, useIsConversationRunning } from "@/chat/stream-store";
+import { useDeepSearchSummary, useIsConversationRunning, useReferencedItems } from "@/chat/stream-store";
 import { citationTarget } from "@/chat/use-workspace-lookup";
 import { ActionSheet } from "@/components/ActionSheet";
 import { AppText } from "@/components/AppText";
 import { copyActions, CopyMenu } from "@/components/CopyMenu";
 import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/markdown/Markdown";
+import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
 import { typeVariants } from "@/theme/typography";
 
 import { AgentQuestion } from "./AgentQuestion";
-import { answerCopyText, citationPress, citationsPressable, ocrNoticeLines } from "./answer-extras";
+import {
+  answerCopyText,
+  citationLabel,
+  citationPress,
+  citationPressableAt,
+  citationsPressable,
+  ocrNoticeLines,
+  openArtifactIds,
+  referencedIdsOf,
+} from "./answer-extras";
 import { useChatRow } from "./ChatContext";
 import { DeepSearchSummaryChip } from "./DeepSearchProgress";
 import { RetryButton } from "./FailedBubble";
@@ -38,8 +48,8 @@ import { TemplatesUsedLine } from "./TemplatesUsedLine";
 // `agent_question` turn renders as the framed «السؤال» callout instead — or,
 // paused with `pause_reason = "extended_plan"`, as the «بحث شامل» plan card in
 // the same frame (a malformed card falls back to the row's text).
-// «افتح ال…» reopens the turn's agent output over the chat; referenced-item
-// chips arrive with the workspace (2b).
+// «افتح ال…» reopens the turn's agent output over the chat — and, like the
+// web, the earlier outputs the reply leans on (`referenced_item_ids`).
 // OCR page-budget notices (`metadata.ocr_notices`) sit above the answer that
 // rests on them. A reply built from a prior report (`metadata.quote_refs`):
 // its `[n]` open the quote itself (QuoteRefSheet), and نسخ appends the quotes.
@@ -69,6 +79,8 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
   } = useChatRow();
   const running = useIsConversationRunning(conversationId);
   const summary = useDeepSearchSummary(message.message_id);
+  const liveReferenced = useReferencedItems(message.message_id);
+  const paidSources = usePaidFeatures();
   const [menu, setMenu] = useState(false);
 
   const streaming = streamingContent !== null;
@@ -93,7 +105,9 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
 
   // K2 — `[n]` opens the agent_search artifact's reference n; a prior-report
   // reply's quotes win over it (web `renderCitation`). Inert while streaming.
-  const target = isQuestion || streaming ? null : citationTarget(message, artifactKinds);
+  // Paid-only sources (free / marketing plan): no reader — the tap does
+  // nothing (the web's `[n]` would focus a reference card that is not there).
+  const target = isQuestion || streaming || !paidSources ? null : citationTarget(message, artifactKinds);
   const quotes = streaming ? NO_QUOTES : quoteRefs;
   const onCitationPress = useMemo(() => {
     if (!citationsPressable(quotes, target)) return undefined;
@@ -103,6 +117,13 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
       else if (press?.kind === "source") openCitation(press.target, n);
     };
   }, [quotes, target, openCitation]);
+  // A prior-report reply: a number with no quote behind it is the plain, muted
+  // marker, and the quote markers say «عرض المرجع رقم n» (web QuoteRefMarker).
+  const isCitationPressable = useMemo(
+    () => (quotes.length > 0 ? (n: number) => citationPressableAt(n, quotes, target) : undefined),
+    [quotes, target],
+  );
+  const labelCitation = useMemo(() => (quotes.length > 0 ? (n: number) => citationLabel(n, quotes) : undefined), [quotes]);
 
   const templates = useMemo(
     () => (settled && !isQuestion && !message.isFailed ? parseTemplatesUsed(message.metadata?.templates_used) : undefined),
@@ -113,12 +134,26 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
     [isLatest, settled, isQuestion, message.isFailed, isDemo, message.metadata?.next_steps],
   );
 
+  // The turn's own outputs, then the earlier ones the reply leans on.
+  const referencedIds = referencedIdsOf(message.referenced_item_ids, liveReferenced);
   const openable = useMemo(
-    () => (settled && !isQuestion && !message.isFailed ? viewableArtifacts(message.artifact_ids, artifactInfo) : []),
-    [settled, isQuestion, message.isFailed, message.artifact_ids, artifactInfo],
+    () =>
+      settled && !isQuestion && !message.isFailed
+        ? viewableArtifacts(openArtifactIds(message.artifact_ids, referencedIds), artifactInfo)
+        : [],
+    [settled, isQuestion, message.isFailed, message.artifact_ids, referencedIds, artifactInfo],
   );
 
-  const body = <Markdown content={content ?? ""} streaming={streaming} variant="chat" onCitationPress={onCitationPress} />;
+  const body = (
+    <Markdown
+      content={content ?? ""}
+      streaming={streaming}
+      variant="chat"
+      onCitationPress={onCitationPress}
+      isCitationPressable={isCitationPressable}
+      citationLabel={labelCitation}
+    />
+  );
   const notices = ocrNotices.length > 0 ? <OcrNotices lines={ocrNotices} /> : null;
 
   return (

@@ -24,7 +24,6 @@ import {
   paneSplit,
   sectionListRows,
   sectionTitle,
-  stackedAngleMaps,
   tabA11yLabel,
   textBlocks,
   toggleAllSections,
@@ -170,15 +169,6 @@ describe("pane tabs (web WorkspacePane)", () => {
   test("tab label with its count for screen readers; none while unknown", () => {
     assert.equal(tabA11yLabel("الملفات", 3), "الملفات (3)");
     assert.equal(tabA11yLabel("العناصر", undefined), "العناصر");
-  });
-
-  test("«الخيوط» stack: loading = null, failed left out, all failed flagged", () => {
-    assert.deepEqual(stackedAngleMaps([{ isError: false, data: "a" }, { isError: true }, { isError: false }]), {
-      maps: ["a", null],
-      allFailed: false,
-    });
-    assert.deepEqual(stackedAngleMaps([{ isError: true }, { isError: true }]), { maps: [], allFailed: true });
-    assert.deepEqual(stackedAngleMaps([]), { maps: [], allFailed: false });
   });
 });
 

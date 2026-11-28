@@ -4,7 +4,16 @@ import { describe, test } from "node:test";
 
 import { parseQuoteRefs } from "@contracts";
 
-import { answerCopyText, citationPress, citationsPressable, ocrNoticeLines } from "../answer-extras";
+import {
+  answerCopyText,
+  citationLabel,
+  citationPress,
+  citationPressableAt,
+  citationsPressable,
+  ocrNoticeLines,
+  openArtifactIds,
+  referencedIdsOf,
+} from "../answer-extras";
 
 const QUOTES = parseQuoteRefs([
   { n: 1, text: "نص المادة", source: "نظام التنفيذ — المادة 26", note: null },
@@ -40,6 +49,35 @@ describe("citationPress", () => {
     assert.equal(citationsPressable(QUOTES, null), true);
     assert.equal(citationsPressable([], "wi-1"), true);
     assert.equal(citationsPressable([], null), false);
+  });
+
+  test("per number: a quote marker without its quote is the inert marker", () => {
+    assert.equal(citationPressableAt(1, QUOTES, null), true);
+    assert.equal(citationPressableAt(2, QUOTES, "wi-1"), false);
+    assert.equal(citationPressableAt(2, [], "wi-1"), true);
+    // Paid-only sources: the host passes no target — nothing opens.
+    assert.equal(citationPressableAt(2, [], null), false);
+  });
+
+  test("label: «عرض المرجع رقم n» on a quote, the web's «فتح المرجع رقم n» otherwise", () => {
+    assert.equal(citationLabel(1, QUOTES), "عرض المرجع رقم 1");
+    assert.equal(citationLabel(2, QUOTES), "فتح المرجع رقم 2");
+    assert.equal(citationLabel(2, []), "فتح المرجع رقم 2");
+  });
+});
+
+describe("openArtifactIds (web MessageBubble openIds)", () => {
+  test("own outputs first, then referenced ones not already there", () => {
+    assert.deepEqual(openArtifactIds(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
+    assert.deepEqual(openArtifactIds(null, ["c"]), ["c"]);
+    assert.deepEqual(openArtifactIds(["a"], undefined), ["a"]);
+    assert.deepEqual(openArtifactIds(undefined, null), []);
+  });
+
+  test("referenced ids: the persisted column when it has any, else the live events", () => {
+    assert.deepEqual(referencedIdsOf(["x"], ["y"]), ["x"]);
+    assert.deepEqual(referencedIdsOf([], ["y"]), ["y"]);
+    assert.deepEqual(referencedIdsOf(null, null), null);
   });
 });
 

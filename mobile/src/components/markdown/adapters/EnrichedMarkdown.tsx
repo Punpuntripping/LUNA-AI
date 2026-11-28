@@ -99,7 +99,7 @@ function isolateCitations(markdown: string): string {
   return markdown.replace(/\[\[(\d+)\]\]\(cite:(\d+)\)/g, (_m, n: string, href: string) => `[${LRI}[${n}]${PDI}](cite:${href})`);
 }
 
-export function EnrichedMarkdown({ content, streaming = false, onCitationPress, variant }: MarkdownAdapterProps) {
+export function EnrichedMarkdown({ content, streaming = false, onCitationPress, isCitationPressable, variant }: MarkdownAdapterProps) {
   const { colours } = useTheme();
   const reader = variant === "reader";
   const markdownStyle = useMemo(() => buildStyle(colours, reader), [colours, reader]);
@@ -129,7 +129,9 @@ export function EnrichedMarkdown({ content, streaming = false, onCitationPress, 
         streamingConfig={{ tableMode: "progressive", codeBlockMode: "progressive" }}
         onLinkPress={({ url }) => {
           const target = linkTarget(url);
-          if (target.kind === "citation") onCitationPress?.(target.n);
+          if (target.kind === "citation") {
+            if (isCitationPressable?.(target.n) ?? true) onCitationPress?.(target.n);
+          }
           else if (target.kind === "external") openExternal(target.url);
           // Web checkout (P6): the paywall, or nothing — never the browser.
           else if (target.kind === "checkout" && checkoutEntry) openCheckoutPaywall();

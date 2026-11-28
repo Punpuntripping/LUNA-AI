@@ -17,31 +17,24 @@ import type { ColourName, Colours } from "@/theme/tokens.generated";
 // follow the palette. No React Native here so `npm test` covers it.
 
 /**
- * Web `FILE_TYPE_ICONS` (lucide) on the app's glyphs. Stand-ins until
- * Integration adds the closer glyphs to Icon.tsx — then swap the value:
- *   judgment        Gavel         → { ios: "hammer", android: "gavel" }
- *   hearing_minutes ClipboardList → { ios: "list.bullet.clipboard", android: "assignment" }
- *   memo            ScrollText    → { ios: "scroll", android: "history_edu" }
- *   contract        Handshake     → { ios: "signature", android: "handshake" }
- *   letter          Mail          → { ios: "envelope", android: "mail" }
- *   financial       Receipt       → { ios: "banknote", android: "receipt_long" }
- *   official_record Stamp         → { ios: "seal", android: "approval" }
- *   expert_report   Microscope    → { ios: "doc.text.magnifyingglass", android: "biotech" }
- *   user_notes      StickyNote    → { ios: "note.text", android: "sticky_note_2" }
+ * Web `FILE_TYPE_ICONS` (lucide) on the app's glyphs — same name where the
+ * app has it (Icon.tsx keeps the lucide names: Gavel → `gavel`, …); FilePenLine
+ * → `draft`, MessageCircle → `chat`, PenLine → `edit`, BookOpen → `open`,
+ * FileText → `document`.
  */
 export const FILE_TYPE_ICONS: Record<FileDocType, IconName> = {
-  judgment: "apply",
-  hearing_minutes: "planList",
+  judgment: "gavel",
+  hearing_minutes: "clipboardList",
   claim: "draft",
-  memo: "section",
-  contract: "document",
+  memo: "scrollText",
+  contract: "handshake",
   chat: "chat",
-  letter: "document",
-  financial: "document",
-  official_record: "document",
-  expert_report: "document",
+  letter: "mail",
+  financial: "receipt",
+  official_record: "stamp",
+  expert_report: "microscope",
   statement: "edit",
-  user_notes: "draft",
+  user_notes: "stickyNote",
   reference: "open",
   other: "document",
 };

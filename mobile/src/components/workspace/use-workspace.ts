@@ -128,7 +128,7 @@ export function useFollowListUpdates(item: WorkspaceItem | undefined) {
   }, [qc, itemId, listStamp, itemStamp]);
 }
 
-/** «مساحة العمل (n)» in the conversation menu: what the list shows by default
+/** «المخرجات (n)» in the conversation menu: what the list shows by default
  *  (user-hidden items left out); `null` until known. Only fetched while asked. */
 export function useWorkspaceCount(conversationId: string | undefined, enabled: boolean): number | null {
   const { data } = useQuery({

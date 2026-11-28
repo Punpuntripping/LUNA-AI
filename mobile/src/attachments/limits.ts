@@ -1,18 +1,22 @@
-// Attachment limits + checks — the web's ChatInput.tsx:89-91, 838-851 and the
-// backend's upload_session_service.py (ALLOWED_MIME_TYPES, MAX_FILE_SIZE,
+// Attachment limits + checks — the web's ChatInput.tsx (MAX_FILES,
+// MAX_FILE_SIZE, ACCEPTED_TYPES and the selection check) and the backend's
+// upload_session_service.py (ALLOWED_MIME_TYPES, ATTACHMENT_MAX_FILE_SIZE,
 // MAGIC_BYTES). Pure: no React Native, so `npm test` covers it.
 
 export const MAX_ATTACHMENTS = 5;
-export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+/** Chat attachments up to 250 MB (web d8072dc, ocr_page_budget.md §10): OCR
+ *  cuts out only the pages it reads. Matches the backend's
+ *  ATTACHMENT_MAX_FILE_SIZE and the `documents` bucket limit (migration 217). */
+export const MAX_ATTACHMENT_BYTES = 250 * 1024 * 1024;
 
 /** What the backend stores (finalize magic-byte checks exactly these three). */
 export type UploadMime = "application/pdf" | "image/png" | "image/jpeg";
 export const UPLOAD_MIMES: readonly UploadMime[] = ["application/pdf", "image/png", "image/jpeg"];
 
-// Web texts, verbatim (ChatInput.tsx:839, 844, 848).
+// Web texts, verbatim (ChatInput.tsx validation messages).
 export const MSG_TOO_MANY = `الحد الأقصى ${MAX_ATTACHMENTS} ملفات`;
 export const MSG_BAD_TYPE = "الملفات المقبولة: PDF، PNG، JPG فقط";
-export const MSG_TOO_BIG = "الحد الأقصى لحجم الملف 50 ميجابايت";
+export const MSG_TOO_BIG = "الحد الأقصى لحجم الملف 250 ميجابايت";
 // use-resumable-upload.ts:82 / :139 / :183.
 export const MSG_UPLOAD_FAILED = "فشل رفع الملف. يرجى المحاولة مرة أخرى.";
 export const MSG_SESSION_ENDED = "انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.";

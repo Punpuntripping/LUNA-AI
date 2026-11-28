@@ -146,7 +146,12 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     () => buildChatItems(messages, { phase, assistantMessageId: streamingId }, runActive, now),
     [messages, phase, streamingId, runActive, now],
   );
-  const hasArtifacts = useMemo(() => messages.some((m) => (m.artifact_ids?.length ?? 0) > 0), [messages]);
+  // The lookup names the «افتح …» cards: the turns' own outputs and the
+  // earlier ones a reply leans on (`referenced_item_ids`).
+  const hasArtifacts = useMemo(
+    () => messages.some((m) => (m.artifact_ids?.length ?? 0) > 0 || (m.referenced_item_ids?.length ?? 0) > 0),
+    [messages],
+  );
   const artifactKinds = useArtifactKinds(conversationId ?? undefined, hasArtifacts);
   const artifactInfo = useArtifactInfo(conversationId ?? undefined, hasArtifacts);
   // An output the user reopened from an answer («افتح ال…»); wins over the

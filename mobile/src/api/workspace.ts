@@ -113,11 +113,39 @@ export function listReferences(itemId: string, opts: { usedOnly?: boolean } = {}
   return apiFetch<WorkspaceItemReferencesResponse>(`/workspace/${encodeURIComponent(itemId)}/references${qs}`);
 }
 
+/**
+ * Why a reveal produced no source, app side: the contracts' reasons plus
+ * `paid_plan_required` — a 403 `PAID_PLAN_REQUIRED` (paid-only sources on a
+ * free / marketing plan, owner 2026-11-25), told apart from a dead session.
+ * The web maps every 403 to `unauthorized`; it never reaches the reveal on an
+ * unpaid plan (no reference cards there).
+ */
+export type AppReferenceSourceError = ReferenceSourceError | "paid_plan_required";
+
 /** A refusal and a 429 are ANSWERS (rendered as cards), not exceptions. */
 export type ReferenceSourceResult =
   | { ok: true; data: ReferenceSourceResponse }
   | { ok: false; kind: "refusal"; refusal: LibraryRefusal }
-  | { ok: false; kind: "error"; error: ReferenceSourceError; status: number | null };
+  | { ok: false; kind: "error"; error: AppReferenceSourceError; status: number | null };
+
+/** `{error: {code}}` of an error body (backend LunaHTTPException envelope). */
+function errorCodeOf(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const error = (body as { error?: unknown }).error;
+  if (!error || typeof error !== "object") return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
+}
+
+/** A non-2xx reveal (402 aside) → its reason. Only the body's code makes a 403
+ *  the paid-only gate; any other 401 / 403 is a dead session. */
+export function revealErrorFor(status: number, code: string | null): AppReferenceSourceError {
+  if (status === 403 && code === "PAID_PLAN_REQUIRED") return "paid_plan_required";
+  if (status === 401 || status === 403) return "unauthorized";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limited";
+  return "server";
+}
 
 /**
  * Reveal ONE reference's source — METERED. Call only from a user gesture
@@ -152,15 +180,15 @@ export async function getReferenceSource(itemId: string, n: number): Promise<Ref
 
   if (!res.ok) {
     if (res.status === 426) useUpdateGate.getState().markUpdateRequired();
-    const error: ReferenceSourceError =
-      res.status === 401 || res.status === 403
-        ? "unauthorized"
-        : res.status === 404
-          ? "not_found"
-          : res.status === 429
-            ? "rate_limited"
-            : "server";
-    return { ok: false, kind: "error", error, status: res.status };
+    let code: string | null = null;
+    if (res.status === 403) {
+      try {
+        code = errorCodeOf(await res.json());
+      } catch {
+        code = null;
+      }
+    }
+    return { ok: false, kind: "error", error: revealErrorFor(res.status, code), status: res.status };
   }
 
   try {

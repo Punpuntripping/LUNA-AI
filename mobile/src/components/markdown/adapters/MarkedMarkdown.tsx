@@ -19,6 +19,8 @@ export function MarkedMarkdown({
   streaming = false,
   breaks = false,
   onCitationPress,
+  isCitationPressable,
+  citationLabel,
   renderFileRef,
   variant,
 }: MarkdownAdapterProps) {
@@ -30,10 +32,12 @@ export function MarkedMarkdown({
       body: variant === "reader" ? "read" : "base",
       selectable: variant === "reader",
       onCitationPress,
+      isCitationPressable,
+      citationLabel,
       renderFileRef,
       onCheckoutPress,
     }),
-    [colours, variant, onCitationPress, renderFileRef, onCheckoutPress],
+    [colours, variant, onCitationPress, isCitationPressable, citationLabel, renderFileRef, onCheckoutPress],
   );
 
   // Streaming: settled prefix parsed once per boundary, tail re-parsed per flush (K4).

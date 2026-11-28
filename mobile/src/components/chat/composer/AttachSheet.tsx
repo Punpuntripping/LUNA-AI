@@ -31,7 +31,7 @@ export function AttachSheet({ visible, onClose, onPick, canAttach, libraryEnable
   };
   const sources: SheetAction[] = canAttach
     ? [
-        { key: "files", label: "ملف", hint: "PDF أو صورة — حتى 50 ميجابايت", icon: "attachFile", onPress: pick("files") },
+        { key: "files", label: "ملف", hint: "PDF أو صورة — حتى 250 ميجابايت", icon: "attachFile", onPress: pick("files") },
         { key: "photos", label: "الصور", hint: "اختر صوراً من مكتبة الصور", icon: "photos", onPress: pick("photos") },
         { key: "camera", label: "الكاميرا", hint: "صوّر مستنداً وأرفقه", icon: "camera", onPress: pick("camera") },
         ...(libraryEnabled

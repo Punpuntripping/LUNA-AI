@@ -26,6 +26,7 @@ import {
   visibleItems,
   wiAlias,
   workspaceMenuLabel,
+  workspacePaneTitle,
 } from "../workspace-model";
 
 let seq = 0;
@@ -163,9 +164,11 @@ describe("hidden items", () => {
   test("labels", () => {
     assert.equal(toggleHiddenLabel(false, 2), "عرض العناصر المخفية (2)");
     assert.equal(toggleHiddenLabel(true, 2), "إخفاء العناصر المخفية");
-    assert.equal(workspaceMenuLabel(4), "مساحة العمل (4)");
-    assert.equal(workspaceMenuLabel(0), "مساحة العمل (0)");
-    assert.equal(workspaceMenuLabel(null), "مساحة العمل");
+    assert.equal(workspaceMenuLabel(4), "المخرجات (4)");
+    assert.equal(workspaceMenuLabel(0), "المخرجات (0)");
+    assert.equal(workspaceMenuLabel(null), "المخرجات");
+    assert.equal(workspacePaneTitle(true), "المخرجات");
+    assert.equal(workspacePaneTitle(false), "العناصر");
     assert.equal(visibilityActionLabel(true), "إخفاء عن ريحان");
     assert.equal(visibilityActionLabel(false), "إظهار لريحان");
   });

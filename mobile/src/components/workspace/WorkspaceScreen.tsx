@@ -14,7 +14,7 @@ import { ActionChip } from "@/components/artifact/ActionChip";
 import { DEMO_DISABLED_HINT } from "@/components/artifact/action-bar";
 import { paneSplit, tabA11yLabel, type PaneTab } from "@/components/files/files-model";
 import { PaneFileList } from "@/components/files/PaneFileList";
-import { PaneFilesTab } from "@/components/files/PaneFilesTab";
+import { PaneFilesTab } from "@/components/files/angles/PaneFilesTab";
 import { Icon } from "@/components/Icon";
 import { StackHeader } from "@/components/StackHeader";
 import { FILES_COPY } from "@/files/copy";
@@ -32,6 +32,7 @@ import {
   hiddenCount,
   toggleHiddenLabel,
   visibleItems,
+  workspacePaneTitle,
 } from "./workspace-model";
 
 type Row =
@@ -40,7 +41,7 @@ type Row =
   | { type: "card"; key: string; item: WorkspaceItem };
 
 /**
- * «مساحة العمل» of one conversation (plan 05 §W1) — the web WorkspacePane list
+ * «العناصر» of one conversation (plan 05 §W1) — the web WorkspacePane list
  * mode: items grouped by kind in the web's order (collapsible headings with a
  * count), each card with «WI-n», its kind/subtype pill and age; items the user
  * hid from ريحان are left out behind «عرض العناصر المخفية (n)»; pull to
@@ -233,7 +234,7 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
 
   return (
     <View style={[styles.root, { backgroundColor: colours.canvas }]}>
-      <StackHeader title={filesOn ? FILES_COPY.paneTitle : "مساحة العمل"} onBack={leave} />
+      <StackHeader title={workspacePaneTitle(filesOn)} onBack={leave} />
       {filesOn ? (
         <PaneTabs
           tab={tab}

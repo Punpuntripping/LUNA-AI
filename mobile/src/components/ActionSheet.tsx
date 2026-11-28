@@ -21,6 +21,9 @@ export interface SheetAction {
   icon?: IconName;
   /** Muted second line under the label (the web menus' item hints). */
   hint?: string;
+  /** Drawn at the row's end, after the label (the web menus' `ms-auto`
+   *  extras — e.g. a «WI-3» badge). Decorative: fold its meaning into `label`. */
+  trailing?: ReactNode;
   destructive?: boolean;
   onPress: () => void;
 }
@@ -125,6 +128,7 @@ export function SheetActions({ onClose, title, message, actions, keepOpenOnPress
                 {a.label}
               </AppText>
             )}
+            {a.trailing ?? null}
           </Pressable>
         );
       })}

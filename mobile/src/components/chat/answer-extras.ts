@@ -31,6 +31,39 @@ export function citationsPressable(quoteRefs: readonly QuoteRef[], target: strin
   return quoteRefs.length > 0 || target !== null;
 }
 
+/** Whether THIS `[n]` opens something — `false` draws the muted, inert marker
+ *  (web QuoteRefMarker with no quote behind the number = a plain CitationMarker). */
+export function citationPressableAt(n: number, quoteRefs: readonly QuoteRef[], target: string | null): boolean {
+  return citationPress(n, quoteRefs, target) !== null;
+}
+
+/** `[n]`'s accessible name: a quote marker «عرض المرجع رقم n» (web
+ *  QuoteRefMarker), any other «فتح المرجع رقم n» (web CitationMarker). */
+export function citationLabel(n: number, quoteRefs: readonly QuoteRef[]): string {
+  return quoteRefs.some((r) => r.n === n) ? `عرض المرجع رقم ${n}` : `فتح المرجع رقم ${n}`;
+}
+
+/**
+ * The cards «افتح …» opens under a reply (web MessageBubble `openIds`): this
+ * turn's own outputs, then the earlier ones the reply leans on
+ * (`referenced_item_ids` — a reply built from a prior report gets the same
+ * green button, owner 2026-11-03), without repeats.
+ */
+export function openArtifactIds(
+  artifactIds: readonly string[] | null | undefined,
+  referencedIds: readonly string[] | null | undefined,
+): string[] {
+  const own = artifactIds ?? [];
+  const referencedOnly = (referencedIds ?? []).filter((id) => !own.includes(id));
+  return [...own, ...referencedOnly];
+}
+
+/** Which referenced ids a reply carries (web MessageList): the persisted
+ *  column when it has any, else the live `referenced_existing_item` events. */
+export function referencedIdsOf(persisted: readonly string[] | null | undefined, live: readonly string[] | null): readonly string[] | null {
+  return persisted && persisted.length > 0 ? persisted : live;
+}
+
 /** What نسخ copies: the live text while it streams; settled, the reply with
  *  the quotes its `[n]` open, so a pasted number still points at something. */
 export function answerCopyText(content: string, streaming: boolean, quoteRefs: QuoteRef[]): string {

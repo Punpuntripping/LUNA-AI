@@ -98,7 +98,8 @@ export function isWiPreviewLockedError(err: unknown): boolean {
 /** 403 `PAID_PLAN_REQUIRED` (owner 2026-11-25): the writer, the sources or
  *  PDF / Word on a free / marketing_* plan. Its Arabic message is shown as
  *  usual; the caller may also lock the affordance and offer the plans
- *  (`openPaywall("paid_feature")`). */
+ *  (`openPaidFeaturePaywall(feature)` / `showPaidFeatureWall(feature, fallback)`,
+ *  src/components/paywall/use-paid-features.ts). */
 export function isPaidPlanRequiredError(err: unknown): boolean {
   return err instanceof ApiError && err.code === "PAID_PLAN_REQUIRED";
 }

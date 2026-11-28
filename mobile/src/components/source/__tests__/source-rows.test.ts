@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import type { SourceView } from "@contracts";
 
 import { chunkMarkdown } from "../chunk-markdown";
-import { failureCopy, paidSourcesAction, paidSourcesCopy, unlockedNotice } from "../copy";
+import { failureCopy, isPaidPlanRefusal, paidSourcesAction, paidSourcesCopy, unlockedNotice } from "../copy";
 import { libraryWebUrl } from "../exits-url";
 import { extractSourceContent, sourceRows } from "../source-rows";
 
@@ -139,8 +139,9 @@ describe("reader copy", () => {
     assert.equal(err("not_found").action, "dismiss");
   });
 
-  test("403 is the paid-only gate, not «انتهت جلستك»: the sources copy, the plans only while the app sells", () => {
-    const forbidden = { ok: false as const, kind: "error" as const, error: "unauthorized" as const, status: 403 };
+  test("403 PAID_PLAN_REQUIRED is the paid-only gate, not «انتهت جلستك»: the sources copy, the plans only while the app sells", () => {
+    const forbidden = { ok: false as const, kind: "error" as const, error: "paid_plan_required" as const, status: 403 };
+    assert.equal(isPaidPlanRefusal(forbidden), true);
     const selling = failureCopy(forbidden, { plansVisible: true });
     assert.equal(selling.copy.title, "عرض المصادر متاح في الباقات المدفوعة");
     assert.equal(selling.copy, paidSourcesCopy);
@@ -149,8 +150,12 @@ describe("reader copy", () => {
     assert.equal(failureCopy(forbidden, { plansVisible: false }).action, "dismiss");
     assert.equal(paidSourcesAction(true), "plans");
     assert.equal(paidSourcesAction(false), "dismiss");
-    // A real expired session (401) is still the login card.
-    assert.equal(failureCopy({ ...forbidden, status: 401 }, { plansVisible: true }).action, "login");
+    // A 403 without that code, and a real expired session (401), are still the login card.
+    const session = { ok: false as const, kind: "error" as const, error: "unauthorized" as const, status: 403 };
+    assert.equal(isPaidPlanRefusal(session), false);
+    assert.equal(failureCopy(session, { plansVisible: true }).action, "login");
+    assert.equal(failureCopy({ ...session, status: 401 }, { plansVisible: true }).action, "login");
+    assert.equal(isPaidPlanRefusal(undefined), false);
   });
 
   test("unlocked notice names a whole نظام and keeps «81 مكرر» verbatim", () => {

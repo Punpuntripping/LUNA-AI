@@ -75,75 +75,76 @@ export function FileRefSectionSheet({ itemId, row, onClose, onOpenFile = openInF
   return (
     <Sheet visible={row !== null} onClose={onClose} testID="file-ref-sheet">
       {head ? (
-        <ScrollView style={{ maxHeight: Math.round(height * MAX_HEIGHT_RATIO) }} contentContainerStyle={styles.body}>
+        <View style={{ maxHeight: Math.round(height * MAX_HEIGHT_RATIO) }}>
+          {/* Title + the dialog's close «×» stay above the scroll (a long
+              section must never push «إغلاق» out of reach — AngleSectionSheet). */}
           <View style={styles.header}>
-            <View style={styles.headerText}>
-              <AppText variant="base" weight={600} accessibilityRole="header" style={styles.title}>
-                {fileRefSheetTitle(head)}
-              </AppText>
-              <View style={styles.meta}>
-                {fileRefSheetMeta(head).map((part, i) => (
-                  <AppText key={i} variant="xs" tone="muted" style={styles.metaPart}>
-                    {part}
-                  </AppText>
-                ))}
-              </View>
-            </View>
-            {/* The dialog's close «×» at the top end. */}
+            <AppText variant="base" weight={600} accessibilityRole="header" style={styles.title}>
+              {fileRefSheetTitle(head)}
+            </AppText>
             <IconButton icon="close" label="إغلاق" size={18} colour={colours.textMuted} onPress={onClose} />
           </View>
-
-          <View
-            style={[
-              styles.textBox,
-              {
-                borderColor: withAlpha(colours.border, 0.6),
-                backgroundColor: withAlpha(colours.surface2, 0.2),
-                borderRadius: radius.md,
-              },
-            ]}
-          >
-            {body === "gone" ? (
-              <AppText variant="sm" tone="muted">
-                {FILE_REFS_AR.gone}
-              </AppText>
-            ) : body === "loading" ? (
-              <LoadingLines />
-            ) : body === "error" ? (
-              <AppText variant="sm" tone="muted">
-                {FILE_REFS_AR.loadError}
-              </AppText>
-            ) : body === "text" ? (
-              // The user's own text: tags in it are never chips (web: no renderFileRef here).
-              <Markdown content={text} variant="reader" renderFileRef={null} />
-            ) : (
-              <AppText variant="sm" tone="muted">
-                {FILE_REFS_AR.emptySection}
-              </AppText>
-            )}
-          </View>
-
-          {filesItemId ? (
-            <View style={styles.openRow}>
-              {/* The one green «افتح …» button (OpenArtifactButton's look). */}
-              <Pressable
-                testID="file-ref-open-file"
-                accessibilityRole="button"
-                accessibilityLabel={FILE_REFS_AR.openFile}
-                onPress={() => openFile(filesItemId)}
-                style={({ pressed }) => [
-                  styles.openButton,
-                  { backgroundColor: colours.primary, borderRadius: radius.default, opacity: pressed ? 0.85 : 1 },
-                ]}
-              >
-                <Icon name="document" size={16} colour={colours.primaryFg} />
-                <AppText variant="sm" weight={600} style={{ color: colours.primaryFg }}>
-                  {FILE_REFS_AR.openFile}
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
+            <View style={styles.meta}>
+              {fileRefSheetMeta(head).map((part, i) => (
+                <AppText key={i} variant="xs" tone="muted" style={styles.metaPart}>
+                  {part}
                 </AppText>
-              </Pressable>
+              ))}
             </View>
-          ) : null}
-        </ScrollView>
+
+            <View
+              style={[
+                styles.textBox,
+                {
+                  borderColor: withAlpha(colours.border, 0.6),
+                  backgroundColor: withAlpha(colours.surface2, 0.2),
+                  borderRadius: radius.md,
+                },
+              ]}
+            >
+              {body === "gone" ? (
+                <AppText variant="sm" tone="muted">
+                  {FILE_REFS_AR.gone}
+                </AppText>
+              ) : body === "loading" ? (
+                <LoadingLines />
+              ) : body === "error" ? (
+                <AppText variant="sm" tone="muted">
+                  {FILE_REFS_AR.loadError}
+                </AppText>
+              ) : body === "text" ? (
+                // The user's own text: tags in it are never chips (web: no renderFileRef here).
+                <Markdown content={text} variant="reader" renderFileRef={null} />
+              ) : (
+                <AppText variant="sm" tone="muted">
+                  {FILE_REFS_AR.emptySection}
+                </AppText>
+              )}
+            </View>
+
+            {filesItemId ? (
+              <View style={styles.openRow}>
+                {/* The one green «افتح …» button (OpenArtifactButton's look). */}
+                <Pressable
+                  testID="file-ref-open-file"
+                  accessibilityRole="button"
+                  accessibilityLabel={FILE_REFS_AR.openFile}
+                  onPress={() => openFile(filesItemId)}
+                  style={({ pressed }) => [
+                    styles.openButton,
+                    { backgroundColor: colours.primary, borderRadius: radius.default, opacity: pressed ? 0.85 : 1 },
+                  ]}
+                >
+                  <Icon name="document" size={16} colour={colours.primaryFg} />
+                  <AppText variant="sm" weight={600} style={{ color: colours.primaryFg }}>
+                    {FILE_REFS_AR.openFile}
+                  </AppText>
+                </Pressable>
+              </View>
+            ) : null}
+          </ScrollView>
+        </View>
       ) : null}
     </Sheet>
   );
@@ -174,12 +175,13 @@ function LoadingLines() {
 
 const styles = StyleSheet.create({
   // The sheet frame already pads 8 at the sides: 8 + 8 = the web's px-4.
-  body: { paddingHorizontal: 8, paddingTop: 4, paddingBottom: 12, gap: 12 },
-  header: { flexDirection: "row", alignItems: "flex-start", gap: 4 },
+  body: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 12, gap: 12 },
+  header: { flexDirection: "row", alignItems: "flex-start", gap: 4, paddingStart: 8, paddingEnd: 2, paddingTop: 4 },
+  // Web `text-base leading-7` (the close glyph's 44 box centres on this line);
   // flex: 1 — never shrink-wrapped (Naskh clipping at large font scales, QA F3).
-  headerText: { flex: 1, gap: 6, paddingTop: 8 },
-  // Web `text-base leading-7` (the close glyph's 44 box centres on this line).
-  title: { lineHeight: 28 },
+  title: { flex: 1, lineHeight: 28, paddingTop: 8 },
+  // Under the fixed header, inside the 85 % cap: shrinks, never grows.
+  scroll: { flexGrow: 0, flexShrink: 1 },
   // Web: flex flex-wrap gap-x-2 gap-y-1 text-xs leading-5.
   meta: { flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 4 },
   metaPart: { lineHeight: 20 },

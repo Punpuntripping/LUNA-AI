@@ -90,8 +90,10 @@ export interface PreparedFile {
   name: string;
   size: number;
   mimeType: UploadMime;
-  /** What `/init` sends (≥ 1, the server's floor). */
-  pageCount: number;
+  /** What `/init` sends: an image 1, a PDF its counted pages — null when the
+   *  count is unknown (no `page_count` then: the server counts the PDF itself,
+   *  web use-resumable-upload). */
+  pageCount: number | null;
   /** Pages actually counted (0 / absent = unknown) — the OCR preview only. */
   pagesFound?: number;
   previewUri: string | null;
@@ -110,7 +112,7 @@ export interface UploadManagerDeps {
   prepare(pick: PickedFile, signal: AbortSignal): Promise<PreparedFile>;
   initAttachment(
     conversationId: string,
-    body: { filename: string; mime_type: string; size_bytes: number; page_count: number },
+    body: { filename: string; mime_type: string; size_bytes: number; page_count?: number },
   ): Promise<UploadInitResponse>;
   /** TUS the prepared bytes to `init.upload_url`. Rejects on abort. */
   upload(
@@ -342,7 +344,7 @@ export function createUploadManager(deps: UploadManagerDeps): UploadManager {
         filename: prepared.name,
         mime_type: prepared.mimeType,
         size_bytes: prepared.size,
-        page_count: prepared.pageCount,
+        page_count: prepared.pageCount ?? undefined,
       });
       if (!init.item_id) throw new AttachmentFailure(MSG_BAD_RESPONSE);
       rt.itemId = init.item_id;

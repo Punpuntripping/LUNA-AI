@@ -1,6 +1,6 @@
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { router } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 
 import {
@@ -9,6 +9,7 @@ import {
   parseExtendedSynthesis,
   wiPreviewVisibleContent,
   type ExtendedSynthesis,
+  type FileRefRow,
   type Reference,
   type WorkspaceFeedback,
   type WorkspaceItem,
@@ -16,12 +17,15 @@ import {
 
 import { errorMessage } from "@/api/errors";
 import { AppText } from "@/components/AppText";
-import { Markdown } from "@/components/markdown/Markdown";
+import { FileRefList, FileRefSectionSheet, useReportFileRefs } from "@/components/file-refs";
+import { FileRefRenderProvider, Markdown } from "@/components/markdown/Markdown";
+import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 import { chunkMarkdown } from "@/components/source/chunk-markdown";
 import { sourceHref } from "@/components/source/exits";
 import { workspaceItemHref } from "@/components/workspace/hrefs";
 import { WiPreviewFade, WiPreviewHiddenRefs, WiPreviewWall } from "@/components/workspace/WiPreviewWall";
 import { lockedRefCount, previewAccess } from "@/components/workspace/workspace-model";
+import { libraryFileHref } from "@/files/hrefs";
 import { formatDateTime } from "@/lib/format";
 import { useTheme } from "@/theme/ThemeProvider";
 
@@ -31,6 +35,7 @@ import { AgentOutputDisclaimer } from "./Disclaimer";
 import { DraftEditor } from "./DraftEditor";
 import { ExtendedSynthesisLead, ExtendedSynthesisTrail } from "./ExtendedSynthesis";
 import { hasTrail, leadRefCount } from "./extended-synthesis-model";
+import { PaidLockedReferences } from "./PaidLockedReferences";
 import { PublishSheet, type PublishFlow } from "./PublishSheet";
 import { ReferenceCard } from "./ReferenceCard";
 import { isAgentLocked, useReferences, useWorkspaceItem } from "./use-artifact";
@@ -97,6 +102,15 @@ function isAgentKind(kind: WorkspaceItem["kind"]): kind is AgentOutputKind {
  * sections — ExtendedSynthesisLead above the body, ExtendedSynthesisTrail
  * after it (after the wall on a preview); a child report opens its own
  * `/workspace/item/<id>` (the sheet hides and comes back, like the reader).
+ *
+ * Paid-only sources (free / marketing plan, web ReferencePanel): «المراجع»
+ * becomes PaidLockedReferences and the body's `[n]` are inert — the web's
+ * `[n]` would focus a reference card that is not there.
+ *
+ * «من مستنداتك» (`agent_search` only, web AgentSearchViewer): the body's
+ * `[F3·S7]` / `[F3]` tags render as FileRefChip, the cited parts are listed
+ * after «المراجع» (FileRefList), both open FileRefSectionSheet; نسخ / PDF
+ * carry them as text (`appendReferencesForCopy`).
  */
 export function ArtifactBody({ itemId, bottomInset, isDemo, restore = null, onLeave, manage }: ArtifactBodyProps) {
   const { colours } = useTheme();
@@ -149,10 +163,22 @@ function useAgentOutput(item: WorkspaceItem, isDemo: boolean, onLeave: (a: Scrol
   const references = useMemo(() => refs.data?.references ?? [], [refs.data]);
   const hiddenCount = lockedRefCount(item, refs.data?.hidden_count);
   const paidLockedCount = positiveCount(refs.data?.paid_locked_count);
+  // Paid-only sources: `[n]` never opens the reader (the server would refuse).
+  // The list decides once it is in (withheld = empty + `paid_locked_count`);
+  // until then — or when it failed — `/auth/me` does.
+  const paidSources = usePaidFeatures();
   const { isPending, isError, refetch } = refs;
   const refsState = useMemo<RefsState>(
-    () => ({ list: references, hiddenCount, paidLockedCount, pending: isPending, error: isError, retry: () => void refetch() }),
-    [references, hiddenCount, paidLockedCount, isPending, isError, refetch],
+    () => ({
+      list: references,
+      hiddenCount,
+      paidLockedCount,
+      sourcesLocked: !isPending && !isError ? references.length === 0 && paidLockedCount > 0 : !paidSources,
+      pending: isPending,
+      error: isError,
+      retry: () => void refetch(),
+    }),
+    [references, hiddenCount, paidLockedCount, paidSources, isPending, isError, refetch],
   );
   // The lock flipped while open (upgraded, or the plan ended): the server now
   // lists a different set of sources — ask again.
@@ -215,26 +241,47 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
   const content = wiPreviewVisibleContent(item);
   // null for every subtype but «بحث شامل» — those render exactly as before.
   const extended = useMemo(() => parseExtendedSynthesis(item.metadata), [item.metadata]);
-  // نسخ copies the body PLUS «المراجع» (the [n] markers resolve in the paste).
-  // INTEGRATION (WP-G): pass the item's file-ref rows as the 3rd argument
-  // (web AgentSearchViewer: `appendReferencesForCopy(visibleContent, references, fileRefs)`).
-  const copyText = useMemo(() => appendReferencesForCopy(content, references), [content, references]);
+  // «من مستنداتك»: chips in the body, the list after «المراجع», one sheet.
+  const fileRefs = useReportFileRefs(item.item_id, { locked: previewLocked, content });
+  // نسخ (and PDF / Word) copy the body PLUS «المراجع» (the [n] markers resolve
+  // in the paste), each file tag spelled out (web AgentSearchViewer).
+  const copyText = useMemo(
+    () => appendReferencesForCopy(content, references, fileRefs.rows),
+    [content, references, fileRefs.rows],
+  );
+  const listRef = useRef<FlashListRef<Row>>(null);
+  // «افتح الملف» in the sheet → the file in «الملفات», with where the list was
+  // (the artifact sheet hides while it is up and comes back, like the reader).
+  const openFile = useCallback(
+    (filesItemId: string) => {
+      onLeave(readAnchor(listRef.current));
+      router.push(libraryFileHref(filesItemId));
+    },
+    [onLeave],
+  );
 
   return (
     <View style={styles.root}>
-      <PreviewList
-        content={content}
-        refs={refsState}
-        locked={previewLocked}
-        bottomInset={bottomInset}
-        restore={restore}
-        onOpenSource={openSource}
-        extended={extended}
-        conversationId={item.conversation_id}
-        onOpenItem={openItem}
-      />
+      <FileRefRenderProvider renderFileRef={fileRefs.renderFileRef}>
+        <PreviewList
+          listRef={listRef}
+          content={content}
+          refs={refsState}
+          locked={previewLocked}
+          bottomInset={bottomInset}
+          restore={restore}
+          onOpenSource={openSource}
+          onLeave={onLeave}
+          extended={extended}
+          conversationId={item.conversation_id}
+          onOpenItem={openItem}
+          fileRefs={fileRefs.listed}
+          onOpenFileRef={fileRefs.open}
+        />
+      </FileRefRenderProvider>
       <WorkspaceItemActionBar copyText={copyText} bottomInset={bottomInset} manage={manage} {...barProps} />
       {publishSheet}
+      <FileRefSectionSheet itemId={item.item_id} row={fileRefs.openRow} onClose={fileRefs.close} onOpenFile={openFile} />
     </View>
   );
 }
@@ -242,6 +289,7 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
 function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: OutputProps) {
   const { colours } = useTheme();
   const { refsState, references, openSource, barProps, publishSheet, previewLocked } = useAgentOutput(item, isDemo, onLeave);
+  const listRef = useRef<FlashListRef<Row>>(null);
   const locked = isAgentLocked(item);
   const draft = useDraft(item, locked, previewLocked);
   // Preview-locked: the visible part, read as a document (no معاينة/تحرير).
@@ -278,16 +326,20 @@ function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: 
           onChangeText={draft.setContent}
           readOnly={locked}
           bottomInset={bottomInset}
-          footer={<ReferencesFooter refs={refsState} onOpenSource={(n) => openSource(n, null)} />}
+          footer={
+            <ReferencesFooter refs={refsState} onOpenSource={(n) => openSource(n, null)} onLeave={() => onLeave(null)} />
+          }
         />
       ) : (
         <PreviewList
+          listRef={listRef}
           content={content}
           refs={refsState}
           locked={previewLocked}
           bottomInset={bottomInset}
           restore={restore}
           onOpenSource={openSource}
+          onLeave={onLeave}
         />
       )}
 
@@ -308,9 +360,17 @@ function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: 
 /** Non-agent items (reachable, never auto-opened): markdown + نسخ only. */
 function PlainOutput({ item, bottomInset, restore, manage }: Omit<OutputProps, "isDemo">) {
   const content = wiPreviewVisibleContent(item);
+  const listRef = useRef<FlashListRef<Row>>(null);
   return (
     <View style={styles.root}>
-      <PreviewList content={content} refs={null} locked={isWiPreviewLocked(item)} bottomInset={bottomInset} restore={restore} />
+      <PreviewList
+        listRef={listRef}
+        content={content}
+        refs={null}
+        locked={isWiPreviewLocked(item)}
+        bottomInset={bottomInset}
+        restore={restore}
+      />
       <WorkspaceItemActionBar copyText={content} bottomInset={bottomInset} manage={manage} />
     </View>
   );
@@ -357,6 +417,9 @@ interface RefsState {
   hiddenCount: number;
   /** Paid-only sources: the server sends an empty list and this count (0 otherwise). */
   paidLockedCount: number;
+  /** Sources are paid-only here (the list came back withheld; before it is in,
+   *  `/auth/me` says so): the body's `[n]` are inert. */
+  sourcesLocked: boolean;
   pending: boolean;
   error: boolean;
   retry: () => void;
@@ -372,16 +435,30 @@ interface RowCtx {
   refs: RefsState | null;
   /** `[n]` / «عرض المصدر» → reader. */
   onOpenSource?: (n: number) => void;
+  /** Another screen is about to be pushed over the sheet (the plans, from
+   *  PaidLockedReferences): save where the list is. */
+  onLeave?: () => void;
   /** «بحث شامل»: the parsed metadata, its conversation, and a child report → its item. */
   extended?: ExtendedSynthesis | null;
   conversationId?: string | null;
   onOpenItem?: (itemId: string) => void;
+  /** «من مستنداتك»: the listed rows, and a line → its sheet. */
+  fileRefs?: FileRefRow[];
+  onOpenFileRef?: (ref: string) => void;
 }
 
 /** المراجع + disclaimer as plain views (under the editor). */
-function ReferencesFooter({ refs, onOpenSource }: { refs: RefsState; onOpenSource: (n: number) => void }) {
+function ReferencesFooter({
+  refs,
+  onOpenSource,
+  onLeave,
+}: {
+  refs: RefsState;
+  onOpenSource: (n: number) => void;
+  onLeave: () => void;
+}) {
   const rows = buildRows("", refs);
-  const ctx: RowCtx = { refs, onOpenSource };
+  const ctx: RowCtx = { refs, onOpenSource, onLeave };
   return (
     <View>
       {rows.map((row) => (
@@ -393,8 +470,15 @@ function ReferencesFooter({ refs, onOpenSource }: { refs: RefsState; onOpenSourc
 
 /** `locked` (preview-locked): the last block fades and the wall follows it,
  *  before «المراجع»; the hidden-sources line closes the list once it loaded.
- *  `extended` («بحث شامل»): its lead first, its trail after the body / wall. */
-function buildRows(content: string, refs: RefsState | null, locked = false, extended: ExtendedSynthesis | null = null): Row[] {
+ *  `extended` («بحث شامل»): its lead first, its trail after the body / wall.
+ *  `fileRefCount` > 0: «من مستنداتك» after «المراجع», before the disclaimer. */
+function buildRows(
+  content: string,
+  refs: RefsState | null,
+  locked = false,
+  extended: ExtendedSynthesis | null = null,
+  fileRefCount = 0,
+): Row[] {
   const out: Row[] = [];
   if (extended) {
     const refCount = leadRefCount({ pending: refs?.pending ?? false, count: refs?.list.length ?? 0 }, extended.ref_count);
@@ -417,7 +501,7 @@ function buildRows(content: string, refs: RefsState | null, locked = false, exte
     for (const r of [...refs.list].sort((a, b) => a.n - b.n)) out.push({ kind: "ref", key: `ref${r.n}`, reference: r });
     if (hidden > 0) out.push({ kind: "refs-hidden", key: "refs-hidden", count: hidden });
   }
-  out.push({ kind: "file-refs", key: "file-refs" });
+  if (fileRefCount > 0) out.push({ kind: "file-refs", key: "file-refs" });
   out.push({ kind: "disclaimer", key: "disclaimer" });
   return out;
 }
@@ -436,24 +520,18 @@ function renderRow(row: Row, ctx: RowCtx): ReactNode {
         />
       ) : null;
     case "md":
-      // INTEGRATION (WP-G): pass the file-ref chip renderer for `[F3·S7]` /
-      // `[F3]` tags here (web ArtifactPreview `renderFileRef`).
+      // `[F3·S7]` tags draw through the nearest FileRefRenderProvider
+      // (SearchOutput's chips); without one they stay their text.
       return (
         <View style={styles.block}>
-          <Markdown content={row.text} variant="reader" onCitationPress={onOpenSource} />
+          <Markdown content={row.text} variant="reader" onCitationPress={refs?.sourcesLocked ? undefined : onOpenSource} />
           {row.fade ? <WiPreviewFade /> : null}
         </View>
       );
     case "refs-paid-locked":
-      // INTEGRATION (WP-F): mount `<PaidLockedReferences count={row.count} />`
-      // (web ReferencePanel: «المراجع (n)» + the lock line + «عرض الباقات»).
-      return null;
+      return <PaidLockedReferences count={row.count} onBeforeOpen={ctx.onLeave} />;
     case "file-refs":
-      // INTEGRATION (WP-G): mount the «من مستنداتك» list here — web
-      // AgentSearchViewer `<FileRefList rows={listedFileRefs} onOpen={…} />`,
-      // after «المراجع», before the disclaimer (a preview lists only the parts
-      // its visible text cites).
-      return null;
+      return ctx.fileRefs && ctx.onOpenFileRef ? <FileRefList rows={ctx.fileRefs} onOpen={ctx.onOpenFileRef} /> : null;
     case "wall":
       return (
         <View style={styles.block}>
@@ -504,6 +582,9 @@ function RefsStatus({ refs }: { refs: RefsState | null }) {
 }
 
 interface PreviewListProps {
+  /** The list's handle — owned by the host, which may read the scroll anchor
+   *  itself (a sheet it mounts pushes a screen: SearchOutput's file sheet). */
+  listRef: RefObject<FlashListRef<Row> | null>;
   content: string;
   /** `null` = not an agent output (no المراجع / disclaimer / `[n]`). */
   refs: RefsState | null;
@@ -513,11 +594,16 @@ interface PreviewListProps {
   restore: ScrollAnchor | null;
   /** `[n]` / «عرض المصدر» → reader, with where the list was. */
   onOpenSource?: (n: number, anchor: ScrollAnchor | null) => void;
+  /** A row is about to push another screen (the plans): where the list was. */
+  onLeave?: (anchor: ScrollAnchor | null) => void;
   /** «بحث شامل»'s sections (null for every other item). */
   extended?: ExtendedSynthesis | null;
   conversationId?: string | null;
   /** A child report → its item, with where the list was. */
   onOpenItem?: (itemId: string, anchor: ScrollAnchor | null) => void;
+  /** «من مستنداتك» rows to list (none / empty: no list), and a line → its sheet. */
+  fileRefs?: FileRefRow[];
+  onOpenFileRef?: (ref: string) => void;
 }
 
 /** Back from the reader, the restore re-applies while the content is still
@@ -529,31 +615,41 @@ const RESTORE_MAX_MS = 2_500;
 /** The rendered read: markdown blocks + المراجع + disclaimer in one FlashList
  *  (long drafts stay smooth), padded so its end clears the action bar. */
 function PreviewList({
+  listRef,
   content,
   refs,
   locked = false,
   bottomInset,
   restore,
   onOpenSource,
+  onLeave,
   extended = null,
   conversationId = null,
   onOpenItem,
+  fileRefs,
+  onOpenFileRef,
 }: PreviewListProps) {
-  const listRef = useRef<FlashListRef<Row>>(null);
   // Mount-time value only: a later prop change must not re-scroll the list.
   const [initialAnchor] = useState(restore);
-  const rows = useMemo(() => buildRows(content, refs, locked, extended), [content, refs, locked, extended]);
+  const fileRefCount = fileRefs?.length ?? 0;
+  const rows = useMemo(
+    () => buildRows(content, refs, locked, extended, fileRefCount),
+    [content, refs, locked, extended, fileRefCount],
+  );
   const rowCount = rows.length;
 
   const ctx = useMemo<RowCtx>(
     () => ({
       refs,
       onOpenSource: onOpenSource ? (n: number) => onOpenSource(n, readAnchor(listRef.current)) : undefined,
+      onLeave: onLeave ? () => onLeave(readAnchor(listRef.current)) : undefined,
       extended,
       conversationId,
       onOpenItem: onOpenItem ? (itemId: string) => onOpenItem(itemId, readAnchor(listRef.current)) : undefined,
+      fileRefs,
+      onOpenFileRef,
     }),
-    [refs, onOpenSource, extended, conversationId, onOpenItem],
+    [listRef, refs, onOpenSource, onLeave, extended, conversationId, onOpenItem, fileRefs, onOpenFileRef],
   );
 
   // Back from the reader (QA N5/F4): land on the row the user left from, at
@@ -586,14 +682,14 @@ function PreviewList({
     list.scrollToOffset({ offset: list.getFirstItemOffset() + layout.y + initialAnchor.delta, animated: false });
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(stopRestore, RESTORE_SETTLE_MS);
-  }, [initialAnchor, stopRestore]);
+  }, [listRef, initialAnchor, stopRestore]);
   const onLoad = useCallback(() => {
     const list = listRef.current;
     if (!list || !initialAnchor || !restoring.current) return;
     // Its row not there yet (المراجع still loading): content-size changes retry.
     if (initialAnchor.index >= rowCount) return;
     void list.scrollToIndex({ index: initialAnchor.index, animated: false }).then(applyRestore);
-  }, [initialAnchor, rowCount, applyRestore]);
+  }, [listRef, initialAnchor, rowCount, applyRestore]);
 
   return (
     <FlashList
