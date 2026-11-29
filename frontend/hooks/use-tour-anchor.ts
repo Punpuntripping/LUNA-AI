@@ -89,6 +89,10 @@ export function clickTourAnchor(id: TourAnchorId): boolean {
 /**
  * Close the «عرض المصدر» reveal dialog without owning its state.
  *
+ * Not specific to that dialog: it closes whichever Radix dialog is open (the
+ * tour's own card excluded) — the «البحث الشامل» script uses it for the
+ * file-ref popup and for any dialog the user opened mid-step.
+ *
  * Preferred path is its own close button (Radix renders one with an «إغلاق»
  * sr-only label). Falls back to an Escape keydown on `document`, which is what
  * Radix's `useEscapeKeydown` listens to. Returns false when no dialog was open.
@@ -156,6 +160,11 @@ export interface UseTourAnchorOptions {
   active?: boolean;
   /** Scroll the first resolved anchor into view once per step. Default true. */
   scrollIntoView?: boolean;
+  /**
+   * Where that scroll lands the anchor (`scrollIntoView`'s `block`). Default
+   * `"center"`; `"start"` for an anchor taller than the screen.
+   */
+  scrollBlock?: "start" | "center";
 }
 
 /**
@@ -173,7 +182,7 @@ export function useTourAnchor(
   ids: readonly TourAnchorId[],
   options: UseTourAnchorOptions = {},
 ): TourAnchorState {
-  const { active = true, scrollIntoView = true } = options;
+  const { active = true, scrollIntoView = true, scrollBlock = "center" } = options;
   // Anchors arrive as a fresh array literal each render; the joined key is what
   // actually identifies the step for the effect below.
   const key = ids.join("|");
@@ -226,7 +235,7 @@ export function useTourAnchor(
         hasScrolled = true;
         nodes[0].scrollIntoView({
           behavior: prefersReducedMotion() ? "auto" : "smooth",
-          block: "center",
+          block: scrollBlock,
           inline: "nearest",
         });
       }
@@ -245,13 +254,13 @@ export function useTourAnchor(
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [key, active, scrollIntoView]);
+  }, [key, active, scrollIntoView, scrollBlock]);
 
   return state;
 }
 
 // ---------------------------------------------------------------------------
-// DOM beats — the two transitions with no store state (§5.3)
+// DOM beats — the transitions with no store state (§5.3)
 // ---------------------------------------------------------------------------
 
 export interface TourDomBeats {
@@ -259,11 +268,14 @@ export interface TourDomBeats {
   sourceDialogOpen: boolean;
   /** The «الإحالات» disclosure reports `aria-expanded="true"`. */
   crossrefsExpanded: boolean;
+  /** The file-ref section popup is mounted and open («البحث الشامل» step 5). */
+  fileRefDialogOpen: boolean;
 }
 
 const NO_BEATS: TourDomBeats = {
   sourceDialogOpen: false,
   crossrefsExpanded: false,
+  fileRefDialogOpen: false,
 };
 
 /** Safety poll — covers any mutation shape the observer's filter misses. */
@@ -299,11 +311,24 @@ function readDomBeats(): TourDomBeats {
   return {
     sourceDialogOpen,
     crossrefsExpanded: disclosure?.getAttribute("aria-expanded") === "true",
+    fileRefDialogOpen: isFileRefDialogOpen(),
   };
 }
 
 /**
- * Observe the two non-store beats.
+ * Is the file-ref section popup open? Its own anchor only — no "some dialog
+ * is open" fallback, so no other dialog can stand in for it. Same `data-state`
+ * reading as the reveal dialog (Radix keeps the content mounted through its
+ * close animation, so a closing popup already reads as closed).
+ */
+export function isFileRefDialogOpen(): boolean {
+  if (typeof document === "undefined") return false;
+  const anchor = queryTourAnchor("file-ref-dialog");
+  return anchor !== null && anchor.getAttribute("data-state") !== "closed";
+}
+
+/**
+ * Observe the non-store beats.
  *
  * MutationObserver is the primary mechanism — the reveal dialog appearing is a
  * childList insertion into `<body>` (Radix portals there), and the disclosure
@@ -333,7 +358,8 @@ export function useTourDomBeats(active: boolean): TourDomBeats {
       const prev = beatsRef.current;
       if (
         prev.sourceDialogOpen === next.sourceDialogOpen &&
-        prev.crossrefsExpanded === next.crossrefsExpanded
+        prev.crossrefsExpanded === next.crossrefsExpanded &&
+        prev.fileRefDialogOpen === next.fileRefDialogOpen
       ) {
         return;
       }

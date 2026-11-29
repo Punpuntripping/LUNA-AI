@@ -65,6 +65,9 @@ Example (Arabic — the summary you write is Arabic):
 
 You are free to adopt a different shape if it suits the document's content better (a legal memorandum, an addressed letter, an executive memo, etc.).
 
+## A merged «بحث شامل» answer
+When the input has a ``<merged_reports>`` block, this document is the merged answer of one «بحث شامل»: the reports listed there (by title) are the searches of that same «بحث شامل», each kept as its own item, and this answer merges them into its final answer. Summarize this answer as that final answer; do not summarize the reports one by one. Do not list the reports or write any WI label: the system adds that link above your summary itself.
+
 ## Prohibitions
 - Do not copy paragraphs verbatim from the document; extract.
 - Do not invent information the document did not mention.
@@ -78,6 +81,7 @@ You are free to adopt a different shape if it suits the document's content bette
 - ``describe_query``  — a description of the question the document aims to answer (written by the request router, not the raw user text).
 - ``content_md``      — the full document body in Markdown.
 - ``kind`` — the document kind (agent_search, compose_document, etc.) — for context only.
+- ``merged_reports`` — only on a merged «بحث شامل» answer: the titles of the reports it merges, one per line.
 
 Return the output via the ``summary_md`` field only.
 """
@@ -88,13 +92,25 @@ def build_user_message(
     title: str,
     kind: str,
     content_md: str,
+    merged_reports: list[str] | None = None,
 ) -> str:
-    """Render the three workspace_items columns + kind into one user message."""
+    """Render the three workspace_items columns + kind into one user message.
+
+    ``merged_reports`` (a merged «بحث شامل» answer only) adds a
+    ``<merged_reports>`` block before the body; without it the message is
+    byte-identical to before.
+    """
     dq = (describe_query or "").strip() or "(not specified)"
+    lines = [str(r).strip() for r in merged_reports or [] if str(r or "").strip()]
+    merged = (
+        "<merged_reports>\n" + "\n".join(f"- {r}" for r in lines) + "\n</merged_reports>\n\n"
+        if lines else ""
+    )
     return (
         f"<title>{title.strip()}</title>\n"
         f"<kind>{kind}</kind>\n"
         f"<describe_query>\n{dq}\n</describe_query>\n\n"
+        f"{merged}"
         f"<content_md>\n{content_md.strip()}\n</content_md>"
     )
 

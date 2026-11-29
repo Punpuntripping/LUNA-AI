@@ -15,7 +15,7 @@ import {
   type AngleMapAngle,
   type AngleSectionRef,
 } from "@/lib/contracts";
-import { ANGLE_KIND_STYLE, ANGLE_SIDE_TAG } from "./angle-style";
+import { ANGLE_KIND_STYLE, ANGLE_OCR_SUSPECT, ANGLE_SIDE_TAG } from "./angle-style";
 import { AngleNumber } from "./AngleMapDiagram";
 import { ANGLES_COPY } from "./copy";
 
@@ -55,7 +55,7 @@ export const AngleCard = memo(function AngleCard({
       id={`angle-${map.map_id}-${angle.seq}`}
       aria-label={angle.title}
       className={cn(
-        "scroll-mt-4 rounded-lg border border-s-4 bg-card px-3 py-2.5 transition-shadow",
+        "scroll-mt-4 rounded-lg border border-border border-s-[3px] bg-card px-3 py-2.5 transition-shadow",
         style.edge,
         selected && cn("ring-2", style.ring),
       )}
@@ -73,13 +73,13 @@ export const AngleCard = memo(function AngleCard({
           {ANGLE_STRENGTH_LABELS[strength]}
         </span>
         {isCrossDocumentAngle(angle) && (
-          <span className="rounded-full border border-info-fg/50 px-2 font-medium text-info-fg">
+          <span className="rounded-full border border-border px-2 text-text-secondary">
             {ANGLES_COPY.crossDocument}
           </span>
         )}
         {angle.ocr_suspect && (
           <span
-            className="inline-flex items-center gap-1 rounded-full bg-warning px-2 font-medium text-warning-fg"
+            className={cn("inline-flex items-center gap-1 rounded-full px-2 font-medium", ANGLE_OCR_SUSPECT)}
             title={ANGLES_COPY.ocrSuspectHint}
           >
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />

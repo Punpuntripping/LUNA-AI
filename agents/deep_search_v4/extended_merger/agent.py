@@ -25,6 +25,15 @@ from .prompts import RETRY_MSG, merger_system_prompt
 from .references import cited_numbers, western_citations
 
 MODEL_SLOT = "extended_merger"
+#: The slot for a merge of ``MANY_REPORTS`` finished reports or more — reasoning high
+#: instead of max (owner 2026-11-28).
+MODEL_SLOT_MANY = "extended_merger_many"
+MANY_REPORTS = 3
+
+
+def merger_slot(finished_reports: int) -> str:
+    """The model slot for a merge of ``finished_reports`` reports."""
+    return MODEL_SLOT_MANY if finished_reports >= MANY_REPORTS else MODEL_SLOT
 
 
 def missing_angles(out: MergerLLMOutput, expected: Sequence[str]) -> list[str]:
@@ -33,12 +42,13 @@ def missing_angles(out: MergerLLMOutput, expected: Sequence[str]) -> list[str]:
 
 
 def create_merger_agent(
-    *, n_shared: int, model: Any = None, file_refs: bool = False,
+    *, n_shared: int, model: Any = None, file_refs: bool = False, slot: str = MODEL_SLOT,
 ) -> Agent[None, MergerLLMOutput]:
     """``file_refs`` — the prompt variant that keeps the reports' file tags
-    (aggregator_file_refs.md); False = today's prompt, byte-identical."""
+    (aggregator_file_refs.md); False = today's prompt, byte-identical. ``slot`` —
+    :func:`merger_slot` of the merge (``model`` — a test model — wins over it)."""
     agent: Agent[None, MergerLLMOutput] = Agent(
-        model if model is not None else get_agent_model(MODEL_SLOT),
+        model if model is not None else get_agent_model(slot),
         name="extended_merger",
         output_type=[MergerLLMOutput, TextOutput(make_json_salvager(MergerLLMOutput, retry_msg=RETRY_MSG))],
         instructions=merger_system_prompt(file_refs=file_refs),
@@ -64,4 +74,4 @@ def create_merger_agent(
     return agent
 
 
-__all__ = ["MODEL_SLOT", "create_merger_agent", "missing_angles"]
+__all__ = ["MANY_REPORTS", "MODEL_SLOT", "MODEL_SLOT_MANY", "create_merger_agent", "merger_slot", "missing_angles"]

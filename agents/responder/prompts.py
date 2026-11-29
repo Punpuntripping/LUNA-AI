@@ -412,8 +412,36 @@ def outline_draft(draft_md: str, budget: int = RESPONDER_BODY_CHARS) -> tuple[st
     return "\n".join(parts), True
 
 
+#: How the system lines open — written by code
+#: (``shared/workspace/merge_family.py``) at the head of a report's summary
+#: (``orchestrator._load_prior_search_summaries``): the «بحث شامل» relation,
+#: and/or the files the report cited ("family" here covers both).
+from shared.workspace.merge_family import LINE_OPENINGS as FAMILY_LINE_MARKERS  # noqa: E402
+from shared.workspace.merge_family import strip_family_line  # noqa: E402
+
+_SUMMARY_PENDING = "(summary is being generated — may not be available yet)"
+
+#: Follows ``<prior_searches>`` only when a system line is in it — a turn with
+#: no «بحث شامل» and no cited file renders exactly as before.
+FAMILY_LEGEND = (
+    "A summary that opens with 〔[نظام] «بحث شامل»: …〕 belongs to the merged "
+    "answer of one «بحث شامل», and the reports it names are its sources; one "
+    "that opens with 〔[نظام] تقرير من «بحث شامل»: …〕 belongs to one of those "
+    "reports. Together they are one search, and the merged item is its final "
+    "answer: when that search covers the question, `referenced_wi` is the merged "
+    "item's alias. «استند إلى الملف WI-n» (or «الملفات …») closing such a note, or "
+    "a summary that opens with 〔[نظام] استند إلى الملف …〕, names the user's file(s) "
+    "that report relied on. These notes are context only — never copy them into your output."
+)
+
+
 def _render_prior_searches(prior_searches: list[Any] | None) -> str:
-    """``<prior_searches>`` for the deep_search gate (ported from the planner)."""
+    """``<prior_searches>`` for the deep_search gate (ported from the planner).
+
+    :data:`FAMILY_LEGEND` follows the block when a summary opens with a system
+    line (a «بحث شامل» relation, or the files a report cited).
+    """
+    has_family = False
     parts = ["<prior_searches>"]
     for prior in prior_searches or []:
         wi_seq = getattr(prior, "wi_seq", None)
@@ -427,15 +455,19 @@ def _render_prior_searches(prior_searches: list[Any] | None) -> str:
         parts.append(f"    <title>{title}</title>")
         parts.append(f"    <describe_query>{describe_query}</describe_query>")
         if summary:
+            has_family = has_family or summary.startswith(FAMILY_LINE_MARKERS)
+            if not strip_family_line(summary).strip():
+                # Only the system line: the summary itself is not written yet.
+                summary = f"{summary}\n{_SUMMARY_PENDING}"
             parts.append(f"    <summary>{_esc(summary)}</summary>")
         else:
-            parts.append(
-                "    <summary>(summary is being generated — may not be available yet)</summary>"
-            )
+            parts.append(f"    <summary>{_SUMMARY_PENDING}</summary>")
         parts.append("  </prior_search>")
     parts.append("</prior_searches>")
     if len(parts) == 2:
         return ""
+    if has_family:
+        parts.append(FAMILY_LEGEND)
     return "\n".join(parts)
 
 

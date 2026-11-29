@@ -18,6 +18,9 @@ same §11 contract plus ``file_id``. «حذف من الملفات» becomes one 
 statement (``user_files_hide``) with the write switch on. Switches off: the
 functions below run exactly as in Phase 1.
 
+The one read that is not the caller's: ``get_demo_library_file`` — a shared
+demo conversation's attachment (``demo_service``), built with its owner's id.
+
 Never logs document text, summaries or filenames — ids and counts only.
 """
 from __future__ import annotations
@@ -25,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, get_args
 
@@ -32,6 +36,7 @@ from supabase import Client as SupabaseClient
 
 from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.models.responses import FileDocType
+from backend.app.services.demo_service import is_demo_row_for
 from shared.attachments.flags import edits_enabled
 from shared.attachments.segment_overrides import apply_segment_overrides, load_segment_overrides
 from shared.attachments.text_corrections import (
@@ -642,10 +647,12 @@ def _copies_from_files(supabase: SupabaseClient, user_id: str, row: dict) -> int
     return len(group)
 
 
-def _get_from_files(supabase: SupabaseClient, user_id: str, item_id: str) -> Any:
+def _get_from_files(supabase: SupabaseClient, user_id: str, item_id: str, *, demo: bool = False) -> Any:
     """``get_library_file`` on ``user_files``. ``item_id`` is resolved as one of
     the caller's live attachment items first (the pane and the page pass that),
-    then as a file id. ``_UNLINKED`` when the item links no file."""
+    then as a file id. ``_UNLINKED`` when the item links no file. ``demo`` —
+    see ``get_demo_library_file`` (no copies count: that reads the owner's
+    library)."""
     try:
         pointer = _resolve_pointer(
             supabase, user_id, item_id, "item_id, file_id, conversation_id, wi_seq, created_at",
@@ -675,7 +682,7 @@ def _get_from_files(supabase: SupabaseClient, user_id: str, item_id: str) -> Any
         row,
         chars=chars,
         has_sections=sections is not None,
-        copies=_copies_from_files(supabase, user_id, row),
+        copies=1 if demo else _copies_from_files(supabase, user_id, row),
     )
     summary = frow.get("summary")
     detail.update({
@@ -1165,8 +1172,17 @@ def get_library_file(supabase: SupabaseClient, user_id: str, item_id: str) -> Op
     Files read switch on: read from ``user_files`` (``_get_from_files``) —
     ``item_id`` may then also be a file id.
     """
+    return _library_file(supabase, user_id, item_id)
+
+
+def _library_file(
+    supabase: SupabaseClient, user_id: str, item_id: str, *, demo: bool = False
+) -> Optional[dict]:
+    """``get_library_file``'s body. ``demo`` (``get_demo_library_file`` only)
+    skips the copies count — it would read the owner's whole library — and is
+    otherwise the very same read."""
     if files_flags.files_read_enabled(user_id, supabase=supabase):
-        out = _get_from_files(supabase, user_id, item_id)
+        out = _get_from_files(supabase, user_id, item_id, demo=demo)
         if out is not _UNLINKED:
             return out
     try:
@@ -1200,7 +1216,7 @@ def get_library_file(supabase: SupabaseClient, user_id: str, item_id: str) -> Op
         row,
         chars=chars,
         has_sections=sections is not None,
-        copies=_copies(supabase, user_id, item_id, row),
+        copies=1 if demo else _copies(supabase, user_id, item_id, row),
     )
     summary = row.get("summary")
     detail.update({
@@ -1210,6 +1226,66 @@ def get_library_file(supabase: SupabaseClient, user_id: str, item_id: str) -> Op
         "sections": sections,
     })
     _add_pinned_texts(supabase, user_id, item_id, sections, detail)
+    return detail
+
+
+# ============================================
+# GET /files/{item_id} — the shared demos' attachment (demo_service)
+# ============================================
+
+#: The probe reads ids only — never a file's text, summary or metadata.
+_DEMO_PROBE_COLUMNS = "item_id, user_id, conversation_id"
+
+
+def get_demo_library_file(
+    supabase: SupabaseClient, viewer_id: str, item_id: str
+) -> Optional[dict]:
+    """``LibraryFileDetail`` of a shared demo's attachment, for ANY account —
+    or ``None`` (then the route answers exactly as it did before).
+
+    Read-only, and keyed on the stored row: ``item_id`` must be a live
+    ``kind='attachment'`` item whose own ``conversation_id`` is a demo
+    conversation (``demo_service.is_demo_row``). The file is then built with its
+    OWNER's id — the file row, segments, text fixes, section promotions and
+    pinned texts are the owner's, under the owner's switches — so it does not
+    depend on the viewer's «الملفات» / pinned-texts switches. Owner-only fields
+    are dropped: ``copies`` (a count over the owner's library) is 1, the
+    re-attach advice is off and ``file_id`` (what «+» attaches from) is absent.
+
+    ``None`` for the demo's own owner too: they read it as their own file, on
+    their own switches, through ``get_library_file``. Never raises on the probe
+    (an invalid id or a failed read is "not a demo"); a failure while building
+    a file already known to be the demo's is the usual 500.
+    """
+    try:
+        uuid.UUID(str(item_id))
+    except (ValueError, AttributeError, TypeError):
+        return None
+    try:
+        row = _first(
+            supabase.table(ITEMS_TABLE)
+            .select(_DEMO_PROBE_COLUMNS)
+            .eq("item_id", item_id)
+            .eq("kind", "attachment")
+            .is_("deleted_at", "null")
+            .limit(1)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001 — "not a demo"
+        logger.warning("files: demo probe failed for %s (%s)", item_id, type(exc).__name__)
+        return None
+    if row is None or not is_demo_row_for(row, viewer_id):
+        return None
+    owner = str(row.get("user_id") or "")
+    if not owner or owner == str(viewer_id or ""):
+        return None
+    detail = _library_file(supabase, owner, str(row.get("item_id") or item_id), demo=True)
+    if detail is None:
+        return None
+    detail["copies"] = 1
+    detail["reattach_advised"] = False
+    detail.pop("file_id", None)
+    logger.info("files: demo file %s served to a non-owner", item_id)
     return detail
 
 
@@ -1438,6 +1514,7 @@ __all__ = [
     "LIBRARY_CAP",
     "PREVIEW_MAX_CHARS",
     "attach_library_file",
+    "get_demo_library_file",
     "get_library_file",
     "hide_library_file",
     "list_library_files",

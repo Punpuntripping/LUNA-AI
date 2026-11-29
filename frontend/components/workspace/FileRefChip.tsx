@@ -3,6 +3,7 @@
 import { FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { FILE_REFS_AR, type FileRefRow } from "@/lib/contracts";
+import type { TourAnchorId } from "@/components/tour/tour-content";
 
 /**
  * The square of a file ref (``.claude/plans/aggregator_file_refs.md`` §4.6):
@@ -27,13 +28,17 @@ function SquareContent({ row }: { row: Pick<FileRefRow, "section_seq"> }) {
 export function FileRefChip({
   row,
   onOpen,
+  dataTour,
 }: {
   row: FileRefRow;
   onOpen: (ref: string) => void;
+  /** Coach-mark anchor (the «البحث الشامل» tour's step 5). Inert otherwise. */
+  dataTour?: TourAnchorId;
 }) {
   return (
     <button
       type="button"
+      data-tour={dataTour}
       dir="ltr"
       style={{ unicodeBidi: "isolate" }}
       title={row.what || undefined}

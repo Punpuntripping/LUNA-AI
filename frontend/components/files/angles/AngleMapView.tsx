@@ -12,7 +12,7 @@ import {
   type AngleGapKind,
   type AngleMap,
 } from "@/lib/contracts";
-import { ANGLE_GAP_STYLE } from "./angle-style";
+import { ANGLE_CONFIDENCE_STYLE, ANGLE_GAP_STYLE, ANGLE_OCR_SUSPECT } from "./angle-style";
 import { AngleMapDiagram } from "./AngleMapDiagram";
 import { AngleCard, SectionList } from "./AngleCard";
 import { AngleSectionDialog } from "./AngleSectionDialog";
@@ -109,12 +109,6 @@ export function AngleMapView({ map, heading }: AngleMapViewProps) {
   );
 }
 
-const CONFIDENCE_STYLE: Record<AngleClientConfidence, string> = {
-  clear: "border-success-fg/50 text-success-fg",
-  likely: "border-warning-fg/50 text-warning-fg",
-  unclear: "border-error-fg/50 text-error-fg",
-};
-
 /** «الموكّل: …» with its confidence; how it was told (folded); its name in other documents. */
 function ClientBox({ map }: { map: AngleMap }) {
   const [open, setOpen] = useState(false);
@@ -130,12 +124,12 @@ function ClientBox({ map }: { map: AngleMap }) {
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-semibold">{ANGLES_COPY.client}:</span>
           <span>{client.party || client.side}</span>
-          <span className={cn("rounded border px-1.5 text-xs leading-5", CONFIDENCE_STYLE[confidence])}>
+          <span className={cn("rounded border px-1.5 text-xs leading-5", ANGLE_CONFIDENCE_STYLE[confidence])}>
             {ANGLE_CONFIDENCE_LABELS[confidence]}
           </span>
         </div>
       ) : (
-        <p className="flex items-start gap-1.5 text-warning-fg">
+        <p className="flex items-start gap-1.5 text-text-secondary">
           <AlertTriangle className="mt-1.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           {ANGLES_COPY.clientUnknown}
         </p>
@@ -207,7 +201,7 @@ function Gaps({
                 {gap.issue}
                 {gap.ocr_suspect && (
                   <span
-                    className="ms-1.5 inline-flex items-center gap-1 rounded-full bg-warning px-2 text-xs font-medium leading-5 text-warning-fg"
+                    className={cn("ms-1.5 inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium leading-5", ANGLE_OCR_SUSPECT)}
                     title={ANGLES_COPY.ocrSuspectHint}
                   >
                     <AlertTriangle className="h-3 w-3" aria-hidden="true" />

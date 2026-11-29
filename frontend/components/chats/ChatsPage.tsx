@@ -11,6 +11,7 @@ import {
   useSearchConversations,
 } from "@/hooks/use-conversations";
 import { isDemoConversation } from "@/hooks/use-demo-conversation";
+import { isHiddenDemo } from "@/lib/demo-conversations";
 import { usePreferencesStore } from "@/stores/preferences-store";
 import { ConversationItem } from "@/components/sidebar/ConversationItem";
 import { ConversationSearch } from "@/components/sidebar/ConversationSearch";
@@ -75,8 +76,9 @@ export function ChatsPage() {
     isFetchingNextPage,
   } = active;
 
-  // D8 «إخفاء» — a per-user preference flag, so the filter is client-side.
-  const demoHidden = usePreferencesStore((s) => s.demoConversationHidden);
+  // D8 «إخفاء» — a per-user preference (per demo key), so the filter is
+  // client-side.
+  const hiddenDemoKeys = usePreferencesStore((s) => s.hiddenDemoKeys);
 
   const conversations: ConversationSummary[] = useMemo(() => {
     const rows = data?.pages.flatMap((page) => page.conversations) ?? [];
@@ -84,9 +86,11 @@ export function ChatsPage() {
     // from search and from «المميّزة» (it cannot be starred at all). The
     // backend already omits it from both, so this is a second lock on the
     // same door, and the one that also honours «إخفاء».
-    const dropDemo = demoHidden || isSearching || starred;
-    return dropDemo ? rows.filter((row) => !isDemoConversation(row)) : rows;
-  }, [data, demoHidden, isSearching, starred]);
+    const dropDemos = isSearching || starred;
+    return rows.filter((row) =>
+      dropDemos ? !isDemoConversation(row) : !isHiddenDemo(row, hiddenDemoKeys),
+    );
+  }, [data, hiddenDemoKeys, isSearching, starred]);
 
   // Infinite scroll: load the next page when the bottom sentinel scrolls in.
   const sentinelRef = useRef<HTMLDivElement | null>(null);

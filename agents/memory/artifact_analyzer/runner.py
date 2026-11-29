@@ -42,7 +42,8 @@ async def analyze(call: AnalyzerCall, supabase: Any) -> AnalyzerResult:
             if not reports:
                 return _degraded("no reports")
             full_text = full_text_enabled(call.user_id)
-            span.set(full_text=full_text)
+            # «بحث شامل» merged answers read (each alone, with its reports' searches).
+            span.set(full_text=full_text, families_n=sum(1 for r in reports if r.merged_searches))
             sources = await asyncio.to_thread(
                 load_sources, supabase, reports, full_text=full_text,
             )

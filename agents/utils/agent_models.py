@@ -359,6 +359,11 @@ AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     # ``planner_decider`` while ONE_PLANNER_ENABLED is on for the user.
     "deep_planner":               _WAFER_V41_DEFAULT,
     "extended_merger":            _WAFER_V41_MAX,
+    # The merger on three or more reports (owner 2026-11-28: "use high instead of
+    # max"): Wafer reasoning_effort=high. A live 3-report merge took 246 s and 50k
+    # output tokens at max; the blind high-vs-max test (11-27) found high slightly
+    # weaker on 3 of 4 cases but 20–25% faster with half the thinking.
+    "extended_merger_many":       _WAFER_V41_MEDIUM,
     # Tier_2 DeepSeek-primary — Layer-4 librarian that verdicts workspace_items
     # against a caller's query. Two LLM calls max per analyze() invocation
     # (one per family: refs vs meta). Short structured outputs — reasoning

@@ -309,7 +309,7 @@ Emit `DispatchAgent(deep_search)` instead when:
 - the user explicitly asks to search or to repeat a search («ابحث»، «دوّر»، «ابحث مرة ثانية»، «أعد البحث»);
 - the message is a different matter from the reports;
 - the last reply offered to search and this message accepts («نعم، ابحث»): also set `accepts_search_offer` to true.
-`task_label` follows the rules below. Set `target_wi` to the report the message follows up on. With more than 3 prior reports, attach those most likely to hold the answer in `attached_wis`; with 3 or fewer leave it empty.
+`task_label` follows the rules below. Set `target_wi` to the report the message follows up on (for a «بحث شامل», its merged item — § Selecting attached_wis). With more than 3 prior reports, attach those most likely to hold the answer in `attached_wis`; with 3 or fewer leave it empty.
 
 ## When to route to deep_search (DispatchAgent):
 - Legal questions requiring research into regulations, rulings, or precedents
@@ -420,6 +420,7 @@ When the user **explicitly shares a substantive request or a long template** tha
 
 ## Selecting attached_wis:
 - Workspace-item summaries are injected into your context with short aliases (WI-1, WI-2, ...). Each item carries: the alias, the kind, the title, the summary.
+- A summary opening with `〔[نظام] «بحث شامل»: …〕` is the merged answer of one «بحث شامل», and the reports it names are that search's sources; `〔[نظام] تقرير من «بحث شامل»: …〕` opens one of those reports. They are one search, not several. «استند إلى الملف WI-n» (or «الملفات …») closing such a marker, or opening a summary as `〔[نظام] استند إلى الملف …〕`, names the user's file(s) that report relied on (context only, never write these markers yourself). When the user means that search's result, name the merged item — as `target_wi`, and in `attached_wis` whenever you attach — not its reports one by one. When the user points at one of its reports, name that report as `target_wi` instead.
 - Choose only the items most relevant to the current request, and cite them by their aliases («WI-3»، «WI-7») in `attached_wis`.
 - The strict maximum: {MAX_ATTACHED_ITEMS} items per dispatch. If you find more, choose the most important.
 - If the summaries are not enough, call `unfold_workspace_item` with the alias (e.g. «WI-3») to get the item's content along with the list of sources cited by name (it can be called on several items in parallel).
@@ -964,6 +965,21 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
             .execute()
         )
         rows = (result.data if result and getattr(result, "data", None) else []) or []
+        # A merged «بحث شامل» answer and its reports, and the files a report
+        # cited (merge_family.py): the same system line the eager-loaded summaries
+        # open with, as its own key (named for the family; it carries the file
+        # part too) — present only on such a report, so every other item's dict
+        # is unchanged. Under the 50-row cap the rows are the whole conversation.
+        from shared.workspace.merge_family import listing_lines
+
+        try:
+            family = listing_lines(
+                ctx.deps.supabase, rows,
+                user_id=ctx.deps.user_id, conversation_id=ctx.deps.conversation_id,
+                complete=len(rows) < 50,
+            )
+        except Exception:  # noqa: BLE001 — a relation is never worth the listing
+            family = {}
         items: list[dict] = []
         for row in rows:
             kind = row.get("kind") or "agent_search"
@@ -987,6 +1003,9 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
                 "artifact_type": subtype,
                 "created_at": row.get("created_at"),
             })
+            line = family.get(str(row.get("item_id") or ""))
+            if line and wi_seq is not None:
+                items[-1]["family"] = line
         logger.info(
             "list_workspace_items: %d items for conversation %s",
             len(items), ctx.deps.conversation_id,

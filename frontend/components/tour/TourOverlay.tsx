@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
@@ -10,10 +10,12 @@ import { usePreferencesStore } from "@/stores/preferences-store";
 import { useTourStore } from "@/stores/tour-store";
 import { useIntroOfferStore } from "@/stores/intro-offer-store";
 import { useIsMobile } from "@/hooks/use-media-query";
-import { useIsDemoConversation } from "@/hooks/use-demo-conversation";
+import { useDemoKey } from "@/hooks/use-demo-conversation";
+import { useConversationWorkspace } from "@/hooks/use-workspace";
 import {
   clickTourAnchor,
   dismissSourceDialog,
+  isFileRefDialogOpen,
   queryTourAnchor,
   useTourAnchor,
   useTourDomBeats,
@@ -21,13 +23,18 @@ import {
 import { TourCard } from "./TourCard";
 import { TourSpotlight } from "./TourSpotlight";
 import {
+  TOUR_ARIA_LABEL,
   TOUR_MISSING_ANCHOR_MS,
+  TOUR_READY_ANCHOR,
+  TOUR_SCRIPTS,
   TOUR_STALL_MS,
-  TOUR_STEPS,
-  TOUR_STEP_COUNT,
+  stallAdvances,
   type TourAnchorId,
   type TourCondition,
+  type TourEnterAction,
 } from "./tour-content";
+import { tourAttachmentItemId, tourMergedItemId } from "./tour-targets";
+import { escapeEndsTour } from "./tour-logic";
 
 // ---------------------------------------------------------------------------
 // Soft bridge to `preferences-store`
@@ -40,7 +47,9 @@ import {
 // to «محادثة تجريبية» (see `useTourAutoStart`), so there is no seen-gate left to
 // read. The write is kept because it records whether a user ever completed the
 // tour, and because restoring the once-per-account behaviour is then a
-// one-condition change rather than a re-plumb.
+// one-condition change rather than a re-plumb. Only the original script writes
+// it — the flag is named for «جولة المخرجات», and the «البحث الشامل» tour has
+// no seen-flag of its own (nothing would read one).
 // ---------------------------------------------------------------------------
 
 /** Candidate action names, in preference order — whichever exists is called. */
@@ -79,6 +88,9 @@ interface BeatSnapshot {
   paneOpen: boolean;
   sourceDialogOpen: boolean;
   crossrefsExpanded: boolean;
+  fileRefDialogOpen: boolean;
+  /** Seen open during this step, closed again (see `fileRefSeenFor`). */
+  fileRefDialogDismissed: boolean;
 }
 
 function isSatisfied(condition: TourCondition, snapshot: BeatSnapshot): boolean {
@@ -102,7 +114,98 @@ function isSatisfied(condition: TourCondition, snapshot: BeatSnapshot): boolean 
       return snapshot.sourceDialogOpen;
     case "crossrefs-expanded":
       return snapshot.crossrefsExpanded;
+    case "file-ref-dialog-open":
+      return snapshot.fileRefDialogOpen;
+    case "file-ref-dialog-dismissed":
+      return snapshot.fileRefDialogDismissed;
   }
+}
+
+// ---------------------------------------------------------------------------
+// «البحث الشامل» navigation (`onEnter`)
+// ---------------------------------------------------------------------------
+
+/** Which derived item an action needs before it can run. */
+function enterActionTarget(action: TourEnterAction): "attachment" | "merged" | null {
+  switch (action) {
+    case "open-attachment":
+      return "attachment";
+    case "open-merged":
+    case "focus-file-chip":
+      return "merged";
+    default:
+      return null;
+  }
+}
+
+interface PaneActionContext {
+  conversationId: string;
+  attachmentId: string | null;
+  mergedId: string | null;
+  isMobile: boolean;
+}
+
+/**
+ * The pane moves of the «البحث الشامل» script — the chat store's own public
+ * actions (the same ones a click on a card or a header button calls), plus the
+ * one pane view that has no store state («الخيوط»), which goes through
+ * `tour-store`'s pane request.
+ */
+function performPaneAction(action: TourEnterAction, ctx: PaneActionContext): void {
+  const chat = useChatStore.getState();
+  const { conversationId, attachmentId, mergedId, isMobile } = ctx;
+  switch (action) {
+    case "open-attachment":
+      if (attachmentId) chat.openWorkspaceItem(conversationId, attachmentId);
+      return;
+    case "show-threads": {
+      // List mode of an OPEN pane: open it if the user closed it, then leave
+      // whatever item is open. The tab and the «الخيوط» switch follow the
+      // request (WorkspacePane / PaneFilesTab).
+      if (!chat.workspaceByConversation[conversationId]?.isOpen) {
+        chat.toggleWorkspace(conversationId);
+      }
+      useChatStore.getState().closeWorkspaceItem(conversationId);
+      useTourStore.getState().requestPaneThreads(conversationId);
+      return;
+    }
+    case "show-plan-card":
+      // The card is in the chat. Below `md` the pane is a full-viewport
+      // overlay over it; on desktop only full page hides it.
+      if (isMobile) chat.closeWorkspace(conversationId);
+      else chat.setWorkspaceExpanded(conversationId, false);
+      return;
+    case "open-merged":
+      if (mergedId) chat.openWorkspaceItem(conversationId, mergedId);
+      return;
+    case "focus-file-chip": {
+      // Step 4 left it open — unless the user moved on (a child report, the
+      // list, the X). Only then is there anything to redo.
+      const ws = chat.workspaceByConversation[conversationId];
+      if (mergedId && (!ws?.isOpen || ws.openItemId !== mergedId)) {
+        chat.openWorkspaceItem(conversationId, mergedId);
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/**
+ * Run `fn` once no Radix dialog is in the way — the same rule as
+ * `return-to-chat`, for every pane move: a modal dialog owns the body scroll
+ * lock, and yanking its parent out of the tree mid-close strands
+ * `pointer-events: none` on <body>. No dialog open ⇒ run now; one open ⇒
+ * dismiss it, wait `DIALOG_SETTLE_MS`, then run. Returns the cancel.
+ */
+function afterDialogSettles(fn: () => void): () => void {
+  if (!dismissSourceDialog()) {
+    fn();
+    return () => {};
+  }
+  const timerId = window.setTimeout(fn, DIALOG_SETTLE_MS);
+  return () => window.clearTimeout(timerId);
 }
 
 /**
@@ -146,8 +249,16 @@ function isSatisfied(condition: TourCondition, snapshot: BeatSnapshot): boolean 
  * `tour_workspace_seen` is deliberately NOT consulted here any more. It is still
  * written on finish/skip — it costs nothing, records whether a user has ever
  * completed the tour, and keeps this decision one line from being reverted.
- * Any other entry point (the sidebar settings item) just calls
- * `useTourStore.getState().open()`.
+ * Any other entry point just calls `useTourStore.getState().open(key)` with
+ * the current conversation's demo key (there is none today: the sidebar
+ * re-entry was removed on 2026-08-16).
+ *
+ * TWO DEMOS, TWO SCRIPTS (shamil_demo_tour.md). Everything above applies to
+ * both; the conversation's `demo_key` picks the script (`TOUR_SCRIPTS`) and
+ * the anchor that says its chat has painted (`TOUR_READY_ANCHOR` — the
+ * original's first anchor, the «البحث الشامل» plan card). Moving from one demo
+ * to the other re-arms (different conversation id), and `TourRunner` closes a
+ * script that finds itself on the other demo.
  */
 function useTourAutoStart(isOpen: boolean, conversationId?: string): void {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -162,14 +273,15 @@ function useTourAutoStart(isOpen: boolean, conversationId?: string): void {
   // «عرض الشهر الأول» — open, or about to open after a profession save. The
   // tour's root sits above every Radix layer and would bury it.
   const introOfferHold = useIntroOfferStore((s) => s.isOpen || s.checking);
-  const isDemo = useIsDemoConversation(conversationId);
+  // Null = not a demo (or the detail is still loading); otherwise WHICH demo.
+  const demoKey = useDemoKey(conversationId);
   const startedForRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Left the demo (or landed on an ordinary chat): forget the last run so
     // coming back re-arms. Done here rather than in a cleanup so a re-render
     // that merely toggles `isOpen` cannot clear it.
-    if (!isDemo || !conversationId) {
+    if (!demoKey || !conversationId) {
       startedForRef.current = null;
       return;
     }
@@ -185,11 +297,12 @@ function useTourAutoStart(isOpen: boolean, conversationId?: string): void {
       return;
     }
 
+    const readyAnchor = TOUR_READY_ANCHOR[demoKey];
     const tryStart = (): boolean => {
       if (startedForRef.current === conversationId) return true;
-      if (queryTourAnchor("artifact-chip") === null) return false;
+      if (queryTourAnchor(readyAnchor) === null) return false;
       startedForRef.current = conversationId;
-      useTourStore.getState().open();
+      useTourStore.getState().open(demoKey);
       return true;
     };
 
@@ -212,7 +325,7 @@ function useTourAutoStart(isOpen: boolean, conversationId?: string): void {
     reaskPending,
     reaskDone,
     introOfferHold,
-    isDemo,
+    demoKey,
     conversationId,
   ]);
 }
@@ -260,10 +373,34 @@ function TourRunner() {
   const rawId = params?.id;
   const conversationId = typeof rawId === "string" ? rawId : undefined;
 
+  // The script the tour was opened with (the demo's `demo_key`).
+  const scriptKey = useTourStore((s) => s.scriptKey);
+  const steps = TOUR_SCRIPTS[scriptKey];
+  const stepCount = steps.length;
   const stepIndex = useTourStore((s) => s.stepIndex);
-  const step = stepIndex < TOUR_STEP_COUNT ? TOUR_STEPS[stepIndex] : undefined;
+  const step = stepIndex < stepCount ? steps[stepIndex] : undefined;
   const isMobile = useIsMobile();
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  // A script never runs on the OTHER demo: moving from one demo to the other
+  // mid-tour closes it (not "seen" — it was not finished), and the auto-start
+  // re-arms on the new conversation with its own script. An ordinary
+  // conversation (null) is left as it always was.
+  const demoKey = useDemoKey(conversationId);
+  useEffect(() => {
+    if (demoKey !== null && demoKey !== scriptKey) {
+      useTourStore.getState().close();
+    }
+  }, [demoKey, scriptKey]);
+
+  // «البحث الشامل»: the items its steps open, derived from the workspace list
+  // the chat already holds (MessageList reads the same query). Not asked at
+  // all for the original script.
+  const { data: workspace } = useConversationWorkspace(
+    scriptKey === "shamil" ? conversationId : undefined,
+  );
+  const attachmentId = useMemo(() => tourAttachmentItemId(workspace?.items), [workspace?.items]);
+  const mergedId = useMemo(() => tourMergedItemId(workspace?.items), [workspace?.items]);
 
   // --- the four store beats (§5.3) -----------------------------------------
   // Read through selectors rather than DOM listeners: the click we care about
@@ -286,8 +423,9 @@ function TourRunner() {
 
   const finish = useCallback(() => {
     useTourStore.getState().close();
-    markTourSeen();
-  }, []);
+    // `tour_workspace_seen` is «جولة المخرجات»'s flag (see the bridge above).
+    if (scriptKey === "workspace") markTourSeen();
+  }, [scriptKey]);
 
   // Deterministic start state. Step 1 asks the user to open the WI; if the
   // pane were already open, that step's beat would be satisfied on arrival and
@@ -307,11 +445,24 @@ function TourRunner() {
     : false;
   const { rect, found, settled } = useTourAnchor(step?.anchors ?? NO_ANCHORS, {
     active: anchorsUsable,
+    scrollBlock: step?.scrollBlock,
   });
 
   const needsDomBeats =
-    step?.advanceWhen?.some((condition) => condition.kind === "dom") ?? false;
+    (step?.advanceWhen?.some((condition) => condition.kind === "dom") ?? false) ||
+    step?.hideWhile !== undefined;
   const beats = useTourDomBeats(needsDomBeats);
+
+  // «البحث الشامل» step 5 ends on the popup's CLOSE, so the engine has to
+  // remember that it was open: the key of the step during which it was seen
+  // open. Keyed by step, so every step starts unseen with no reset to race.
+  const stepKey = step?.key ?? null;
+  const [fileRefSeenFor, setFileRefSeenFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (stepKey !== null && beats.fileRefDialogOpen) setFileRefSeenFor(stepKey);
+  }, [stepKey, beats.fileRefDialogOpen]);
+  const fileRefDialogDismissed =
+    stepKey !== null && fileRefSeenFor === stepKey && !beats.fileRefDialogOpen;
 
   // Step side effects. Act 3 ends inside the reveal dialog, inside an open WI,
   // inside the workspace pane — and the last step points at the composer, which
@@ -323,6 +474,8 @@ function TourRunner() {
       dismissSourceDialog();
       return;
     }
+    // The «البحث الشامل» pane moves have their own effect below.
+    if (step.onEnter !== "return-to-chat") return;
     // "return-to-chat": dialog FIRST, then the pane — and never in the same
     // tick. The reveal dialog is a modal Radix layer that owns the body scroll
     // lock; unmounting it by yanking its parent out mid-close is the classic
@@ -340,17 +493,70 @@ function TourRunner() {
     return () => window.clearTimeout(timerId);
   }, [step, conversationId]);
 
+  // «البحث الشامل» pane moves (`performPaneAction`). Once per step, as soon as
+  // the item it needs is in the workspace list — `targetReady` flips false →
+  // true once, so a list still loading on entry delays the move instead of
+  // dropping it. The ids and the layout are read at run time from a ref, so a
+  // refetch or a resize never re-fires a move. A dialog in the way is closed
+  // first, with the settle gap (`afterDialogSettles`).
+  const liveTargets = useRef<Omit<PaneActionContext, "conversationId">>({
+    attachmentId,
+    mergedId,
+    isMobile,
+  });
+  useEffect(() => {
+    liveTargets.current = { attachmentId, mergedId, isMobile };
+  });
+  const paneAction =
+    step?.onEnter && step.onEnter !== "close-source-dialog" && step.onEnter !== "return-to-chat"
+      ? step.onEnter
+      : null;
+  const paneTarget = paneAction ? enterActionTarget(paneAction) : null;
+  const targetReady =
+    paneTarget === null ||
+    (paneTarget === "attachment" ? attachmentId !== null : mergedId !== null);
+  useEffect(() => {
+    if (!paneAction || !conversationId || !targetReady) return;
+    // Step 5 arriving with the file-ref popup already open (a chip pressed
+    // during step 4): a chip has been pressed, so leave it — the step waits
+    // for the user to close it. Dismissing it here would read as "seen and
+    // closed" and skip the step before its popup was read.
+    if (paneAction === "focus-file-chip" && isFileRefDialogOpen()) return;
+    return afterDialogSettles(() =>
+      performPaneAction(paneAction, { conversationId, ...liveTargets.current }),
+    );
+  }, [step, paneAction, conversationId, targetReady]);
+
+  // The «الخيوط» request stands for its step only.
+  useEffect(() => {
+    if (paneAction !== "show-threads") return;
+    return () => useTourStore.getState().clearPaneRequest();
+  }, [step, paneAction]);
+
   // --- advance --------------------------------------------------------------
+  const snapshot: BeatSnapshot = {
+    openItemId,
+    focusedReferenceN,
+    paneOpen,
+    sourceDialogOpen: beats.sourceDialogOpen,
+    crossrefsExpanded: beats.crossrefsExpanded,
+    fileRefDialogOpen: beats.fileRefDialogOpen,
+    fileRefDialogDismissed,
+  };
   const satisfied =
-    step?.advanceWhen?.some((condition) =>
-      isSatisfied(condition, {
-        openItemId,
-        focusedReferenceN,
-        paneOpen,
-        sourceDialogOpen: beats.sourceDialogOpen,
-        crossrefsExpanded: beats.crossrefsExpanded,
-      }),
-    ) ?? false;
+    step?.advanceWhen?.some((condition) => isSatisfied(condition, snapshot)) ?? false;
+
+  // `hideWhile`: the step's click opened a dialog over its own anchor (step 5's
+  // popup over the chip). Paint nothing until it closes — the dim panels around
+  // the chip would cover the popup's text, and the card sits above every Radix
+  // layer. Chosen over moving the card aside: nothing to place, and the root is
+  // pointer-events-none, so the popup's X / Esc / outside click all still work
+  // (Esc belongs to the open dialog — see the keydown handler below).
+  // Still hidden on the frame the popup closes: the step is satisfied and
+  // advances in the effect below, so repainting its card would be a flicker.
+  const hidden =
+    step?.hideWhile !== undefined &&
+    (satisfied || isSatisfied({ kind: "dom", beat: step.hideWhile }, snapshot));
 
   useEffect(() => {
     if (!step || !satisfied) return;
@@ -390,32 +596,38 @@ function TourRunner() {
     // The stall button does the thing it was waiting for, rather than just
     // skipping past it — otherwise the next step points at UI that never opened.
     if (step.fallbackClick && (step.advanceWhen?.length ?? 0) > 0) {
-      clickTourAnchor(step.fallbackClick);
+      const clicked = clickTourAnchor(step.fallbackClick);
+      // `fallbackWaits` (step 5): the click opened the popup; the step now
+      // waits for its close like a step the user clicked through himself.
+      if (!stallAdvances(step, clicked)) return;
     }
-    if (stepIndex + 1 >= TOUR_STEP_COUNT) {
+    if (stepIndex + 1 >= stepCount) {
       finish();
       return;
     }
     useTourStore.getState().next(stepIndex);
-  }, [step, stepIndex, finish]);
+  }, [step, stepIndex, stepCount, finish]);
 
   // Escape closes the tour — but only when no Radix dialog is open, since
   // Escape belongs to that dialog first. `isTrusted` keeps the synthetic
   // Escape `dismissSourceDialog` may dispatch from closing the tour with it.
+  //
+  // `window` + CAPTURE, not `document` + bubble: Radix closes the dialog from
+  // its own document-capture listener and React flushes that close before a
+  // bubble listener runs, so the old listener found no open dialog and ended
+  // the tour on the very Escape that only closed the popup. From here the
+  // dialog still reads as open. Decision + the second lock
+  // (`defaultPrevented`) in `escapeEndsTour` (tour-logic.ts, tested).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !event.isTrusted) return;
-      if (
+      const dialogOpen =
         document.querySelector(
           "[role='dialog'][data-state='open']:not([data-tour-card])",
-        )
-      ) {
-        return;
-      }
-      finish();
+        ) !== null;
+      if (escapeEndsTour(event, dialogOpen)) finish();
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [finish]);
 
   // Radix's modal dialog marks every sibling of its content `aria-hidden`,
@@ -447,19 +659,22 @@ function TourRunner() {
       // of its own clicks, and only TourCard opts back in.
       className="pointer-events-none fixed inset-0 z-[80]"
     >
-      {rect && <TourSpotlight rect={rect} />}
-      <TourCard
-        step={step}
-        stepNumber={stepIndex + 1}
-        totalSteps={TOUR_STEP_COUNT}
-        rect={rect}
-        settled={settled}
-        isMobile={isMobile}
-        isLast={stepIndex === TOUR_STEP_COUNT - 1}
-        showNext={showNext}
-        onNext={handleNext}
-        onSkip={finish}
-      />
+      {!hidden && rect && <TourSpotlight rect={rect} />}
+      {!hidden && (
+        <TourCard
+          step={step}
+          stepNumber={stepIndex + 1}
+          totalSteps={stepCount}
+          rect={rect}
+          settled={settled}
+          isMobile={isMobile}
+          isLast={stepIndex === stepCount - 1}
+          showNext={showNext}
+          onNext={handleNext}
+          onSkip={finish}
+          ariaLabel={TOUR_ARIA_LABEL[scriptKey]}
+        />
+      )}
     </div>,
     document.body,
   );

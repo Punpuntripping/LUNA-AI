@@ -120,6 +120,17 @@ export const SITE_NAV: NavGroup[] = [
         section: "تعرّف على ريحان",
         enabled: true,
       },
+      // The document-workflow explainer (الأقسام → الخيوط → البحث العميق →
+      // البحث الشامل). Lives at /learn/… (public via the /learn prefix) but is
+      // listed here, where the owner asked for it — so the /learn hub, which
+      // reads only the «اكتشف ريحان» group, does not show it.
+      {
+        label: "البحث الشامل",
+        href: "/learn/comprehensive-search",
+        description: "من مستندات قضيتك إلى تقرير واحد موثّق",
+        section: "تعرّف على ريحان",
+        enabled: true,
+      },
       // The PWA install guide (pwa_step1.md §1A). Last of the «تعرّف على ريحان»
       // run — the legal pair below must stay last and adjacent.
       {

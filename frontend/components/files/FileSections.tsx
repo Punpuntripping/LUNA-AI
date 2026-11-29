@@ -101,7 +101,9 @@ export function FileSections({ sections, documents }: FileSectionsProps) {
   };
 
   return (
-    <section aria-labelledby={`${idBase}-title`} className="mt-6">
+    // Tour anchor `shamil-sections` («البحث الشامل» step 1 — the opened file's
+    // «الأقسام»). Inert attribute.
+    <section aria-labelledby={`${idBase}-title`} className="mt-6" data-tour="shamil-sections">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h2 id={`${idBase}-title`} className="text-sm font-semibold text-foreground">
           {FILES_COPY.sections}

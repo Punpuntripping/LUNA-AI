@@ -281,6 +281,14 @@ class AnalyzedItem(BaseModel):
             "attachment summarizer (judgment, contract, claim, …). Attachments only; '' = unknown."
         ),
     )
+    family_line: str = Field(
+        default="",
+        description=(
+            "Code-written 〔[نظام] …〕 line for a merged «بحث شامل» answer or one of the reports "
+            "it merged, and/or the user's files a report cited (shared/workspace/merge_family.py). "
+            "Rendered in the item's header, never in body_md. '' = neither."
+        ),
+    )
     role: Literal["template", "source", "reference", "prior_draft"] = Field(
         description=(
             "Role assigned by the planner based on user wording + item title + "

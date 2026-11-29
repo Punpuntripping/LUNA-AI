@@ -5,6 +5,38 @@
 // CONVERSATIONS
 // ==========================================
 
+/**
+ * Which shared demo conversation a row is (`demo_key` on the payload):
+ * `"workspace"` = the original «محادثة تجريبية» (the مخرج / references tour),
+ * `"shamil"` = «محادثة تجريبية — البحث الشامل» (shamil_demo_tour.md).
+ *
+ * The fixture ids live in `backend/app/services/demo_service.py` ONLY; clients
+ * branch on this key, never on an id.
+ */
+export type DemoKey = "workspace" | "shamil";
+
+/** Every key, in the sidebar's order (the backend sends them in this order). */
+export const DEMO_KEYS: readonly DemoKey[] = ["shamil", "workspace"] as const;
+
+export function isDemoKey(value: unknown): value is DemoKey {
+  return typeof value === "string" && (DEMO_KEYS as readonly string[]).includes(value);
+}
+
+/**
+ * The demo key of a row, or null when it is not a demo.
+ *
+ * `is_demo` stays the switch: a row without it is never a demo, whatever
+ * `demo_key` says. A demo row with no (or an unknown) `demo_key` is a backend
+ * older than the key — only the original demo existed then — so it reads as
+ * `"workspace"`.
+ */
+export function conversationDemoKey(
+  conversation: Pick<ConversationSummary, "is_demo" | "demo_key"> | null | undefined,
+): DemoKey | null {
+  if (conversation?.is_demo !== true) return null;
+  return isDemoKey(conversation.demo_key) ? conversation.demo_key : "workspace";
+}
+
 export interface ConversationSummary {
   conversation_id: string;
   case_id?: string | null;
@@ -43,6 +75,13 @@ export interface ConversationSummary {
    * Absent on every ordinary conversation, hence optional.
    */
   is_demo?: boolean;
+  /**
+   * DERIVED, server-side, beside `is_demo`: WHICH demo this row is (there are
+   * two since shamil_demo_tour.md). Null / absent on every ordinary
+   * conversation and on payloads from a backend older than the field — read
+   * it through `conversationDemoKey`, which maps that case to `"workspace"`.
+   */
+  demo_key?: DemoKey | null;
 }
 
 export interface ConversationDetail extends ConversationSummary {

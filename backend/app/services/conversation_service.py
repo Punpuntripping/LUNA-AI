@@ -15,7 +15,9 @@ from backend.app.errors import LunaHTTPException, ErrorCode
 from backend.app.services.audit_service import write_audit_log
 from backend.app.services.case_service import get_user_id
 from backend.app.services.demo_service import (
-    DEMO_CONVERSATION_ID,
+    DEMO_CONVERSATIONS,
+    demo_key,
+    demo_shared_with,
     is_demo_conversation,
 )
 
@@ -41,12 +43,15 @@ def list_conversations(
     Ordering: starred first (most-recently-starred), then most-recent updated.
     Returns dict with conversations list, total count, and has_more flag.
 
-    The shared demo conversation (``demo_service``) is prepended to the FIRST
-    page of the plain, unfiltered list — and only there. It is furniture, not
-    the user's content, so it must not appear inside a ``case_id`` view, inside
-    the starred view, or on page 2+ (where it would duplicate itself on every
-    scroll). Search has its own entry point (``search_conversations``) and is
-    deliberately left demo-free for the same reason.
+    The shared demo conversations (``demo_service``) are prepended to the FIRST
+    page of the plain, unfiltered list — and only there — in the fixed
+    ``DEMO_CONVERSATIONS`` order («البحث الشامل» first), each one the caller
+    does not own and that is shared with them (``demo_service.demo_shared_with``
+    — the «البحث الشامل» demo is behind its rollout switch). They are furniture, not the user's content, so they must not
+    appear inside a ``case_id`` view, inside the starred view, or on page 2+
+    (where they would duplicate themselves on every scroll). Search has its own
+    entry point (``search_conversations``) and is deliberately left demo-free
+    for the same reason.
     """
     user_id = get_user_id(supabase, auth_id)
 
@@ -83,20 +88,23 @@ def list_conversations(
     # Enrich with is_active / is_starred / is_demo derived fields
     enriched = [_enrich_conversation(c) for c in conversations]
 
-    # ``has_more`` is computed from the RAW count, before the demo row is
-    # added: it drives the infinite-scroll cursor, and the demo occupies no
+    # ``has_more`` is computed from the RAW count, before the demo rows are
+    # added: it drives the infinite-scroll cursor, and the demos occupy no
     # slot in the underlying offset window. Bumping it here would hand the
     # sidebar an extra, empty page.
     has_more = (offset + limit) < total
 
     # The demo allowance — first page of the plain list only.
     if offset == 0 and case_id is None and not starred:
-        demo = _fetch_demo_conversation(supabase)
-        # The owner already has it in ``conversations`` above; prepending would
-        # show it to them twice.
-        if demo is not None and demo.get("user_id") != user_id:
-            enriched.insert(0, _enrich_conversation(demo))
-            total += 1
+        # A demo's owner already has it in ``conversations`` above; prepending
+        # would show it to them twice.
+        demos = [
+            d for d in _fetch_demo_conversations(supabase)
+            if d.get("user_id") != user_id
+            and demo_shared_with(d.get("conversation_id"), user_id)
+        ]
+        enriched[0:0] = [_enrich_conversation(d) for d in demos]
+        total += len(demos)
 
     return {
         "conversations": enriched,
@@ -292,11 +300,12 @@ def get_conversation(
     Get a single conversation by ID.
     Verifies ownership (returns 404 if not owned or not found).
 
-    Exception: the shared demo conversation is readable by every account, so
-    the ``user_id`` filter is dropped for that ONE hardcoded id
-    (``demo_service``). This is a read; ``update``/``delete``/``end_session``
-    keep going through ``_verify_conversation_ownership`` and keep refusing
-    non-owners.
+    Exception: the shared demo conversations are readable by every account, so
+    the ``user_id`` filter is dropped for those hardcoded ids
+    (``demo_service.DEMO_CONVERSATIONS``) when shared with the caller
+    (``demo_shared_with`` — the rollout switch). This is a read; ``update``/``delete``/
+    ``end_session`` keep going through ``_verify_conversation_ownership`` and
+    keep refusing non-owners.
     """
     user_id = get_user_id(supabase, auth_id)
 
@@ -307,7 +316,7 @@ def get_conversation(
             .eq("conversation_id", conversation_id)
             .is_("deleted_at", "null")
         )
-        if not is_demo_conversation(conversation_id):
+        if not demo_shared_with(conversation_id, user_id):
             query = query.eq("user_id", user_id)
         result = query.maybe_single().execute()
     except Exception as e:
@@ -439,42 +448,79 @@ def _enrich_conversation(conv: dict) -> dict:
     Add derived fields to a raw conversation row:
       * is_active  — ended_at is None
       * is_starred — starred_at is not None
-      * is_demo    — this is the shared demo conversation
+      * is_demo    — this is one of the shared demo conversations
+      * demo_key   — which one ("workspace" | "shamil"), None otherwise
     Returns the same dict (mutated) for convenience.
 
-    ``is_demo`` is DERIVED, never stored and never echoed back from the client.
-    The frontend pins/chips/read-onlys off this boolean and so never has to
-    carry the id — and cannot spoof it, because nothing reads it inbound.
+    ``is_demo`` / ``demo_key`` are DERIVED, never stored and never echoed back
+    from the client. The frontend pins/chips/read-onlys off them (and picks the
+    tour script by ``demo_key``) and so never has to carry the ids — and cannot
+    spoof them, because nothing reads them inbound.
     """
     conv["is_active"] = conv.get("ended_at") is None
     conv["is_starred"] = conv.get("starred_at") is not None
-    conv["is_demo"] = is_demo_conversation(conv.get("conversation_id"))
+    conv["demo_key"] = demo_key(conv.get("conversation_id"))
+    conv["is_demo"] = conv["demo_key"] is not None
     return conv
 
 
-def _fetch_demo_conversation(supabase: SupabaseClient) -> Optional[dict]:
-    """The shared demo conversation row, or None.
+def _fetch_demo_conversations(supabase: SupabaseClient) -> list[dict]:
+    """The live demo conversation rows, in ``DEMO_CONVERSATIONS`` order.
 
     Fail-soft on EVERY path: a missing fixture (wrong environment, row deleted)
     or a query error must degrade to "no demo in the sidebar", never to a 500
-    on the user's conversation list.
+    on the user's conversation list. One ``.in_()`` read for all of them.
     """
+    order = {cid: i for i, cid in enumerate(DEMO_CONVERSATIONS)}
     try:
         result = (
             supabase.table("conversations")
             .select("*")
-            .eq("conversation_id", DEMO_CONVERSATION_ID)
+            .in_("conversation_id", list(DEMO_CONVERSATIONS))
+            .is_("deleted_at", "null")
+            .execute()
+        )
+    except Exception as e:  # noqa: BLE001 — best effort
+        logger.warning("Demo conversation lookup failed: %s", e)
+        return []
+
+    rows = [
+        r for r in (getattr(result, "data", None) or [])
+        if isinstance(r, dict) and is_demo_conversation(r.get("conversation_id"))
+    ]
+    rows.sort(key=lambda r: order.get(str(r.get("conversation_id")).strip().lower(), len(order)))
+    return rows
+
+
+def demo_conversation_owner(
+    supabase: SupabaseClient, conversation_id: Optional[str], viewer_id: Optional[str]
+) -> Optional[str]:
+    """``users.user_id`` of a LIVE demo conversation's owner, else ``None``.
+
+    For the read sites that must build a demo's content with its OWNER's id
+    (the workspace list, the angle maps). ``None`` — never a guess — when the id
+    is not a demo, the demo is not shared with ``viewer_id``
+    (``demo_shared_with``), the row is missing or deleted, or the read fails;
+    the caller then falls back to its plain owner-scoped read.
+    """
+    if not demo_shared_with(conversation_id, viewer_id):
+        return None
+    try:
+        result = (
+            supabase.table("conversations")
+            .select("conversation_id, user_id")
+            .eq("conversation_id", str(conversation_id).strip().lower())
             .is_("deleted_at", "null")
             .maybe_single()
             .execute()
         )
     except Exception as e:  # noqa: BLE001 — best effort
-        logger.warning("Demo conversation lookup failed: %s", e)
+        logger.warning("Demo conversation owner lookup failed: %s", e)
         return None
-
-    if result is None or result.data is None:
+    row = getattr(result, "data", None) if result is not None else None
+    if not isinstance(row, dict) or not row.get("user_id"):
         return None
-    return result.data
+    return str(row["user_id"])
 
 
 def _escape_ilike(value: str) -> str:

@@ -48,8 +48,8 @@ describe("limits", () => {
 
   test("validates a selection with the web's texts (count first, then type, size)", () => {
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf")]), null);
-    assert.equal(validatePicks(4, [pick("a.pdf", "application/pdf"), pick("b.pdf", "application/pdf")]), MSG_TOO_MANY);
-    assert.equal(MSG_TOO_MANY, "الحد الأقصى 5 ملفات");
+    assert.equal(validatePicks(14, [pick("a.pdf", "application/pdf"), pick("b.pdf", "application/pdf")]), MSG_TOO_MANY);
+    assert.equal(MSG_TOO_MANY, "الحد الأقصى 15 ملفًا");
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf"), pick("a.zip", "application/zip")]), MSG_BAD_TYPE);
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf", MAX_ATTACHMENT_BYTES + 1)]), MSG_TOO_BIG);
     assert.equal(validatePicks(0, [pick("a.pdf", "application/pdf", MAX_ATTACHMENT_BYTES)]), null);

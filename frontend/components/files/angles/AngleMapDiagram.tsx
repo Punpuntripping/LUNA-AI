@@ -53,7 +53,12 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
     return () => observer.disconnect();
   }, []);
 
-  const labelWidth = available > 0 && available < 420 ? 118 : 156;
+  // The titles come first (owner 2026-11-28: "the titles are compressed, they
+  // should have the priority to show"): the title column takes ~40% of the map,
+  // 150–300 px, and neither a title nor a document name is ever cut — a row
+  // grows taller instead, and the documents scroll sideways if they run out of room.
+  const labelWidth = available > 0 ? Math.round(Math.min(300, Math.max(150, available * 0.4))) : 220;
+  const titleText = available >= 560 ? "text-sm leading-6" : "text-xs leading-5";
   const columnWidth = single
     ? Math.max(available - labelWidth, MIN_COLUMN)
     : Math.max(MIN_COLUMN, Math.floor((Math.max(available, 1) - labelWidth) / docs.length));
@@ -73,7 +78,7 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
                   <span className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded bg-muted text-xs font-semibold tabular-nums text-foreground">
                     {d.index}
                   </span>
-                  <span className="line-clamp-2 text-xs leading-5 text-foreground" title={d.title}>
+                  <span className="block text-xs leading-5 text-foreground" title={d.title}>
                     {d.title}
                   </span>
                 </div>
@@ -113,7 +118,7 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
                   className="flex shrink-0 items-start gap-1.5 px-2 py-2 text-start hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <AngleNumber seq={row.angle.seq} kind={kind} className="mt-0.5" />
-                  <span className="line-clamp-2 text-xs leading-5 text-foreground">{row.angle.title}</span>
+                  <span className={cn("font-medium text-foreground", titleText)}>{row.angle.title}</span>
                 </button>
                 {row.cells.map((cell) => (
                   <div

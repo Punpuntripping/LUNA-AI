@@ -20,7 +20,10 @@ from pydantic import BaseModel, Field
 Verdict = Literal["sufficient", "partial", "insufficient"]
 
 #: Up to this many reports the analyzer reads them all. Above it, the router's
-#: picks are read (the newest ones when it picked none).
+#: picks are read (the newest ones when it picked none). A «بحث شامل» — its
+#: merged answer and the reports it merged — counts, and is picked, as one, and
+#: only its merged answer is read: unless the user points at one of its reports,
+#: which is then read instead (``context.select_units``).
 MAX_REPORTS_WITHOUT_PICK = 3
 
 #: Chat rows before the current message.
@@ -172,6 +175,12 @@ class ReportRow:
     corrections: str = ""
     #: The report's words each saved correction shows wrong (encoded). Never quotable.
     corrected_texts: list[str] = field(default_factory=list)
+    #: A «بحث شامل»'s merged answer: how many of its reports lend it their search
+    #: (``searched`` and ``ura`` are theirs, joined). 0 for any other report.
+    merged_searches: int = 0
+    #: The merged answer's ``metadata.resolved``: (topic, decision, settled),
+    #: encoded. Only on a merged answer.
+    settled: list[tuple[str, str, bool]] = field(default_factory=list)
 
 
 @dataclass
@@ -223,6 +232,9 @@ class AnalyzerCall:
     recent_messages: Sequence[Any] = ()
     #: The router's picks, read only above MAX_REPORTS_WITHOUT_PICK reports.
     picked_item_ids: Sequence[str] = ()
+    #: The report the router says the message follows up on (``target_wi``). Read
+    #: only to tell whether the user points at one report of a «بحث شامل».
+    pointed_item_id: str | None = None
     #: True when the planner sent this turn back (D14).
     after_revert: bool = False
     #: Replay only: see the conversation as it stood before this timestamp.

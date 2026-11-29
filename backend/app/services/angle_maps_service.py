@@ -19,6 +19,10 @@ conversation item):
 
 Behind ``ANGLE_MAP_UI_ENABLED`` / ``ANGLE_MAP_UI_USERS`` (on top of «الملفات»'s
 own switch). A map exists only where the mapper's switch built one.
+
+The one read that is not the caller's: a map made in a shared demo conversation
+(``demo_service``) — ``list_demo_angle_maps`` / ``get_angle_map`` — readable by
+every account, built with the map owner's id, not gated on the viewer's switches.
 """
 from __future__ import annotations
 
@@ -39,6 +43,8 @@ from agents.memory.angle_mapper.store import load_fresh_angle_map_for_item
 from agents.memory.attachment_segmenter.store import load_segment_maps
 from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.services import files_service
+from backend.app.services.conversation_service import demo_conversation_owner
+from backend.app.services.demo_service import DEMO_CONVERSATIONS, demo_shared_with, is_demo_conversation
 from shared.attachments.overlay import corrections_for_item_ids
 from shared.attachments.text_corrections import apply_text_corrections
 from shared.config import get_settings
@@ -483,6 +489,35 @@ def list_angle_maps(
     whole, even when they hold other files, the newest fresh one per file, and
     still listed when the conversation they were made in is deleted
     (:func:`_carried_map_files`)."""
+    return _list_maps(supabase, user_id, conversation_id, carried_maps=True)
+
+
+def list_demo_angle_maps(
+    supabase: SupabaseClient, viewer_id: str, conversation_id: Optional[str]
+) -> Optional[list[dict]]:
+    """«الخيوط» of a shared demo conversation (``demo_service``), for ANY
+    account: the OWNER's fresh maps made in that conversation, built with the
+    owner's id — not gated on the viewer's switches. ``None`` (the route then
+    answers exactly as before) when ``conversation_id`` is not one of the
+    hardcoded demo ids, the demo is missing / deleted, or the viewer IS the
+    owner (they list their own maps, on their own switches).
+
+    Only maps MADE IN the demo conversation: the maps its «الملفات» copies carry
+    from the owner's OTHER conversations are never listed here — they are the
+    owner's private files, not the demo's."""
+    if not demo_shared_with(conversation_id, viewer_id):
+        return None
+    owner = demo_conversation_owner(supabase, conversation_id, viewer_id)
+    if not owner or owner == str(viewer_id or ""):
+        return None
+    return _list_maps(supabase, owner, str(conversation_id).strip().lower(), carried_maps=False)
+
+
+def _list_maps(
+    supabase: SupabaseClient, user_id: str, conversation_id: Optional[str], *, carried_maps: bool
+) -> list[dict]:
+    """``list_angle_maps``'s body. ``carried_maps=False`` (the demo) skips the
+    maps a conversation's library copies carry."""
     try:
         q = (
             supabase.table(MAPS_TABLE)
@@ -493,7 +528,7 @@ def list_angle_maps(
             q = q.eq("conversation_id", conversation_id)
         heads = _data(q.order("created_at", desc=True).limit(LIST_CAP).execute())
         carried: dict[str, set[str]] = {}
-        if conversation_id:
+        if conversation_id and carried_maps:
             carried = _carried_map_files(supabase, user_id, conversation_id, {str(h["map_id"]) for h in heads})
             if carried:
                 more = _rows_in(
@@ -572,10 +607,39 @@ def list_angle_maps(
     return out
 
 
-def get_angle_map(supabase: SupabaseClient, user_id: str, map_id: str) -> Optional[dict]:
+def _is_demo_map(supabase: SupabaseClient, map_id: str) -> bool:
+    """The map head ``map_id`` was made in a shared demo conversation — read off
+    the stored row (ids only). Never raises: a failed read is "not a demo"."""
+    try:
+        rows = _data(
+            supabase.table(MAPS_TABLE)
+            .select("map_id, conversation_id")
+            .eq("map_id", map_id)
+            .in_("conversation_id", list(DEMO_CONVERSATIONS))
+            .limit(1)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("angle_maps: demo probe failed for %s (%s)", map_id, type(exc).__name__)
+        return False
+    return any(is_demo_conversation(r.get("conversation_id")) for r in rows)
+
+
+def get_angle_map(
+    supabase: SupabaseClient, user_id: str, map_id: str, *, demo_only: bool = False
+) -> Optional[dict]:
     """One of the caller's maps in full (``AngleMap``) — ``None`` when it is not
-    theirs, does not exist, or is no longer fresh (→ 404). A map that fails to
-    build is a 500."""
+    readable, does not exist, or is no longer fresh (→ 404). A map that fails to
+    build is a 500.
+
+    Readable = the caller's own map, OR a map whose STORED ``conversation_id``
+    is a shared demo conversation (``demo_service``) — that one is built with
+    the map OWNER's id (sections, text fixes, pins, titles), so every viewer
+    sees what the owner sees. ``demo_only`` (the route, for a viewer whose
+    «الملفات» / «الخيوط» switches are off) answers ONLY such a demo map of
+    somebody else, after a light probe, and ``None`` for everything else."""
+    if demo_only and not _is_demo_map(supabase, map_id):
+        return None
     try:
         link = _data(
             supabase.table(MAP_ITEMS_TABLE)
@@ -592,13 +656,18 @@ def get_angle_map(supabase: SupabaseClient, user_id: str, map_id: str) -> Option
         return None
     stored = load_fresh_angle_map_for_item(supabase, str(link[0]["item_id"]))
     head = (stored or {}).get("map") or {}
-    if str(head.get("map_id") or "") != map_id or str(head.get("user_id") or "") != str(user_id):
+    if str(head.get("map_id") or "") != map_id:
+        return None
+    owner = str(head.get("user_id") or "")
+    mine = bool(owner) and owner == str(user_id)
+    demo = bool(owner) and not mine and demo_shared_with(head.get("conversation_id"), user_id)
+    if not (demo if demo_only else (mine or demo)):
         return None
     try:
-        return _map_out(supabase, user_id, stored)
+        return _map_out(supabase, owner, stored)
     except Exception as exc:  # noqa: BLE001
         logger.exception("angle_maps: map %s failed to build (%s)", map_id, type(exc).__name__)
         raise LunaHTTPException(status_code=500, code=ErrorCode.INTERNAL_ERROR, detail="حدث خطأ أثناء جلب الخيوط")
 
 
-__all__ = ["angle_maps_ui_enabled", "get_angle_map", "list_angle_maps"]
+__all__ = ["angle_maps_ui_enabled", "get_angle_map", "list_angle_maps", "list_demo_angle_maps"]

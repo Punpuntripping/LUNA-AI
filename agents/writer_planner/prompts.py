@@ -201,6 +201,9 @@ Written in the user's language (Arabic by default), in this order:
 ## الأطراف
 - <role>: <name, or [placeholder] when unknown>
 
+## البحوث التي سأعتمد عليها
+- «<exact title of a search report you selected>» (WI-n)
+
 ## ما سيتضمنه المستند
 - <the claims / sections / requests, short>
 
@@ -214,6 +217,11 @@ Written in the user's language (Arabic by default), in this order:
 ```
 
 Drop a section when it has nothing to say. Template titles verbatim.
+
+«البحوث التي سأعتمد عليها» lists every search report (`kind=agent_search`) in
+`selected_wis`, one line each with its exact title and `WI-n`, so the user sees
+what the draft rests on and can change it in the approval reply. Which searches
+to rely on follows the user's request first, then your judgment.
 
 ## Missing details are placeholders, not questions
 
@@ -413,6 +421,30 @@ _MEMORY_PLAN_NOTE = (
     "the old one. A conflict with the law goes in `plan_md`, never only in "
     "`rationale`, which the user does not read."
 )
+
+
+#: How each system line opens (shared/workspace/merge_family.py) — the merged
+#: «بحث شامل» answer's, a report's, then a line naming only the files a report
+#: cited ("family line" here covers that one too).
+from shared.workspace.merge_family import LINE_OPENINGS as _FAMILY_LINE_OPENINGS  # noqa: E402
+
+#: Printed above the item lists only when one of them carries a system line, so
+#: the prompt of a conversation with no «بحث شامل» and no cited file stays unchanged.
+_MERGE_FAMILY_NOTE = (
+    "(Note: a summary that opens with 〔[نظام] «بحث شامل»: …〕 or 〔[نظام] تقرير من "
+    "«بحث شامل»: …〕 was written by the system: a merged «بحث شامل» answer and the "
+    "reports it merged are ONE search. The merged item is that search's final answer "
+    "— it already reconciles its reports, which are its sources. Between them, select "
+    "the merged item only; select its reports only when the user asks for them or "
+    "names one, and then follow the user. Leaving its reports out is not skipping "
+    "relevant material. «استند إلى الملف "
+    "WI-n» (or «الملفات …») closing such a note, or a summary that opens with "
+    "〔[نظام] استند إلى الملف …〕, names the user's file(s) that report relied on.)"
+)
+
+
+def _has_family_line(*rendered: str) -> bool:
+    return any(o in text for text in rendered for o in _FAMILY_LINE_OPENINGS)
 
 
 def _truncate(s: str | None, max_chars: int = 600) -> str:
@@ -636,7 +668,12 @@ def build_writer_planner_instructions(deps: "WriterPlannerDeps") -> str:
     compaction = _render_compaction_summary(deps.compaction_summary_md)
     msgs = _render_recent_messages(deps.recent_messages)
     attached = _render_attached_items(deps.attached_items)
-    prior = _render_prior_artifacts(deps.prior_artifacts)
+    # An item the router attached is listed once, in <attached_items>; every other
+    # item of the conversation follows in <prior_artifacts>. The alias map keeps both.
+    attached_ids = {str(getattr(it, "item_id", "") or "") for it in deps.attached_items}
+    prior = _render_prior_artifacts(
+        [v for v in deps.prior_artifacts if str(v.item_id) not in attached_ids]
+    )
 
     parts: list[str] = [today_line(), ""]
     parts.append("# Current user turn")
@@ -671,6 +708,9 @@ def build_writer_planner_instructions(deps: "WriterPlannerDeps") -> str:
         parts.append("")
     parts.append("# User context items")
     parts.append("")
+    if _has_family_line(attached, prior):
+        parts.append(_MERGE_FAMILY_NOTE)
+        parts.append("")
     parts.append("<attached_items>")
     parts.append(attached)
     parts.append("</attached_items>")

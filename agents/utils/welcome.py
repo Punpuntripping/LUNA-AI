@@ -251,18 +251,23 @@ def _went_quiet(
     """True when the user's last conversation has been idle past the gap.
 
     Excludes the conversation being answered right now (it was created seconds
-    ago) and the shared «محادثة تجريبية» — that one row is owned by a real
-    account and read by everybody, so for its owner it would otherwise look
-    like fresh activity that suppresses the greeting.
+    ago) and EVERY shared demo conversation (``demo_service.DEMO_CONVERSATIONS``)
+    — each of those rows is owned by a real account and read by everybody, so
+    for its owner it would otherwise look like fresh activity that suppresses
+    the greeting.
     """
-    from backend.app.services.demo_service import DEMO_CONVERSATION_ID
+    from backend.app.services.demo_service import DEMO_CONVERSATIONS
 
-    rows = (
+    query = (
         supabase.table("conversations")
         .select("updated_at")
         .eq("user_id", user_id)
         .neq("conversation_id", conversation_id)
-        .neq("conversation_id", DEMO_CONVERSATION_ID)
+    )
+    for demo_id in DEMO_CONVERSATIONS:
+        query = query.neq("conversation_id", demo_id)
+    rows = (
+        query
         .is_("deleted_at", "null")
         .order("updated_at", desc=True)
         .limit(1)

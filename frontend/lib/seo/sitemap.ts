@@ -178,6 +178,8 @@ export function getStaticUrls(): SitemapUrl[] {
     "/learn/workspace",
     "/learn/data-protection",
     "/learn/usage-limits",
+    // «البحث الشامل» — listed under «عن ريحان» › «تعرّف على ريحان».
+    "/learn/comprehensive-search",
     // «ريحان على جوالك» — the static install guide (install_app_nudge.md §C).
     "/about_us/app",
     "/blog",

@@ -17,7 +17,7 @@ from typing import Any, Literal
 # single specialist dispatch. Single source of truth — bump as needed.
 # Field constraint enforces the bound; an output_validator on the router
 # raising ModelRetry gives the LLM a guided retry when it overshoots.
-MAX_ATTACHED_ITEMS = 7
+MAX_ATTACHED_ITEMS = 20  # was 7; raised 2026-11-24 with the 15-file upload limit
 
 
 # ── Planner outputs (used as agent output_type) ───────────────────────────
@@ -236,6 +236,12 @@ class WorkspaceItemSnapshot(BaseModel):
     word_count: int = 0
     metadata: dict = Field(default_factory=dict)
     wi_seq: int | None = None
+    # A merged «بحث شامل» answer or one of the reports it merged, and/or a
+    # report that cited the user's files: its code-written system line
+    # (shared/workspace/merge_family.py), set by
+    # ``orchestrator._load_attached_items``; "" for every other item. It holds
+    # only WI-n and fixed Arabic, so no encoding applies.
+    family_line: str = ""
 
 
 class MajorAgentInput(BaseModel):

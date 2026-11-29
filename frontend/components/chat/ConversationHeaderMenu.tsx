@@ -10,6 +10,7 @@ import {
   useRenameConversation,
   useStarConversation,
 } from "@/hooks/use-conversations";
+import type { DemoKey } from "@/lib/contracts/conversations";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,6 +49,8 @@ interface ConversationHeaderMenuProps {
    * A soft-delete by one user would vanish the demo for everyone.
    */
   isDemo?: boolean;
+  /** WHICH demo (two since shamil_demo_tour.md) — «إخفاء» hides this one only. */
+  demoKey?: DemoKey | null;
 }
 
 /**
@@ -64,6 +67,7 @@ export function ConversationHeaderMenu({
   title,
   isStarred,
   isDemo = false,
+  demoKey = null,
 }: ConversationHeaderMenuProps) {
   const router = useRouter();
   const { setSelectedConversation } = useSidebarStore();
@@ -103,7 +107,7 @@ export function ConversationHeaderMenu({
   /** D8 dismiss — a preference flag, never a delete. Leaves the demo behind
    *  because the row it hides is the one on screen. */
   const handleHideDemo = () => {
-    void usePreferencesStore.getState().hideDemoConversation();
+    void usePreferencesStore.getState().hideDemoConversation(demoKey ?? "workspace");
     setSelectedConversation(null);
     router.push("/chat");
   };

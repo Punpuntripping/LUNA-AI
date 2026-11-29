@@ -28,7 +28,7 @@ import {
   planLibraryPicks,
   type LibraryFilePick,
 } from "../library";
-import { MSG_TOO_MANY, type PickedFile } from "../limits";
+import { MAX_ATTACHMENTS, MSG_TOO_MANY, type PickedFile } from "../limits";
 import { budgetFromUsage, formatRanges, ocrBudgetLine, pickPages, planFiles } from "../ocr-budget";
 import { countPdfPages, createPdfPageCounter } from "../pdf-pages";
 import { TusAbortedError } from "../tus";
@@ -187,11 +187,11 @@ describe("library picks", () => {
     assert.equal(attachedDisplayName(null, libPick("f")), "عقد إيجار");
   });
 
-  test("planLibraryPicks: a file already held is skipped; the 5-file cap is shared with uploads", () => {
+  test("planLibraryPicks: a file already held is skipped; the file cap is shared with uploads", () => {
     const held = [{ libraryFileId: "f1" }, { libraryFileId: null }];
     assert.deepEqual(planLibraryPicks(held, [libPick("f1")]), { kind: "nothing" });
     assert.deepEqual(planLibraryPicks(held, [libPick("f2")]), { kind: "attach", picks: [libPick("f2")] });
-    const full = [1, 2, 3, 4, 5].map(() => ({ libraryFileId: null }));
+    const full = Array.from({ length: MAX_ATTACHMENTS }, () => ({ libraryFileId: null }));
     assert.deepEqual(planLibraryPicks(full, [libPick("f2")]), { kind: "error", error: MSG_TOO_MANY });
     assert.deepEqual(planLibraryPicks([], [libPick("f2"), libPick("f2")]), { kind: "attach", picks: [libPick("f2")] });
   });

@@ -42,6 +42,7 @@ from pydantic_ai.messages import ModelMessage
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
 from shared.identity import resolve_call_name
+from shared.workspace.merge_family import listing_lines, with_family_line
 from shared.workspace.preview_lock import LockPolicy, is_locked, preview_cut
 
 logger = logging.getLogger(__name__)
@@ -347,11 +348,24 @@ def _load_workspace_item_summaries(
     no-summary fallback of a LOCKED item is cut from its preview, never from
     the full body. The ``summary`` itself is kept in full — the owner accepted
     that residual leak (§9.5) for better follow-up answers.
+
+    A merged «بحث شامل» answer and the reports it merged
+    (``shared/workspace/merge_family.py``): each member's summary OPENS with its
+    code-written relation line, put on last — after the no-summary fallback and
+    the reading corrections — so it is the first thing the router reads. Lines
+    come from the rows loaded here (every live item of the conversation, so
+    every report a merged item names). The same line names the files a report
+    cited — one read of its file refs, made only when the conversation has a
+    report and an item it could cite. No family, no cited file = summaries
+    exactly as before.
     """
     columns = (
         "item_id, wi_seq, kind, title, summary, content_md, created_at, "
         "doc_type:metadata->>doc_type, "
-        f"{CORRECTIONS_KEY}:metadata->{CORRECTIONS_KEY}"
+        f"{CORRECTIONS_KEY}:metadata->{CORRECTIONS_KEY}, "
+        # The «بحث شامل» relation (merge_family.FAMILY_COLUMNS, minus the two
+        # columns already above).
+        "subtype:metadata->>subtype, children:metadata->children"
     )
     if wi_lock_policy is not None:
         # What the lock decides on; selected only when it can bite.
@@ -423,6 +437,7 @@ def _load_workspace_item_summaries(
         })
 
     _apply_summary_fallback(summaries)
+    family = _family_lines_of(supabase, rows, user_id=user_id, conversation_id=conversation_id)
     for s in summaries:
         s.pop("_content_md", None)
         s.pop("_preview_locked", None)
@@ -431,7 +446,29 @@ def _load_workspace_item_summaries(
         corrections = s.pop("_corrections", None)
         if corrections:
             s["summary"] = with_corrections(s.get("summary") or "", corrections) or s.get("summary")
+        # «بحث شامل» / cited files: the system line goes FIRST, over whatever the
+        # summary is now (an LLM digest, the content fallback, corrections and all).
+        line = family.get(str(s.get("item_id") or ""))
+        if line:
+            s["summary"] = with_family_line(s.get("summary"), line)
     return summaries, compaction_summary_md
+
+
+def _family_lines_of(
+    supabase: SupabaseClient, rows: list[dict], *, user_id: str, conversation_id: str,
+) -> dict[str, str]:
+    """``{item_id: system line}`` — the «بحث شامل» relation and the cited files —
+    for the loaded rows (every live item of the conversation), ``{}`` on anything odd.
+
+    A system line is never worth a failed turn: any error means no lines.
+    """
+    try:
+        return listing_lines(
+            supabase, rows, user_id=user_id, conversation_id=conversation_id, complete=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("load_router_context: «بحث شامل» relation skipped: %s", e)
+        return {}
 
 
 def _apply_summary_fallback(summaries: list[dict]) -> None:

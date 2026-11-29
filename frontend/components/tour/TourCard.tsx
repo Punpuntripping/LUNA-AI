@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TourRect } from "@/hooks/use-tour-anchor";
 import { TOUR_UI, type TourStep } from "./tour-content";
+import { MARGIN, placeCard, type CardSize } from "./tour-logic";
 
 interface TourCardProps {
   step: TourStep;
@@ -27,81 +28,14 @@ interface TourCardProps {
   showNext: boolean;
   onNext: () => void;
   onSkip: () => void;
+  /** Accessible name of the card — the running script's (`TOUR_ARIA_LABEL`). */
+  ariaLabel?: string;
 }
 
-/** Gap between the anchor and the card. */
-const GAP = 12;
-/** Minimum distance from the viewport edge (before safe-area insets). */
-const MARGIN = 12;
-
-interface CardSize {
-  width: number;
-  height: number;
-}
-
-interface CardPosition {
-  top: number;
-  left: number;
-}
-
-/**
- * Desktop prefers a side placement (the anchor keeps its vertical context);
- * mobile always flips above/below, because there is no horizontal room to
- * speak of at 390px and a side card would cover the target it points at (§7.3).
- */
-function placeCard(
-  rect: TourRect,
-  size: CardSize,
-  viewport: { width: number; height: number },
-  isMobile: boolean,
-): CardPosition {
-  const clamp = (value: number, min: number, max: number) =>
-    Math.min(Math.max(value, min), Math.max(min, max));
-
-  const anchorRight = rect.left + rect.width;
-  const anchorBottom = rect.top + rect.height;
-
-  if (!isMobile) {
-    const roomStart = rect.left - GAP - MARGIN;
-    const roomEnd = viewport.width - anchorRight - GAP - MARGIN;
-    if (roomStart >= size.width || roomEnd >= size.width) {
-      const left =
-        roomStart >= size.width
-          ? rect.left - GAP - size.width
-          : anchorRight + GAP;
-      const top = clamp(
-        rect.top + rect.height / 2 - size.height / 2,
-        MARGIN,
-        viewport.height - size.height - MARGIN,
-      );
-      return { top, left };
-    }
-  }
-
-  const roomBelow = viewport.height - anchorBottom - GAP - MARGIN;
-  const roomAbove = rect.top - GAP - MARGIN;
-  let top: number;
-  if (roomBelow >= size.height) {
-    top = anchorBottom + GAP;
-  } else if (roomAbove >= size.height) {
-    top = rect.top - GAP - size.height;
-  } else {
-    // Neither side fits (tall anchor on a short viewport). Pin to whichever
-    // edge leaves more of the anchor visible rather than covering it dead
-    // centre; the card is capped at 70dvh so it can never fill the screen.
-    top =
-      roomBelow >= roomAbove
-        ? viewport.height - size.height - MARGIN
-        : MARGIN;
-  }
-
-  const left = clamp(
-    rect.left + rect.width / 2 - size.width / 2,
-    MARGIN,
-    viewport.width - size.width - MARGIN,
-  );
-  return { top, left };
-}
+// Placement lives in `tour-logic.ts` (pure, unit-tested): `placeCard`.
+// A step that scrolls its anchor to its top (`scrollBlock: "start"`) wants
+// that top — the block's heading — kept clear, so when the card fits neither
+// above nor below such an anchor it pins to the bottom edge.
 
 /**
  * Final clamp expressed in CSS, not JS: `env(safe-area-inset-*)` is unreadable
@@ -151,6 +85,7 @@ export function TourCard({
   showNext,
   onNext,
   onSkip,
+  ariaLabel = TOUR_UI.ariaLabel,
 }: TourCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<CardSize | null>(null);
@@ -217,7 +152,13 @@ export function TourCard({
 
   let style: CSSProperties;
   if (canPlace && rect && size) {
-    const { top, left } = placeCard(rect, size, viewport, isMobile);
+    const { top, left } = placeCard(
+      rect,
+      size,
+      viewport,
+      isMobile,
+      step.scrollBlock === "start",
+    );
     style = {
       top: safeAxis(top, size.height, "safe-area-inset-top", "safe-area-inset-bottom", "100dvh"),
       left: safeAxis(left, size.width, "safe-area-inset-left", "safe-area-inset-right", "100vw"),
@@ -241,7 +182,7 @@ export function TourCard({
       dir="rtl"
       role="dialog"
       aria-modal="false"
-      aria-label={TOUR_UI.ariaLabel}
+      aria-label={ariaLabel}
       data-tour-card=""
       style={style}
       className={cn(

@@ -354,14 +354,16 @@ async def _add_pinned_texts(package: WriterPackage, deps: WriterPlannerDeps, res
     """Append the run's pinned official texts to ``package`` as one ``source`` item.
 
     The item is the conversation's «النصوص المثبّتة» card (so it has a ``WI-N``
-    handle), but its body is only what THIS run pinned, in full. Never raises: a
-    draft without the extra source is better than no draft.
+    handle), but its body is only what THIS run pinned, in full. When the planner
+    picked the card as well, it stays one item: this run's texts in full, then the
+    card's other texts as the card shows them — never the same text twice. Never
+    raises: a draft without the extra source is better than no draft.
     """
     if not getattr(deps, "completion_search", False):
         return
     try:
         from agents.tool_repository.completion_search_tool import collect_turn_pins, render_pins_block
-        from shared.workspace.pinned_texts import KIND, TITLE_AR
+        from shared.workspace.pinned_texts import KIND, TITLE_AR, render_card
 
         pins = await collect_turn_pins(deps, result.all_messages())
         body = render_pins_block(pins)
@@ -370,11 +372,25 @@ async def _add_pinned_texts(package: WriterPackage, deps: WriterPlannerDeps, res
         marker, _, sections = body.partition("\n\n")
         body = f"{marker}\n{PINNED_SOURCE_NOTE_AR}\n\n{sections}"
         rows = (
-            deps.supabase.table("workspace_items").select("item_id,wi_seq")
+            deps.supabase.table("workspace_items").select("item_id,wi_seq,metadata")
             .eq("conversation_id", deps.conversation_id).eq("user_id", deps.user_id).eq("kind", KIND)
             .is_("deleted_at", "null").limit(1).execute().data or []
         )
         card = rows[0] if rows else {}
+        card_id = str(card.get("item_id") or "")
+        picked = next((i for i in package.analyzed_items if card_id and i.item_id == card_id), None)
+        if picked is not None:
+            pinned = {str(p.get("key") or "") for p in pins}
+            meta = card.get("metadata") if isinstance(card.get("metadata"), dict) else {}
+            others = [
+                e for e in meta.get("entries") or []
+                if isinstance(e, dict) and str(e.get("key") or "") not in pinned
+            ]
+            if others:
+                body = f"{body}\n\n{render_card(others)}"
+            picked.body_md = body
+            picked.word_count_before = picked.word_count_after = len(body.split())
+            return
         words = len(body.split())
         package.analyzed_items.append(AnalyzedItem(
             item_id=str(card.get("item_id") or "pinned-texts"),

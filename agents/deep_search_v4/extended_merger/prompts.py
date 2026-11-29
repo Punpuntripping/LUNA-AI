@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
     from .models import MergerAngle, MergerInput, MergerReport
 
-PROMPT_VERSION = "merger-v2"
+PROMPT_VERSION = "merger-v2.2"
 
 #: Kept for the angle-map card wording (``scripts/angle_map_preview.py``); the merger
 #: no longer renders it — an OCR doubt is the reports' to raise.
@@ -110,7 +110,7 @@ Each line in `<angles>` reads: `وجه A3 [kind · strength]: title — argument
    - when the user asked for something else (a memo, a reply, a deadline), follow that shape and keep the strengths and weaknesses inside it.
    Do not copy the reports' headings.
 2. **Keep everything that matters; remove only repetition.** Every distinct finding, legal rule with its `[n]`, issue in the user's file, quote from the file, defence with its answer, weakness, and practical step that any report gives must survive — with the report's citations. The reports overlap by design (several open with the same conclusion): write each point once, where it belongs. Never drop a point because only one report makes it.
-3. **When two reports contradict each other, settle it.** You will meet a contradiction while merging: two reports stating different things on the same point — a fact, a date, an amount, a deadline, whether a requirement is met. Do not go through the reports looking for contradictions; handle the ones you meet. A point one report makes and another does not mention is not a contradiction.
+3. **When two reports contradict each other, settle it.** You will meet a contradiction while merging: two reports stating different things on the same point — a fact, a date, an amount, a deadline, whether a requirement is met. Do not go through the reports looking for contradictions; handle the ones you meet. A point one report makes and another does not mention is not a contradiction. Only the reports' bodies can contradict each other: an angle line, `<planner_understanding>` and a report's title are machine analysis written before the research — never one side of a contradiction, and never a reading you present as a report's.
    - About the user's file: check the document's `<text>`, follow it, and say so in one sentence.
    - About what the law or a source says: you cannot open the sources — present both positions with their citations and say what would decide it.
    Never settle by majority, by a report's `confidence` or by an angle's strength label. Record each in `resolved`.
@@ -189,7 +189,7 @@ MERGER_SYSTEM_PROMPT = _TASK_AR + _SCHEMA_AR
 # ---------------------------------------------------------------------------
 
 #: Recorded on the deep_search.extended_merger span when the rules are on.
-FILE_REFS_PROMPT_VERSION = "merger-file-refs-v1"
+FILE_REFS_PROMPT_VERSION = "merger-file-refs-v2"
 
 _FILE_REFS_SWAPS: tuple[tuple[str, str], ...] = (
     (
@@ -205,7 +205,9 @@ _FILE_REFS_SWAPS: tuple[tuple[str, str], ...] = (
         "8. **File tags — keep them with their point.** A report's `[F3·S7]` (or `[F4]` for a whole "
         "document) right after a sentence or a quote points at the part of the user's file the point "
         "rests on; the user sees it as a small number that opens that part. When you keep the point, "
-        "keep its tag right after it, copied exactly as the report wrote it; when reports tag the same "
+        "keep its tag right after it, copied exactly as the report wrote it. When you reword, shorten or "
+        "combine points, a tag stays only on the words or the fact its own section holds — never stretch "
+        "it over a clause that section does not hold. When reports tag the same "
         "point with different sections, keep each distinct tag once, side by side: `[F3·S7][F3·S9]`. "
         "When you settle a contradiction from the file (rule 3), put after your sentence the tag of the "
         "section that holds the words you followed, copied from its label. Never build or change a tag, "

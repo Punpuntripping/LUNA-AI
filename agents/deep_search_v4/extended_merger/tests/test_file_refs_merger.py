@@ -62,7 +62,7 @@ def test_on_the_prompt_keeps_tags_with_their_point():
     assert "keep its tag right after it, copied exactly as the report wrote it" in on
     assert "〔F3·S7 · …〕" in on and "Lines like 〔D1·S7 · …〕" not in on
     assert "never by a code alias (WI-N, D1, S7)" not in on
-    assert P.FILE_REFS_PROMPT_VERSION == "merger-file-refs-v1"
+    assert P.FILE_REFS_PROMPT_VERSION == "merger-file-refs-v2"
 
 
 # --------------------------------------------------------------------------- the adapter
@@ -148,7 +148,7 @@ def test_with_tags_the_answers_tags_resolve_and_stay_in_the_text():
     assert out.angle_status[0].note == "يثبته الحكم"
     assert (out.resolved[0].topic, out.resolved[0].decision) == ("ت", "قرار")
     assert out.gaps == ["فجوة"]
-    assert out.stats["file_refs"] == 2 and out.stats["file_refs_prompt_version"] == "merger-file-refs-v1"
+    assert out.stats["file_refs"] == 2 and out.stats["file_refs_prompt_version"] == "merger-file-refs-v2"
 
 
 def test_without_tags_no_file_refs_and_todays_prompt():

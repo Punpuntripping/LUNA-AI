@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useChatStore } from "@/stores/chat-store";
+import { useTourStore } from "@/stores/tour-store";
 import { useAngleMapList, useAngleMaps, useFilesStatus } from "@/hooks/use-files";
 import { AnglesStack, FilesViewSwitch, type FilesView } from "./AnglesViews";
 
@@ -13,13 +14,21 @@ import { AnglesStack, FilesViewSwitch, type FilesView } from "./AnglesViews";
  * the file list alone, as before.
  *
  * A chat chip that highlights a file brings «الملفات» forward, so the ringed
- * card is on screen.
+ * card is on screen. The «البحث الشامل» tour brings «الخيوط» forward (its
+ * step 2 — `tour-store`'s pane request): at once when it arrives, or on mount
+ * while it stands (this tab mounts only once «الملفات» is the active tab).
  */
 export function PaneFilesTab({ conversationId, children }: { conversationId: string; children: ReactNode }) {
   const { angleMaps } = useFilesStatus();
   const list = useAngleMapList(conversationId);
   const summaries = useMemo(() => (angleMaps ? list.data?.maps ?? [] : []), [angleMaps, list.data]);
-  const [view, setView] = useState<FilesView>("files");
+  const threadsRequest = useTourStore((s) =>
+    s.paneRequest?.conversationId === conversationId ? s.paneRequest.seq : null,
+  );
+  const [view, setView] = useState<FilesView>(() => (threadsRequest !== null ? "angles" : "files"));
+  useEffect(() => {
+    if (threadsRequest !== null) setView("angles");
+  }, [threadsRequest]);
   // The full maps load only once «الخيوط» is chosen — «الملفات» is the default.
   const ids = useMemo(() => (view === "angles" ? summaries.map((m) => m.map_id) : []), [view, summaries]);
   const details = useAngleMaps(ids);
@@ -42,7 +51,14 @@ export function PaneFilesTab({ conversationId, children }: { conversationId: str
       <div className="flex justify-center border-b border-border/60 px-2 py-2">
         <FilesViewSwitch value={view} onChange={setView} />
       </div>
-      {view === "angles" ? <AnglesStack maps={maps} error={allFailed} /> : children}
+      {view === "angles" ? (
+        // Tour anchor `shamil-threads` («البحث الشامل» step 2). Inert attribute.
+        <div data-tour="shamil-threads">
+          <AnglesStack maps={maps} error={allFailed} />
+        </div>
+      ) : (
+        children
+      )}
     </div>
   );
 }

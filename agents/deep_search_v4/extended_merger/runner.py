@@ -32,7 +32,7 @@ from agents.utils.tracking import track_stage
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 from shared.workspace.file_refs import strip_file_tags
 
-from .agent import MODEL_SLOT, create_merger_agent, missing_angles
+from .agent import MODEL_SLOT, create_merger_agent, merger_slot, missing_angles
 from .models import (
     AngleCard,
     AngleStatus,
@@ -110,11 +110,11 @@ def _usage_entry(result: Any) -> dict[str, Any]:
     }
 
 
-def _record(span: Any, result: Any) -> None:
+def _record(span: Any, result: Any, slot: str = MODEL_SLOT) -> None:
     """One ``deep_search.extended_merger`` ledger row through the stage span (the
     ``LUNA_TRACK_DISABLE`` handle has no ``record_run``)."""
     try:
-        span.record_run(result, slot=MODEL_SLOT)
+        span.record_run(result, slot=slot)
     except Exception:  # noqa: BLE001
         pass
 
@@ -133,7 +133,9 @@ async def run_merger(
     file_refs_on = bool(inp.file_ref_docs)
     expected = scoreboard_angle_ids(inp.reports)
     message = build_merger_user_message(inp, shared_refs=shared, report_bodies=bodies)
-    agent = create_merger_agent(n_shared=len(shared), model=model, file_refs=file_refs_on)
+    finished = sum(1 for r in inp.reports if r.output is not None)
+    slot = merger_slot(finished)  # three reports or more → reasoning high (owner 2026-11-28)
+    agent = create_merger_agent(n_shared=len(shared), model=model, file_refs=file_refs_on, slot=slot)
 
     t0 = time.perf_counter()
     spent = RunUsage()
@@ -142,7 +144,8 @@ async def run_merger(
         conversation_id=conversation_id or None,
         agent_family="deep_search",
         reports=len(inp.reports),
-        reports_ok=sum(1 for r in inp.reports if r.output is not None),
+        reports_ok=finished,
+        model_slot=slot,
         shared_refs=len(shared),
         angles=len(expected),
         input_chars=len(message),
@@ -151,11 +154,11 @@ async def run_merger(
         try:
             result = await agent.run(message, usage_limits=MERGER_LIMITS, usage=spent)
         except BaseException:
-            _record(span, SimpleNamespace(usage=lambda: spent))  # a failed run still bills
+            _record(span, SimpleNamespace(usage=lambda: spent), slot)  # a failed run still bills
             raise
         duration_ms = int((time.perf_counter() - t0) * 1000)
         usage = _usage_entry(result)
-        _record(span, result)
+        _record(span, result, slot)
 
         llm: MergerLLMOutput = result.output
         synthesis = western_citations(strip_thinking_block(llm.synthesis_md).strip())
@@ -206,6 +209,7 @@ async def run_merger(
             "output_tokens": usage["output_tokens"],
             "reasoning_tokens": usage["details"]["reasoning_tokens"],
             "requests": usage["requests"],
+            "model_slot": slot,
         }
         if file_refs_on:
             stats["file_refs"] = len(file_refs)

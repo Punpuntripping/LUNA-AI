@@ -143,6 +143,33 @@ def test_the_writer_reads_it_inside_sources_and_never_as_an_exhibit():
     assert 'kind="attachment"' not in rendered           # only an attachment is an exhibit
 
 
+def test_a_card_the_planner_picked_too_stays_one_item_with_each_text_once():
+    """The planner selected «النصوص المثبّتة» as well: one item, not the run's texts twice."""
+    source, _, messages, library = planner(("complete_search", {"request": PLAIN}), caller="writer_planner")
+    card = source.supabase.card
+    card["metadata"]["entries"].append({
+        "key": "article:older", "source_type": "article", "title": "المادة 9 من نظام سابق",
+        "body_md": "نص ثبّت في دور سابق", "cited_in": [],
+    })
+    pkg = package()
+    pkg.analyzed_items.append(wp_runner.AnalyzedItem(
+        item_id=card["item_id"], wi_seq=7, title="النصوص المثبّتة", kind="pinned_texts",
+        role="reference", need="full", body_md=card["content_md"],
+        word_count_before=1, word_count_after=1,
+    ))
+    asyncio.run(wp_runner._add_pinned_texts(
+        pkg, writer_deps(source), SimpleNamespace(all_messages=lambda: history_from(messages))))
+
+    (item,) = pkg.analyzed_items
+    assert (item.item_id, item.role) == (card["item_id"], "reference")  # the planner's pick stays
+    article = library.laws[CIVIL]["articles"]["56"]
+    assert item.body_md.count(article) == 1
+    # This run's texts in full first, then the card's other texts as the card shows them.
+    assert "## المادة 9 من نظام سابق\n\nنص ثبّت في دور سابق" in item.body_md
+    assert item.body_md.index(wp_runner.PINNED_SOURCE_NOTE_AR) < item.body_md.index("المادة 9 من نظام سابق")
+    assert item.word_count_after == item.word_count_before == len(item.body_md.split())
+
+
 def test_nothing_pinned_adds_nothing():
     source, _, _, _ = planner(("keep_results", {"result_ids": []}), caller="writer_planner")
     pkg = package()

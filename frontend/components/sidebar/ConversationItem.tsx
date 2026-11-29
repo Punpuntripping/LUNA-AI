@@ -21,7 +21,7 @@ import {
   useRenameConversation,
   useStarConversation,
 } from "@/hooks/use-conversations";
-import { isDemoConversation } from "@/hooks/use-demo-conversation";
+import { demoKeyOf, isDemoConversation } from "@/hooks/use-demo-conversation";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -88,6 +88,8 @@ export function ConversationItem({
   // reason it is excluded from /chats: this is furniture, not the user's
   // content.
   const isDemo = isDemoConversation(conversation);
+  // Two demos since shamil_demo_tour.md — «إخفاء» hides THIS one only.
+  const demoKey = demoKeyOf(conversation);
   // Live dot (parallel conversations): this conversation has an answer in
   // flight in this tab, so the user can see every run they have going.
   const isRunning = useIsConversationRunning(conversation.conversation_id);
@@ -142,7 +144,7 @@ export function ConversationItem({
   };
 
   const handleHideDemo = () => {
-    void usePreferencesStore.getState().hideDemoConversation();
+    if (demoKey) void usePreferencesStore.getState().hideDemoConversation(demoKey);
     if (isActive) {
       setSelectedConversation(null);
       router.push("/chat");

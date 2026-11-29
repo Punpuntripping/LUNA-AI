@@ -430,6 +430,10 @@ agents/simple_search/tests/*
 # «الأوجه» in an opened file (.claude/plans/angle_map_ui.md): the angle-maps route — which maps a
 # file shows, labels, ownership, the switch.
 !backend/tests/test_file_angle_maps.py
+# the shared demo conversations (.claude/plans/shamil_demo_tour.md, demo_service): a READ-only
+# allowance keyed on hardcoded ids off the STORED row — every write still refuses a non-owner, the
+# free source reveal is the demo's alone, a demo is built with its owner's id. Security, durable.
+!backend/tests/test_demo_conversations.py
 # files-in-their-own-table (.claude/plans/my_files_phase2.md): the loader / writer and the
 # both-switch reader tests are durable; backend/tests/test_files_service.py imports their fake.
 !shared/files/tests/

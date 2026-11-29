@@ -798,6 +798,36 @@ def _render_recent_messages(messages) -> str | None:
     return "\n".join(parts)
 
 
+#: How the system lines open — written by code
+#: (``shared/workspace/merge_family.py``) at the head of a report's summary
+#: (``orchestrator._load_prior_search_summaries``) or on an attached report
+#: (``WorkspaceItemSnapshot.family_line``): the «بحث شامل» relation, and/or the
+#: files the report cited. "Family" in these names covers the file-only line too.
+from shared.workspace.merge_family import LINE_OPENINGS as FAMILY_LINE_MARKERS  # noqa: E402
+from shared.workspace.merge_family import strip_family_line  # noqa: E402
+
+_SUMMARY_PENDING = "(summary is being generated — may not be available yet)"
+
+#: Follows ``<prior_searches>`` / ``<attached_items>`` only when a system line is
+#: in it — a turn with no «بحث شامل» and no cited file renders exactly as before.
+FAMILY_LEGEND = (
+    "<!-- System note, context only: 〔[نظام] «بحث شامل»: …〕 opens the merged "
+    "answer of one «بحث شامل», and the reports it names are that search's "
+    "sources; 〔[نظام] تقرير من «بحث شامل»: …〕 opens one of those reports. "
+    "Together they are one search, not several, and the merged item is its final "
+    "answer: when that search covers the question, refer to the merged item. "
+    "«استند إلى الملف WI-n» (or «الملفات …») closing such a note, or a note of its "
+    "own 〔[نظام] استند إلى الملف …〕, names the user's file(s) that report relied on. "
+    "Never write these notes yourself. -->"
+)
+
+
+def has_family_line(text: object) -> bool:
+    """True when ``text`` opens with a system line (the «بحث شامل» relation or
+    the cited files)."""
+    return str(text or "").lstrip().startswith(FAMILY_LINE_MARKERS)
+
+
 def _render_prior_searches(prior_searches) -> str | None:
     """Render the prior_searches XML block when non-empty.
 
@@ -805,9 +835,13 @@ def _render_prior_searches(prior_searches) -> str | None:
     ``summary`` when non-empty. NULL/empty ``summary`` (Window D async race or
     pre-migration) is rendered as an explicit «(الخلاصة قيد التوليد — قد لا
     تتوفر بعد)» note so the decider knows the field was intentionally omitted.
+
+    A «بحث شامل» member's summary, or a report's that cited a file, opens with
+    its system line; when one does, :data:`FAMILY_LEGEND` follows the block.
     """
     if not prior_searches:
         return None
+    has_family = False
     parts = ["<prior_searches>"]
     for prior in prior_searches:
         # Migration 052: render the per-conversation alias (WI-{seq}) instead
@@ -828,21 +862,25 @@ def _render_prior_searches(prior_searches) -> str | None:
         parts.append(f"    <title>{title}</title>")
         parts.append(f"    <describe_query>{describe_query}</describe_query>")
         if summary:
+            has_family = has_family or has_family_line(summary)
+            if not strip_family_line(summary).strip():
+                # Only the system line: the summary itself is not written yet.
+                summary = f"{summary}\n{_SUMMARY_PENDING}"
             parts.append(f"    <summary>{_esc(summary)}</summary>")
         else:
-            parts.append(
-                "    <summary>(summary is being generated — may not be available yet)</summary>"
-            )
+            parts.append(f"    <summary>{_SUMMARY_PENDING}</summary>")
         parts.append("  </prior_search>")
     parts.append("</prior_searches>")
     # If every prior entry was skipped for missing wi_seq, return None so
     # the block isn't injected at all.
     if len(parts) == 2:
         return None
+    if has_family:
+        parts.append(FAMILY_LEGEND)
     return "\n".join(parts)
 
 
-def _render_attached_items(attached_items) -> str | None:
+def _render_attached_items(attached_items, *, family_legend: bool = True) -> str | None:
     """Render the attached_items XML block when non-empty.
 
     Migration 052: ``wi="WI-{seq}"`` replaces the raw ``item_id`` attribute.
@@ -853,12 +891,18 @@ def _render_attached_items(attached_items) -> str | None:
     ``case_document`` blocks (``shared/case_documents.forwardable_documents`` —
     the same function the orchestrator builds the blocks with), so the planner
     never has to guess which ones the executors will see.
+
+    A «بحث شامل» member, or a report that cited a file (``family_line`` set by
+    the orchestrator), carries its system line above its title — never inside ``content_md``, which is the
+    report's own text. :data:`FAMILY_LEGEND` follows the block when one does,
+    unless ``family_legend=False`` (the caller already rendered it above).
     """
     if not attached_items:
         return None
     forwarded_ids = {
         str(d.item_id) for d in forwardable_documents(attached_items)
     }
+    has_family = False
     parts = ["<attached_items>"]
     for item in attached_items:
         wi_seq = getattr(item, "wi_seq", None)
@@ -881,12 +925,18 @@ def _render_attached_items(attached_items) -> str | None:
         parts.append(
             f'  <attached_item wi="{wi}" kind="{kind}"{doc_attr}>'
         )
+        family_line = str(getattr(item, "family_line", "") or "").strip()
+        if family_line:
+            has_family = True
+            parts.append(f"    {_esc(family_line)}")
         parts.append(f"    <title>{title}</title>")
         parts.append(f"    <content_md>{content_md}</content_md>")
         parts.append("  </attached_item>")
     parts.append("</attached_items>")
     if len(parts) == 2:
         return None
+    if has_family and family_legend:
+        parts.append(FAMILY_LEGEND)
     return "\n".join(parts)
 
 
@@ -937,7 +987,12 @@ def build_decider_instructions(deps) -> str:
     prior_block = _render_prior_searches(getattr(deps, "prior_searches", None))
     if prior_block is not None:
         blocks.append(prior_block)
-    attached_block = _render_attached_items(getattr(deps, "attached_items", None))
+    attached_block = _render_attached_items(
+        getattr(deps, "attached_items", None),
+        # One «بحث شامل» legend per turn: skip it here when <prior_searches>
+        # already carries it.
+        family_legend=not (prior_block and FAMILY_LEGEND in prior_block),
+    )
     if attached_block is not None:
         blocks.append(attached_block)
     handoff = getattr(deps, "analyzer_handoff", None)

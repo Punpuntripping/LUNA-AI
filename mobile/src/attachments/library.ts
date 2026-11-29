@@ -69,7 +69,7 @@ export type LibraryQueuePlan =
 /**
  * Web queueLibraryFiles: drop picks already held by a chip (same file), then
  * share MAX_ATTACHMENTS with every other chip — over it, the whole pick is
- * refused with the composer's «الحد الأقصى 5 ملفات».
+ * refused with the composer's MSG_TOO_MANY.
  */
 export function planLibraryPicks(
   chips: readonly { libraryFileId: string | null }[],

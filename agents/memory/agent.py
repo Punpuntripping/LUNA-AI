@@ -50,6 +50,7 @@ from agents.memory.summarize import (
 from shared.files import store as files_store
 from shared.identity import resolve_call_name
 from shared.observability import get_logfire
+from shared.workspace.merge_family import listing_lines, with_family_line
 
 logger = logging.getLogger(__name__)
 _logfire = get_logfire()
@@ -223,8 +224,9 @@ def _load_compaction_context(
 ) -> tuple[str, list[dict[str, Any]]] | None:
     """Return ``(prior_summary_md, workspace_items)`` for the compactor.
 
-    One SELECT, partitioned the same way ``agents/router/context.py:215-237``
-    partitions it:
+    One SELECT (plus, for the reports' system lines, one read of their file refs
+    when the conversation has something to cite), partitioned the same way
+    ``agents/router/context.py:215-237`` partitions it:
 
     * the most recent non-deleted ``convo_context`` ``content_md`` becomes
       ``prior_summary_md`` — **mandatory** input. Without it, compaction #2
@@ -238,10 +240,14 @@ def _load_compaction_context(
     silent ``("", [])`` here would look exactly like "first compaction, no
     items", which is precisely the orphaning bug this input exists to prevent.
     """
-    # Files in their own table (my_files_phase2.md §C4).
+    # Files in their own table (my_files_phase2.md §C4). ``item_id`` + the two
+    # projected columns: a merged «بحث شامل» answer and its reports carry their
+    # code-written relation line first in their summary (merge_family.py), from
+    # these same rows — no family = rows exactly as before.
     columns = files_store.with_file_id(
-        "wi_seq, kind, title, summary, content_md, created_at, "
-        "doc_type:metadata->>doc_type",
+        "item_id, wi_seq, kind, title, summary, content_md, created_at, "
+        "doc_type:metadata->>doc_type, "
+        "subtype:metadata->>subtype, children:metadata->children",
         user_id=user_id, supabase=supabase,
     )
     try:
@@ -266,6 +272,15 @@ def _load_compaction_context(
     prior_summary_md = ""
     latest_at = ""
     items: list[dict[str, Any]] = []
+    try:
+        # + the files each report cited, on the same line (one read, only when
+        # the conversation has a report and something it could cite).
+        family = listing_lines(
+            supabase, rows, user_id=user_id, conversation_id=conversation_id, complete=True,
+        )
+    except Exception as exc:  # noqa: BLE001 — a relation line is never worth a failed compaction
+        logger.warning("compact_conversation: «بحث شامل» relation skipped: %s", exc)
+        family = {}
 
     for row in rows:
         kind = row.get("kind") or ""
@@ -275,11 +290,15 @@ def _load_compaction_context(
                 latest_at = created
                 prior_summary_md = (row.get("content_md") or "").strip()
             continue
+        summary = row.get("summary")   # may be NULL — the prompt handles it
+        line = family.get(str(row.get("item_id") or ""))
+        if line:
+            summary = with_family_line(summary, line)
         items.append({
             "wi_seq": row.get("wi_seq"),
             "kind": kind or "agent_search",
             "title": row.get("title") or "",
-            "summary": row.get("summary"),   # may be NULL — the prompt handles it
+            "summary": summary,
             "doc_type": row.get("doc_type") or "",  # attachments only
         })
 

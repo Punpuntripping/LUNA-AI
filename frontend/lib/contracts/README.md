@@ -48,7 +48,7 @@ Tests may use Node APIs (`node:test`, `TextDecoder`); the modules may not.
 | `legal.ts` | `LEGAL_VERSION`, `LEGAL_ROUTES`, `AGENT_OUTPUT_DISCLAIMER_AR` (moved) | `@/lib/legal`, `@/components/workspace/AgentOutputDisclaimer` (re-export) |
 | `numerals.ts` | `AR_NUM_LOCALE`, `AR_DATE_LOCALE`, `toLatinDigits` (moved) + `arNumber`, `arResetDate` (moved from gate-copy) | `@/lib/format/numerals`, `@/lib/library/gate-copy` (re-export) |
 | `agents.ts` | `AgentFamily`, `WorkspaceItem*`, `UploadInitResponse` (moved) + `CreateNoteRequest`, `CreateReferenceRequest`, `UpdateVisibilityRequest`, `WorkspaceFileUrlResponse` (added, identical shapes) | `@/types` (re-export; the added four are still declared by the web itself) |
-| `conversations.ts` | `ConversationSummary`, `ConversationDetail`, list/create shapes (moved) | `@/types` (re-export) |
+| `conversations.ts` | `ConversationSummary`, `ConversationDetail`, list/create shapes (moved) + `DemoKey`, `DEMO_KEYS`, `isDemoKey`, `conversationDemoKey` (added — `demo_key`, shamil_demo_tour.md) | `@/types` (re-export) |
 | `messages.ts` | `Message`, `MessageMetadata`, `NextStep`, `TemplateUsed`, `MessageListResponse` (incl. `run_active`), `SendMessagePayload` (moved) | `@/types` (re-export) |
 | `references.ts` | `Reference`, `SourceView`, `ReferenceSourceResponse`, unlock/balance shapes (moved) | `@/types` (re-export) |
 | `sse.ts` | every SSE payload (moved) + `SSEError`, `SSEHeartbeat`, `SSEAgentSelected`, `SSEDeepSearchGated` (added — deep-search plan gate, migration 197), `SSEEventMap`, `SSEEventName`, `SSE_EVENT_NAMES` (23), `isSSEEventName` | `@/types` (re-export) |

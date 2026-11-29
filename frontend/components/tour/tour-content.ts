@@ -1,8 +1,18 @@
 /**
- * Single source for the «جولة المخرجات» coach-mark script — copy AND the
- * per-step machine contract (anchor ids, what makes the step advance, what the
- * stall-guard button should do). Components render this file and never inline
- * copy, exactly like `components/onboarding/onboarding-content.ts`.
+ * Single source for the coach-mark scripts — copy AND the per-step machine
+ * contract (anchor ids, what makes the step advance, what the stall-guard
+ * button should do, what the engine does on entry). Components render this
+ * file and never inline copy, exactly like
+ * `components/onboarding/onboarding-content.ts`.
+ *
+ * TWO SCRIPTS, one per shared demo conversation, picked by the conversation's
+ * `demo_key` (`TOUR_SCRIPTS`; shamil_demo_tour.md):
+ *   `workspace` — «جولة المخرجات», `TOUR_STEPS` below, on «محادثة تجريبية».
+ *                 Everything from here to the «البحث الشامل» section is that
+ *                 script, unchanged by the second one.
+ *   `shamil`    — the «البحث الشامل» tour, `SHAMIL_TOUR_STEPS`, on «محادثة
+ *                 تجريبية — البحث الشامل». See its own header further down.
+ * Neither ever runs on the other's conversation.
  *
  * REGISTER (deliberate): the reader already uses ChatGPT/Claude fluently. The
  * composer, the bubbles, copy and regenerate are NOT explained anywhere here.
@@ -37,6 +47,8 @@
  * collapse it into one exported constant first.
  */
 
+import type { DemoKey } from "@/lib/contracts/conversations";
+
 // ---------------------------------------------------------------------------
 // Anchors — the `data-tour="…"` contract with the real components.
 //
@@ -69,6 +81,31 @@ export const TOUR_ANCHOR_IDS = [
    * inside an ordinary conversation.
    */
   "composer-add",
+
+  // --- «البحث الشامل» script (SHAMIL_TOUR_STEPS) --------------------------
+  /** LIVE — shamil 1. The «الأقسام» block of an opened file (`FileSections`). */
+  "shamil-sections",
+  /** LIVE — shamil 2. The «الخيوط» stack in the pane's «الملفات» (`PaneFilesTab`). */
+  "shamil-threads",
+  /**
+   * LIVE — shamil 3, and the shamil auto-start's "the chat has painted" probe.
+   * The «بحث شامل — الخطة المقترحة» card's frame in chat (`MessageBubble`).
+   */
+  "shamil-plan-card",
+  /** LIVE — shamil 4. «نقاط القوة والضعف» of the merged item (`ExtendedSynthesisSections`). */
+  "shamil-board",
+  /**
+   * LIVE — shamil 5. Every file-ref chip of section `SHAMIL_FILE_CHIP_SECTION`
+   * in a demo's merged item carries it (`AgentSearchViewer`); the engine
+   * resolves the FIRST in document order.
+   */
+  "shamil-file-chip",
+  /**
+   * Beat only, never framed: the file-ref section popup
+   * (`FileRefSectionDialog`) — shamil 5 steps aside while it is open and
+   * advances once it is closed again.
+   */
+  "file-ref-dialog",
 ] as const;
 
 export type TourAnchorId = (typeof TOUR_ANCHOR_IDS)[number];
@@ -105,7 +142,21 @@ export type TourDomBeat =
   /** The «عرض المصدر» Radix dialog is mounted and open. */
   | "source-dialog-open"
   /** The «الإحالات» disclosure reports `aria-expanded="true"`. */
-  | "crossrefs-expanded";
+  | "crossrefs-expanded"
+  /**
+   * The file-ref section popup (`[data-tour="file-ref-dialog"]`) is mounted
+   * and open. Matched on its own anchor only, never on "some dialog is open".
+   * The «البحث الشامل» step 5 hides the tour while it holds (`hideWhile`).
+   */
+  | "file-ref-dialog-open"
+  /**
+   * The file-ref popup was seen open during THIS step and is closed again —
+   * the user pressed a section chip, read the section, and closed it. What
+   * the «البحث الشامل» step 5 advances on (never on the open itself: the
+   * next step leaves the pane, so advancing on the open would close the
+   * popup before a word of it was read).
+   */
+  | "file-ref-dialog-dismissed";
 
 export type TourCondition =
   | { readonly kind: "store"; readonly beat: TourStoreBeat }
@@ -114,12 +165,35 @@ export type TourCondition =
 /**
  * Side effect performed once, when a step becomes the active one.
  *
- * `return-to-chat` dismisses the reveal dialog AND closes the whole workspace
- * pane, so the last step lands on the composer without spending steps asking
- * the user to click «←» then «X». The pane, not just the open item: the
- * composer is a chat-surface anchor and the pane covers the chat below `md`.
+ * `return-to-chat` dismisses the open Radix dialog (the reveal dialog on the
+ * original script; on «البحث الشامل», any dialog still open) AND closes the whole
+ * workspace pane, so the last step lands on the composer without spending
+ * steps asking the user to click «←» then «X». The pane, not just the open
+ * item: the composer is a chat-surface anchor and the pane covers the chat
+ * below `md`. Dialog first, the pane `DIALOG_SETTLE_MS` later (TourOverlay).
+ *
+ * The «البحث الشامل» navigation — engine-driven, so the user mostly presses
+ * «التالي». Item ids are DERIVED from the conversation's workspace list
+ * (`tour-targets.ts`), never hardcoded; an action whose item is not in the
+ * list yet waits for it. Each first dismisses an open dialog and, when there
+ * was one, waits the same settle gap before touching the pane.
+ *   `open-attachment` — open the pane on the attachment's file view.
+ *   `show-threads`    — pane open, list mode, «الملفات» → «الخيوط».
+ *   `show-plan-card`  — below `md` close the pane (it covers the chat); on
+ *                       desktop end full page, so the chat is on screen.
+ *   `open-merged`     — open the merged «بحث شامل» item (on desktop the pane
+ *                       puts it on full page by itself).
+ *   `focus-file-chip` — make sure the merged item is the one open.
+ * Scrolling the anchor into view is `useTourAnchor`'s job, for every step.
  */
-export type TourEnterAction = "close-source-dialog" | "return-to-chat";
+export type TourEnterAction =
+  | "close-source-dialog"
+  | "return-to-chat"
+  | "open-attachment"
+  | "show-threads"
+  | "show-plan-card"
+  | "open-merged"
+  | "focus-file-chip";
 
 /**
  * Which surface the step's anchors live on. Below `md` the workspace is a
@@ -157,8 +231,34 @@ export interface TourStep {
    * expected transition never happened. Absent ⇒ the button just advances.
    */
   readonly fallbackClick?: TourAnchorId;
+  /**
+   * `true` ⇒ the stall «التالي» clicks `fallbackClick` and then WAITS for
+   * `advanceWhen`, instead of advancing at once — for a step whose condition
+   * is on what that click opens (step 5: the popup, read and closed). If the
+   * click cannot happen (no anchor, disabled) it advances as usual, so the
+   * button is never a dead end. Absent ⇒ click, then advance (`stallAdvances`).
+   */
+  readonly fallbackWaits?: boolean;
+  /**
+   * While this DOM beat holds, the tour paints NOTHING — no card, no
+   * spotlight — and keeps watching. For a step whose click opens a dialog
+   * over its own anchor: the dim panels framing the anchor would cover the
+   * dialog's text, and the card (above every Radix layer, z-[80]) could sit on
+   * it. The tour root is pointer-events-none, so the dialog's own close
+   * controls stay usable.
+   */
+  readonly hideWhile?: TourDomBeat;
   /** Fired once when this step becomes active. */
   readonly onEnter?: TourEnterAction;
+  /**
+   * Where the anchor lands when it is scrolled into view. Default `"center"`.
+   * `"start"` for a block taller than the screen (a file's «الأقسام», the
+   * «الخيوط» stack, the board), so its heading shows rather than its middle —
+   * and, when the card then fits neither above nor below it, the card pins to
+   * the screen's BOTTOM edge so it does not sit on that heading
+   * (`placeCard`'s `pinToBottom`, tour-logic.ts).
+   */
+  readonly scrollBlock?: "start" | "center";
 }
 
 // ---------------------------------------------------------------------------
@@ -261,12 +361,171 @@ export const TOUR_STEPS: readonly TourStep[] = [
 export const TOUR_STEP_COUNT = TOUR_STEPS.length;
 
 // ---------------------------------------------------------------------------
+// The «البحث الشامل» script — 6 steps across 3 acts (shamil_demo_tour.md)
+//
+// Runs on «محادثة تجريبية — البحث الشامل» only (`demo_key: "shamil"`), every
+// time it is opened, like the original. The chain: the document read as
+// sections · the threads drawn between them · the plan of 3 deep searches ·
+// the one merged report · the section chips that point back into the
+// document · try it with your own file.
+//
+// The engine walks the user through the pane (`onEnter`): only step 5 asks
+// for a click — open section 19, read it, close it — and every other step
+// reads and advances on «التالي».
+//
+// DATA COUPLING — the numbers in this copy are the fixture's, not computed:
+//   21 — sections in the attachment's map (WI-1, the decision PDF)
+//   7  — angles in the conversation's angle map («الخيوط»)
+//   3  — deep searches in the plan card (WI-3/4/5, merged into WI-6)
+//   19 — the section whose chip step 5 frames: `SHAMIL_FILE_CHIP_SECTION`,
+//        the ONE place it lives — the cta is built from it and
+//        `AgentSearchViewer` tags the chips with it.
+// Re-segment the file, re-map the angles or re-run the plan, and this copy
+// starts lying. The fixture ids themselves live in the backend only
+// (`demo_service.py`); this file never sees them.
+// ---------------------------------------------------------------------------
+
+/** The section number of the file-ref chip step 5 frames (DATA COUPLING above). */
+export const SHAMIL_FILE_CHIP_SECTION = 19;
+
+const ACT_SHAMIL_DOC = "المستند";
+const ACT_SHAMIL_SEARCH = "البحث الشامل";
+const ACT_SHAMIL_YOURS = "مستندك";
+
+export const SHAMIL_TOUR_STEPS: readonly TourStep[] = [
+  // --- المستند (2) ----------------------------------------------------------
+  {
+    key: "shamil-sections",
+    act: ACT_SHAMIL_DOC,
+    anchors: ["shamil-sections"],
+    stage: "workspace",
+    title: "الأقسام",
+    body: "قبل أي بحث، قرأ ريحان القرار وقسّمه إلى 21 قسماً: لكل قسم عنوانه، وصفحته، وصاحبه — المدعي أو الهيئة أو الدائرة. وكل ما يقوله ريحان بعد ذلك يُحال إلى قسم بعينه.",
+    onEnter: "open-attachment",
+    scrollBlock: "start",
+  },
+  {
+    key: "shamil-threads",
+    act: ACT_SHAMIL_DOC,
+    anchors: ["shamil-threads"],
+    stage: "workspace",
+    title: "الخيوط",
+    body: "ثم ربط ريحان الأقسام ببعضها في 7 خيوط. كل خيط حجّة تقوم على أقسام من القرار: ما يقوّي موقف موكلك وما يضعفه، والأرقام هي الأقسام التي يقوم عليها.",
+    onEnter: "show-threads",
+    scrollBlock: "start",
+  },
+
+  // --- البحث الشامل (2) -----------------------------------------------------
+  {
+    key: "shamil-plan",
+    act: ACT_SHAMIL_SEARCH,
+    anchors: ["shamil-plan-card"],
+    stage: "chat",
+    title: "خطة البحث",
+    body: "من الخيوط اقترح ريحان 3 أبحاث عميقة تعمل معاً، كل بحث على زاوية من القضية. وأنت تختار: الخطة كاملة، أو الأوفر، أو بحثاً عادياً.",
+    onEnter: "show-plan-card",
+  },
+  {
+    key: "shamil-board",
+    act: ACT_SHAMIL_SEARCH,
+    anchors: ["shamil-board"],
+    stage: "workspace",
+    title: "تقرير واحد: نقاط القوة والضعف",
+    body: "دمج ريحان الأبحاث الثلاثة في تقرير واحد: نقاط قوتك، ونقاط خصمك وما يجب الرد عليه، وقوة كل وجه. والأبحاث الثلاثة محفوظة أسفل التقرير، تفتح أيّاً منها.",
+    onEnter: "open-merged",
+    scrollBlock: "start",
+  },
+
+  // --- مستندك (2) -----------------------------------------------------------
+  {
+    key: "shamil-file-chip",
+    act: ACT_SHAMIL_YOURS,
+    anchors: ["shamil-file-chip"],
+    stage: "workspace",
+    title: "الربط بمستندك",
+    body: "كل رقم بهذا اللون قسم من مستندك أنت، لا من المكتبة. اضغطه ليفتح لك نص القسم كما ورد في القرار.",
+    cta: `جرّب اضغط ${SHAMIL_FILE_CHIP_SECTION}.`,
+    // The chip opens AgentSearchViewer's LOCAL popup state — no store beat —
+    // so the popup's own anchor is the only observable effect. The step ends
+    // when the user CLOSES the popup (X, Esc, outside click): press 19, read
+    // the section, close it → step 6. While it is open the tour steps aside.
+    advanceWhen: [{ kind: "dom", beat: "file-ref-dialog-dismissed" }],
+    hideWhile: "file-ref-dialog-open",
+    // Stalled: «التالي» opens the popup for the user and the step waits for
+    // its close like any other.
+    fallbackClick: "shamil-file-chip",
+    fallbackWaits: true,
+    onEnter: "focus-file-chip",
+  },
+  {
+    key: "shamil-composer",
+    act: ACT_SHAMIL_YOURS,
+    // The demo's disabled «+» twin (ChatInput's demo bar) — the same anchor
+    // the original script ends on.
+    anchors: ["composer-add"],
+    stage: "chat",
+    title: "جرّب بمستندك",
+    body: "أرفق حكمك أو أدلتك أو قراراتك من «+»، واطلب بحثاً شاملاً — يقرأها ريحان ويقسّمها ويستخرج خيوطها ثم يبحث فيها.",
+    note: "متاح في باقات الاحترافية، والاحترافية بلس، والقصوى.",
+    // Leaves the pane for the composer. Step 5 only ends once its popup is
+    // closed, so normally there is no dialog left; if one is open anyway
+    // (opened mid-step), it goes first and the pane after the settle gap.
+    onEnter: "return-to-chat",
+  },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Script selection
+// ---------------------------------------------------------------------------
+
+/** One script per demo conversation — keyed by the payload's `demo_key`. */
+export type TourScriptKey = DemoKey;
+
+export const TOUR_SCRIPTS: Readonly<Record<TourScriptKey, readonly TourStep[]>> = {
+  workspace: TOUR_STEPS,
+  shamil: SHAMIL_TOUR_STEPS,
+};
+
+/**
+ * The anchor whose presence says the demo's chat has painted — the auto-start
+ * waits for it. The original script's first anchor is in the chat; the
+ * «البحث الشامل» script's first anchor is in the pane, which its own step
+ * opens, so it waits for the plan card instead.
+ */
+export const TOUR_READY_ANCHOR: Readonly<Record<TourScriptKey, TourAnchorId>> = {
+  workspace: "artifact-chip",
+  shamil: "shamil-plan-card",
+};
+
+/** Accessible name of the coach-mark card, per script. */
+export const TOUR_ARIA_LABEL: Readonly<Record<TourScriptKey, string>> = {
+  workspace: "جولة المخرجات",
+  shamil: "جولة البحث الشامل",
+};
+
+/**
+ * Does the stall «التالي» advance after its fallback click? Yes, except on a
+ * `fallbackWaits` step whose click actually happened — that step now waits
+ * for its own condition (the popup the click opened, read and closed).
+ */
+export function stallAdvances(step: TourStep, fallbackClicked: boolean): boolean {
+  return !(step.fallbackWaits === true && fallbackClicked);
+}
+
+/** The script for a demo key; null (an ordinary conversation) has none. */
+export function tourScriptFor(
+  key: TourScriptKey | null | undefined,
+): readonly TourStep[] | null {
+  return key ? TOUR_SCRIPTS[key] : null;
+}
+
+// ---------------------------------------------------------------------------
 // Chrome copy
 // ---------------------------------------------------------------------------
 
 export const TOUR_UI = {
-  /** Accessible name of the coach-mark card. */
-  ariaLabel: "جولة المخرجات",
+  /** Accessible name of the original script's card — per script: `TOUR_ARIA_LABEL`. */
+  ariaLabel: TOUR_ARIA_LABEL.workspace,
   skip: "تخطّي الجولة",
   next: "التالي",
   finish: "تمام، فهمت",
