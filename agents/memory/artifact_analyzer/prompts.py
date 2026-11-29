@@ -19,6 +19,11 @@ said it could not establish. The [n] markers are its citations.
 kinds of source it searched and did not, and the sectors it was limited to. A report knows \
 only what its queries reached. When it says there is no record, that report's <asked> is \
 its only query.
+- A report marked <merged> is the merged answer of one «بحث شامل»: several searches run \
+together on the same message and reconciled into this one answer. Its <searched> holds the \
+queries of all of them, and <sources> what they kept. <settled> lists the contradictions \
+between them it settled: follow those decisions, and never quote a source for a side it \
+decided against. A point marked open="true" it left open, giving both positions.
 - <sources>: every source those searches kept, cited in a report or not. Each has a label \
 (S1), and the parenthesis after a title shows where a report cited it, for example \
 (R1[34]). You see a summary only.

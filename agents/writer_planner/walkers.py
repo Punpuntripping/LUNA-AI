@@ -25,6 +25,7 @@ from backend.app.services.references_service import fetch_item_references
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
 from shared.workspace.file_refs import has_file_tags, labelled_report_text
+from shared.workspace.merge_family import load_family_lines
 
 from .models import PlannerRole
 
@@ -309,6 +310,25 @@ async def build_analyzed_items_direct(
 
     attachment_bodies = await _attachment_bodies(selected_ids, wi_index, deps, role_assignments)
 
+    # A merged «بحث شامل» answer and the reports it merged, and the files a
+    # selected report cited: the writer reads that system line in the item's
+    # header (never in body_md). One conversation-scoped read of the reports and
+    # one of the selected reports' file refs, only when a report is selected;
+    # {} on any failure.
+    family: dict[str, str] = {}
+    selected_reports = [
+        i for i in selected_ids
+        if i in wi_index and str(wi_index[i].get("kind") or "") == "agent_search"
+    ]
+    if selected_reports:
+        family = await asyncio.to_thread(
+            load_family_lines,
+            deps.supabase,
+            user_id=str(getattr(deps, "user_id", "") or ""),
+            conversation_id=str(getattr(deps, "conversation_id", "") or ""),
+            report_ids=selected_reports,
+        )
+
     analyzed: list[AnalyzedItem] = []
     for item_id in selected_ids:
         wi = wi_index.get(item_id)
@@ -349,6 +369,7 @@ async def build_analyzed_items_direct(
                 word_count_after=word_count,
                 resolved_refs_md=resolved_refs_md,
                 doc_type=str(wi.get("doc_type") or ""),
+                family_line=family.get(item_id, ""),
             )
         )
 

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from shared.files import store as files_store
+from shared.workspace.merge_family import listing_lines, load_family_lines, with_family_line
 
 logger = logging.getLogger(__name__)
 
@@ -97,10 +98,12 @@ async def load_writer_planner_context(
         List of ``ArtifactSummaryView`` (newest first). Empty on DB error
         or empty conversation — never raises.
     """
-    # Files in their own table (my_files_phase2.md §C4).
+    # Files in their own table (my_files_phase2.md §C4). subtype + children mark
+    # a merged «بحث شامل» answer and its reports (shared/workspace/merge_family.py).
     columns = files_store.with_file_id(
         "item_id, kind, title, summary, word_count, created_at, wi_seq, "
-        "doc_type:metadata->>doc_type",
+        "doc_type:metadata->>doc_type, subtype:metadata->>subtype, "
+        "children:metadata->children",
         user_id=user_id, supabase=supabase,
     )
     try:
@@ -123,6 +126,23 @@ async def load_writer_planner_context(
 
     rows = getattr(result, "data", None) or []
     rows = files_store.overlay_files(supabase, rows, user_id=user_id)
+    # The system line (the «بحث شامل» relation, the files a report cited) goes
+    # FIRST in the summary, so the planner's 500-char cut keeps it. Under the
+    # limit these rows are every live item of the conversation, so they resolve
+    # every family; at the limit a report may be cut off, so read the families on
+    # their own. Either way one more read finds the listed reports' cited files.
+    if len(rows) < max(int(limit), 1):
+        lines = listing_lines(
+            supabase, rows, user_id=user_id, conversation_id=conversation_id, complete=True,
+        )
+    else:
+        lines = load_family_lines(
+            supabase, user_id=user_id, conversation_id=conversation_id,
+            report_ids=[
+                str(r.get("item_id")) for r in rows
+                if isinstance(r, dict) and r.get("item_id") and r.get("kind") == "agent_search"
+            ],
+        )
     views: list[ArtifactSummaryView] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -139,7 +159,9 @@ async def load_writer_planner_context(
                     item_id=str(row["item_id"]),
                     kind=str(row.get("kind") or ""),
                     title=str(row.get("title") or ""),
-                    summary=str(row.get("summary") or ""),
+                    summary=with_family_line(
+                        row.get("summary"), lines.get(str(row["item_id"]))
+                    ),
                     word_count=int(row.get("word_count") or 0),
                     created_at=str(row.get("created_at") or ""),
                     wi_seq=wi_seq,

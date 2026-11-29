@@ -78,6 +78,8 @@ NO_ATTACHMENT_CONTENT: dict[str, str] = {
     "backend/app/services/summary_sweeper.py": "contract (Phase 4): a second scan on user_files",
     "backend/app/services/workspace_context.py": "reads attachments but has no live caller (A2)",
     "shared/workspace/pinned_texts.py": "reads and writes the pinned_texts card only",
+    "shared/workspace/merge_family.py": "pointers only: agent_search wi_seq + metadata subtype/children; "
+                                        "a cited file's wi_seq / owner / deleted_at (the file-refs embed)",
     "scripts/backfill_compaction_summaries.py": "dev tool (A6) — update at contract",
     "scripts/build_judgment_slugs.py": "deep-search items only",
     "scripts/citation_pins_preview.py": "dev tool: item → file id only; the text is read from user_files",
@@ -158,7 +160,7 @@ _OVERLAY_CALL = re.compile(
 
 _CALL = re.compile(r"""\.table\(\s*["']workspace_items["']\s*\)""")
 _CONST = re.compile(r"""^\s*_?[A-Z_]*TABLE[A-Z_]*\s*(?::\s*\w+\s*)?=\s*["']workspace_items["']""", re.M)
-_EMBED = re.compile(r"""["'][^"'\n]*\bworkspace_items(?:!\w+)?\(""")
+_EMBED = re.compile(r"""["'][^"'\n]*\bworkspace_items(?:!\w+)*\(""")  # a hint and/or !inner
 _SKIP_PARTS = {"node_modules", ".venv", "__pycache__", "frontend", "mobile", ".git", "tests", "tests_ura", "eval"}
 
 

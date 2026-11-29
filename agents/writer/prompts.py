@@ -454,6 +454,11 @@ def _render_analyzed_item(
     # case_documents_forwarding.md D10). Attachments only; omitted when unknown.
     if ai.kind == "attachment" and ai.doc_type:
         attrs.append(f'doc_type="{_esc(ai.doc_type)}"')
+    # A merged «بحث شامل» answer or one of its reports, and/or the files a report
+    # cited (merge_family.py) — in the header, never in body_md, which the writer
+    # drafts from. Omitted otherwise.
+    if ai.family_line:
+        attrs.append(f'family="{_esc(ai.family_line)}"')
     attrs.append(f'need="{_esc(ai.need)}"')
     if extra_attrs:
         for k, v in extra_attrs.items():
@@ -464,6 +469,20 @@ def _render_analyzed_item(
 
 
 _PACKAGE_PREAMBLE_AR = "The following is the writing package prepared by the planner:"
+
+#: Printed under the preamble only when an item carries ``family``, so a package
+#: with no «بحث شامل» and no cited file renders as before. (``family`` also
+#: carries the line of a report that only cited files — one channel.)
+_MERGE_FAMILY_NOTE = (
+    "(Note: a `family` attribute is a system note, not part of the item. When it "
+    "names a «بحث شامل», the merged answer and the reports it merged are one search: "
+    "the merged answer already reconciles its reports — follow it where they differ, "
+    "take from a report only a detail the merged answer lacks, and never present them "
+    "as separate studies that agree. «استند إلى الملف WI-N» (or «الملفات …») in it "
+    "names the user's document(s) that report relied on — the attachment with that "
+    "`wi`, when it is in the package. Never copy the note, or the WI-N it names, into "
+    "the document.)"
+)
 
 
 def render_package_for_system_prompt(package: "WriterPackage") -> str:
@@ -488,6 +507,8 @@ def render_package_for_system_prompt(package: "WriterPackage") -> str:
     """
     lines: list[str] = []
     lines.append(_PACKAGE_PREAMBLE_AR)
+    if any(ai.family_line for ai in package.analyzed_items):
+        lines.append(_MERGE_FAMILY_NOTE)
     lines.append("<package>")
 
     # 0. <parties> — confirmed case parties (name + role), validated by the planner.

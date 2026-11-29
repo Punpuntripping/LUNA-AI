@@ -236,6 +236,60 @@ def _persist_summary(
 # ---------------------------------------------------------------------------
 
 
+def _merged_report_lines(supabase: SupabaseClient, row: dict, codec) -> list[str]:
+    """The titles (WI order) of the reports a merged «بحث شامل» answer merges, else ``[]``.
+
+    The merged item (``metadata.subtype='extended_synthesis'``) lists its reports'
+    item ids in ``metadata.children`` (``extended_merger/publisher.py``); the
+    summarizer is told which reports it merges so it summarizes the answer as
+    their merged answer. Titles only, never ``WI-n``: the relation with its WI
+    numbers is the code-written line (``shared/workspace/merge_family.py``), which
+    stays current when a report is deleted — a stored summary would not, and the
+    searches read summaries without knowing any WI. Reports deleted since, or
+    with no ``wi_seq`` or title, are left out. The titles are stored real →
+    encoded like the item's own title. One read, scoped to the row's user and
+    conversation; any failure = ``[]`` (summary as before).
+    """
+    from shared.workspace.merge_family import families_from_rows, is_merged
+
+    if not is_merged(row):
+        return []
+    user_id = str(row.get("user_id") or "")
+    conversation_id = str(row.get("conversation_id") or "")
+    children = (row.get("metadata") or {}).get("children") or []
+    if not (user_id and conversation_id and isinstance(children, list) and children):
+        return []
+    try:
+        data = (
+            supabase.table("workspace_items")
+            .select("item_id, wi_seq, title")
+            .in_("item_id", [str(c) for c in children])
+            .eq("user_id", user_id)
+            .eq("conversation_id", conversation_id)
+            .is_("deleted_at", "null")
+            .execute()
+            .data
+        ) or []
+    except Exception as exc:  # noqa: BLE001 — the relation is never worth the summary
+        logger.warning(
+            "summarize_workspace_item: merged reports load failed for item_id=%s: %s",
+            row.get("item_id"), exc,
+        )
+        return []
+    rows = [r for r in data if isinstance(r, dict)]
+    families = families_from_rows([row, *rows])
+    if not families:
+        return []
+    fam = families[0]
+    titles = {str(r.get("item_id")): str(r.get("title") or "").strip() for r in rows}
+    lines: list[str] = []
+    for _seq, cid in sorted(zip(fam.child_seqs, fam.child_ids)):
+        title = _enc(codec, titles.get(cid, ""))
+        if title:
+            lines.append(title)
+    return lines
+
+
 def _load_conversation_context(
     supabase: SupabaseClient,
     conversation_id: str,
@@ -660,6 +714,9 @@ async def summarize_workspace_item(
             # the LLM call.
             _enc_describe = _enc(_codec, str(row.get("describe_query") or ""))
             _enc_title = _enc(_codec, str(row.get("title") or ""))
+            # A merged «بحث شامل» answer names the reports it merges (encoded
+            # titles, so they join the persist below). [] for every other item.
+            _merged_reports = _merged_report_lines(supabase, row, _codec)
             if _codec is not None and _user_id:
                 from backend.app.services.masking_service import persist_new_mappings
                 persist_new_mappings(supabase, _user_id, _codec)
@@ -671,6 +728,7 @@ async def summarize_workspace_item(
                         content_md=content_md,
                         title=_enc_title,
                         kind=kind,
+                        merged_reports=_merged_reports,
                     ),
                     build_artifact_summary_deps(),
                 )

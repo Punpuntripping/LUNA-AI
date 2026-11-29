@@ -101,6 +101,12 @@ jobs:
             agents/tests/test_search_publish_gaps.py \
             agents/tests/test_artifact_analyzer.py \
             agents/tests/test_artifact_analyzer_full_text.py \
+            agents/tests/test_artifact_analyzer_merge_family.py \
+            agents/tests/test_merge_family_listings.py \
+            agents/tests/test_merge_family_followups.py \
+            agents/writer_planner/tests/test_merge_family_writer.py \
+            agents/writer_planner/tests/test_attached_listed_once.py \
+            agents/memory/artifact_summarizer/tests/test_merged_summary_input.py \
             agents/tests/test_reading_corrections.py \
             agents/tests/test_reply_guard.py \
             agents/tests/test_prior_report_reply.py \

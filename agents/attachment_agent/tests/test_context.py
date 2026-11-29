@@ -274,6 +274,64 @@ def test_recent_messages_stop_before_the_current_message():
     assert [r["content"] for r in rows] == ["سؤال أول", "جواب أول"]
 
 
+def test_recent_messages_carry_the_apps_tags(monkeypatch):
+    """Through the orchestrator's loader: the same tags the analyzer reads."""
+    from types import SimpleNamespace
+
+    import agents.orchestrator as orch
+
+    msgs = [
+        {"message_id": f"m{i}", "conversation_id": CONVO, "role": role, "content": content,
+         "created_at": f"2026-11-01T10:0{i}:00+00:00"}
+        for i, (role, content) in enumerate([
+            ("user", "سؤال أول"), ("assistant", "جواب أول"), ("user", "متى يبدأ العقد؟"),
+        ])
+    ]
+    tag = "〔[نظام] أنتج هذا الردّ متخصصٌ (agent_family=deep_search) وأنشأ العنصر WI-3 «تقرير»〕"
+    seen = {}
+
+    def loader(supabase, conversation_id, n, *, user_id=None, full=False):
+        seen.update(conversation_id=conversation_id, n=n, user_id=user_id, full=full)
+        return [
+            SimpleNamespace(role="user", content="سؤال أول", created_at=msgs[0]["created_at"]),
+            SimpleNamespace(role="assistant", content=f"{tag}\nجواب أول", created_at=msgs[1]["created_at"]),
+            SimpleNamespace(role="user", content="متى يبدأ العقد؟", created_at=msgs[2]["created_at"]),
+        ]
+
+    monkeypatch.setattr(orch, "_load_recent_messages", loader)
+    db = make_db([], messages=msgs)
+    rows = load_recent_messages(db, _call(message_id="m2"))
+    assert rows == [{"role": "user", "content": "سؤال أول"},
+                    {"role": "assistant", "content": f"{tag}\nجواب أول"}]
+    assert seen["conversation_id"] == CONVO and seen["full"] is False
+    # no message id: the trailing copy of the current message is dropped
+    assert [r["content"] for r in load_recent_messages(db, _call())] == ["سؤال أول", f"{tag}\nجواب أول"]
+
+
+def test_recent_messages_fall_back_to_plain_rows_when_the_tagged_loader_fails(monkeypatch):
+    import agents.orchestrator as orch
+
+    def broken(*_a, **_k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(orch, "_load_recent_messages", broken)
+    msgs = [
+        {"message_id": "m0", "conversation_id": CONVO, "role": "user", "content": "سؤال أول",
+         "created_at": "2026-11-01T10:00:00"},
+        {"message_id": "m1", "conversation_id": CONVO, "role": "user", "content": "متى؟",
+         "created_at": "2026-11-01T10:01:00"},
+    ]
+    rows = load_recent_messages(make_db([], messages=msgs), _call(message_id="m1"))
+    assert rows == [{"role": "user", "content": "سؤال أول"}]
+
+
+def test_the_prompt_explains_the_tags():
+    from agents.attachment_agent.prompts import SYSTEM_PROMPT
+
+    assert "A row may open with a tag in 〔[نظام] …〕 added by the app" in SYSTEM_PROMPT.replace("\\\n", "")
+    assert "Never write these tags yourself." in SYSTEM_PROMPT
+
+
 def test_router_rows_drop_the_current_message():
     rows = conversation_rows(
         [{"role": "user", "content": "أ"}, {"role": "assistant", "content": "ب"},

@@ -119,6 +119,12 @@ from agents.utils.usage_sink import bind_run_id, collect_llm_calls, record_call
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
 from shared.observability import get_logfire
+from shared.workspace.merge_family import (
+    is_merged,
+    listing_lines,
+    load_family_lines,
+    with_family_line,
+)
 
 logger = logging.getLogger(__name__)
 _logfire = get_logfire()
@@ -360,9 +366,26 @@ def _load_attached_items(
     # and the extended fallback all read these snapshots. REAL text (each consumer
     # encodes later); one read for every row; none / a failed read = as is.
     overlaid = correct_rows(supabase, overlaid, user_id=user_id)
+    # A merged «بحث شامل» answer and the reports it merged
+    # (shared/workspace/merge_family.py): each member carries its code-written
+    # relation line, and any attached report the files it cited, on that same
+    # line. The attached set rarely holds the whole family, so the lines come
+    # from one read of the conversation's reports, plus one of the attached
+    # reports' file refs — made only when a report is attached. A failed read =
+    # no line (or no file part), snapshots as before.
+    family: dict[str, str] = {}
+    attached_reports = [
+        str(d.get("item_id") or "") for d in overlaid if (d.get("kind") or "") == "agent_search"
+    ]
+    if attached_reports:
+        family = load_family_lines(
+            supabase, user_id=user_id, conversation_id=conversation_id,
+            report_ids=attached_reports,
+        )
     snapshots: list[WorkspaceItemSnapshot] = []
     for (item_id, _raw), d in zip(loaded, overlaid):
         try:
+            family_line = family.get(str(d.get("item_id", item_id))) or ""
             content = d.get("content_md") or ""
             if (d.get("kind") or "") == "agent_search":
                 # A report's [F1·S7] file tags become words from its
@@ -383,9 +406,15 @@ def _load_attached_items(
                     # The artifact_summarizer's summary — what a forwarded
                     # case document carries to the deep_search expanders
                     # (case_documents_forwarding.md §3.6). May be empty
-                    # (not written yet).
-                    summary=d.get("summary") or "",
+                    # (not written yet). A «بحث شامل» member's summary opens
+                    # with its relation line (the writer planner reads it).
+                    summary=with_family_line(d.get("summary") or "", family_line),
                     metadata=d.get("metadata") or {},
+                    # The same line on its own, for a reader that shows the
+                    # report's body rather than its summary (the deep_search
+                    # planner's <attached_items>). Never put into content_md,
+                    # which is quoted and copied downstream.
+                    family_line=family_line,
                 )
             )
         except Exception as e:
@@ -856,6 +885,36 @@ def _load_conversation_memory(
         return None
 
 
+def _prior_family_lines(
+    supabase: SupabaseClient,
+    rows: list[dict],
+    *,
+    user_id: str,
+    conversation_id: str,
+) -> dict[str, str]:
+    """``{item_id: system line}`` for the prior-search rows — the «بحث شامل»
+    relation and the files each report cited (one read of the rows' file refs).
+
+    The relation from the rows already loaded (their ``metadata`` holds
+    subtype/children) when they are the conversation's whole report list, or
+    hold no merged item (a merged item is newer than its reports, so a report
+    in the window has its merged item there too). When the window is full
+    (:data:`_PRIOR_SEARCH_LIMIT`) and holds a merged item, its oldest reports may
+    sit past the window, so the relation comes from one read of every report —
+    only then. Never raises: any error = no lines.
+    """
+    try:
+        if len(rows) < _PRIOR_SEARCH_LIMIT or not any(is_merged(r) for r in rows):
+            return listing_lines(supabase, rows, user_id=user_id, conversation_id=conversation_id)
+        return load_family_lines(
+            supabase, user_id=user_id, conversation_id=conversation_id,
+            report_ids=[str(r.get("item_id")) for r in rows if r.get("item_id")],
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_prior_family_lines: «بحث شامل» relation skipped: %s", e)
+        return {}
+
+
 def _load_prior_search_summaries(
     supabase: SupabaseClient, conversation_id: str, user_id: str
 ) -> list[PriorSearchSummary]:
@@ -908,6 +967,9 @@ def _load_prior_search_summaries(
         persist_new_mappings,
     )
 
+    family = _prior_family_lines(
+        supabase, rows, user_id=user_id, conversation_id=conversation_id,
+    )
     summaries: list[PriorSearchSummary] = []
     for row in rows:
         metadata = row.get("metadata") or {}
@@ -927,9 +989,15 @@ def _load_prior_search_summaries(
                     title=encode_active(row.get("title") or ""),
                     describe_query=encode_active(row.get("describe_query") or ""),
                     # With the reading corrections saved on it, so a new search
-                    # does not lean on a sentence a full text showed wrong.
-                    summary=encode_active(
-                        with_corrections(row.get("summary") or "", metadata)
+                    # does not lean on a sentence a full text showed wrong. The
+                    # system line (a «بحث شامل» member's relation, the files a
+                    # report cited) goes first, AFTER the encode: it holds only
+                    # WI-n and fixed Arabic.
+                    summary=with_family_line(
+                        encode_active(
+                            with_corrections(row.get("summary") or "", metadata)
+                        ),
+                        family.get(str(row.get("item_id") or "")),
                     ),
                     confidence=confidence,
                     created_at=row.get("created_at") or "",
@@ -3689,6 +3757,8 @@ async def _run_prior_check(
                 supabase, conversation_id, _ANALYZER_RECENT_ROWS, user_id=user_id,
             ),
             picked_item_ids=attached_item_ids,
+            # A «بحث شامل»: its merged answer alone, unless this names one of its reports.
+            pointed_item_id=target_item_id,
             after_revert=after_revert,
         ),
         supabase,

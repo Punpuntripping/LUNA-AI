@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 from agents.memory.angle_mapper.refs import parse_ref
@@ -342,12 +343,17 @@ def load_recent_messages(
         logger.warning("attachment_agent: recent messages failed (%s)", type(exc).__name__)
         return []
     rows.reverse()
+    cutoff = ""
     if call.message_id:
         current = next(
             (i for i, r in enumerate(rows) if str(r.get("message_id")) == str(call.message_id)), None,
         )
         if current is not None:
+            cutoff = str(rows[current].get("created_at") or "")
             rows = rows[:current]
+    tagged = _tagged_rows(supabase, call, n, cutoff)
+    if tagged is not None:
+        return tagged
     encode = turn_encoder()
     out = [
         {
@@ -357,6 +363,51 @@ def load_recent_messages(
         for r in rows if (r.get("content") or "").strip()
     ]
     return conversation_rows(out, call.user_message, n)
+
+
+def _tagged_rows(
+    supabase: Any, call: AttachmentAgentCall, n: int, cutoff: str,
+) -> list[dict] | None:
+    """The rows as the artifact_analyzer and the planners read them, with the app's
+    system tags: which agent produced a reply and which WI it created, the files
+    attached to a message, the quotes behind an earlier answer, the chips offered.
+
+    Through the orchestrator's own loader (one place builds these tags), imported
+    here at call time only — at import time it would be heavy and circular. Rows
+    from ``cutoff`` (the current message's ``created_at``) on are left out; with no
+    cutoff, the trailing copy of the current message is. Encoded by that loader.
+    ``None`` when it cannot run: the caller falls back to the plain rows.
+    """
+    try:
+        from agents.orchestrator import _load_recent_messages
+
+        snapshots = _load_recent_messages(
+            supabase, call.conversation_id, n + _MESSAGE_FETCH_BUFFER, user_id=call.user_id or None,
+        )
+    except Exception as exc:  # noqa: BLE001 — the plain rows are still a valid input
+        logger.warning("attachment_agent: tagged history failed (%s)", type(exc).__name__)
+        return None
+    if not snapshots:
+        return None
+    if cutoff:
+        snapshots = [s for s in snapshots if _before(getattr(s, "created_at", ""), cutoff)]
+    out = [
+        {"role": str(getattr(s, "role", "") or "user"), "content": str(getattr(s, "content", "") or "")}
+        for s in snapshots
+    ]
+    if not cutoff and out and out[-1]["role"] == "user":
+        current = _enc(turn_encoder(), call.user_message).strip()
+        if current and out[-1]["content"].strip().endswith(current):
+            out = out[:-1]
+    return out[-n:]
+
+
+def _before(created_at: Any, cutoff: str) -> bool:
+    """``created_at`` earlier than ``cutoff`` (both as the DB writes them)."""
+    try:
+        return datetime.fromisoformat(str(created_at)) < datetime.fromisoformat(cutoff)
+    except (TypeError, ValueError):
+        return str(created_at or "") < cutoff
 
 
 def recent_messages(supabase: Any, call: AttachmentAgentCall) -> list[dict]:

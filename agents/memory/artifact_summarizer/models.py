@@ -8,7 +8,7 @@ re-reading the full ``content_md``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field, field_validator
@@ -36,6 +36,11 @@ class ArtifactSummaryInput:
     content_md: str
     title: str
     kind: str = "agent_search"
+    #: Only for a merged «بحث شامل» answer (``metadata.subtype='extended_synthesis'``):
+    #: the title of each report it merged (never its WI-n), in WI order
+    #: (``agents.memory.summarize._merged_report_lines``). Empty for every other item,
+    #: and then the user message is byte-identical to before.
+    merged_reports: list[str] = field(default_factory=list)
 
 
 class ArtifactSummaryLLMOutput(BaseModel):

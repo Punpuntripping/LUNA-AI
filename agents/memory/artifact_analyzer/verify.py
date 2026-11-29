@@ -243,7 +243,8 @@ def _corrected(
 def _searched_queries(deps: AnalyzerDeps) -> set[str]:
     """Every query the prior searches ran, as the model saw them.
 
-    A search with no record of its queries has only the question it answered.
+    A search with no record of its queries has only the question it answered. A
+    merged «بحث شامل» answer's are its reports' queries (``context._joined_scope``).
     """
     found: set[str] = set()
     for report in deps.reports.values():

@@ -77,6 +77,7 @@ async def handle_artifact_summary_turn(
             title=input.title,
             kind=input.kind,
             content_md=content_md,
+            merged_reports=list(getattr(input, "merged_reports", None) or []),
         )
 
         agent = create_artifact_summarizer()

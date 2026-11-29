@@ -236,6 +236,12 @@ class WorkspaceItemSnapshot(BaseModel):
     word_count: int = 0
     metadata: dict = Field(default_factory=dict)
     wi_seq: int | None = None
+    # A merged «بحث شامل» answer or one of the reports it merged, and/or a
+    # report that cited the user's files: its code-written system line
+    # (shared/workspace/merge_family.py), set by
+    # ``orchestrator._load_attached_items``; "" for every other item. It holds
+    # only WI-n and fixed Arabic, so no encoding applies.
+    family_line: str = ""
 
 
 class MajorAgentInput(BaseModel):

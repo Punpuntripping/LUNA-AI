@@ -1183,6 +1183,8 @@ def _build_candidate_context_blocks(
     # NEVER the full content_md or original references. When summary is empty
     # (e.g. async trigger hasn't fired yet), render only the other three rows.
     if deps.prior_searches:
+        from shared.workspace.merge_family import strip_family_line
+
         rendered = []
         for ps in deps.prior_searches:
             lines = [
@@ -1190,8 +1192,12 @@ def _build_candidate_context_blocks(
                 f"  السؤال: {ps.describe_query}",
                 f"  الثقة: {ps.confidence}",
             ]
-            if ps.summary:
-                lines.append(f"  الخلاصة: {ps.summary}")
+            # The system line (the «بحث شامل» relation, the cited files) names
+            # WI-n, which the searches never see — it is for the planner /
+            # responder only (merge_family.py).
+            summary = strip_family_line(ps.summary)
+            if summary:
+                lines.append(f"  الخلاصة: {summary}")
             rendered.append("\n".join(lines))
         candidates["prior_search_lessons"] = ContextBlock(
             label="prior_search_lessons",

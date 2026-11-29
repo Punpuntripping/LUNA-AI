@@ -18,6 +18,20 @@ explicit output-language guard in the prompt). Four load-bearing ideas:
 """
 from __future__ import annotations
 
+from shared.workspace.merge_family import LINE_OPENINGS, strip_family_line
+
+#: Follows ``<workspace_items>`` only when a summary opens with a system line
+#: (``shared/workspace/merge_family.py``), so a conversation without one renders
+#: exactly as before.
+_SYSTEM_LINE_NOTE = (
+    "(Note: a summary that opens with 〔[نظام] …〕 was written by the system, not by "
+    "the item. 〔[نظام] «بحث شامل»: …〕 and 〔[نظام] تقرير من «بحث شامل»: …〕 mark one "
+    "«بحث شامل»: the merged answer and the reports it merged are one search, and the "
+    "merged answer is its final answer. «استند إلى الملف WI-n» names the user's file "
+    "a report relied on. Use this to describe the items; never copy these markers "
+    "into your summary.)"
+)
+
 
 # Per-message body clip. A 10k-token threshold at fraction 0.60 means ~6k
 # tokens of messages in the worst normal case, which is fine — this exists so
@@ -124,7 +138,13 @@ def _render_items(workspace_items: list[dict] | None) -> str:
         doc_type = str(item.get("doc_type") or "").strip()
         kind_label = f"{kind}, {doc_type}" if doc_type else kind
         line = f"- WI-{seq} ({kind_label}) — {title}"
-        summary = _clip(str(item.get("summary") or ""), _MAX_ITEM_SUMMARY_CHARS)
+        raw = str(item.get("summary") or "").strip()
+        body = strip_family_line(raw)
+        # The system line is not part of the item's summary: it is kept whole and
+        # the clip applies to the summary after it.
+        system_line = raw[: len(raw) - len(body)].strip() if body != raw else ""
+        summary = _clip(body, _MAX_ITEM_SUMMARY_CHARS)
+        summary = "\n".join(p for p in (system_line, summary) if p)
         if summary:
             # Indent so the item's own summary reads as subordinate to its row.
             line += "\n  " + summary.replace("\n", "\n  ")
@@ -178,7 +198,13 @@ def build_user_message(
         f"{prior or '(none — this is the first compaction of this conversation)'}\n"
         "</prior_summary>"
     )
-    parts.append(f"<workspace_items>\n{_render_items(workspace_items)}\n</workspace_items>")
+    items = _render_items(workspace_items)
+    parts.append(f"<workspace_items>\n{items}\n</workspace_items>")
+    if any(
+        isinstance(i, dict) and str(i.get("summary") or "").strip().startswith(LINE_OPENINGS)
+        for i in workspace_items or []
+    ):
+        parts.append(_SYSTEM_LINE_NOTE)
     parts.append(f"<messages>\n{_render_messages(messages)}\n</messages>")
 
     return "\n\n".join(parts)

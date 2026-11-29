@@ -7,6 +7,11 @@ what a report cited, while the search result still holds everything the reranker
 kept. Sources the reranker dropped (``ura_json.dropped``) are deliberately not
 read.
 
+A merged «بحث شامل» answer has no search result of its own. It is read alone,
+standing for the reports it merged (``shared/workspace/merge_family.py``): their
+searches are its search and the sources they kept its sources. The reports
+themselves are not read.
+
 Service-role client: the ``user_id`` filters here are load-bearing.
 """
 from __future__ import annotations
@@ -24,6 +29,7 @@ from agents.deep_search_v4.ura.services_unfold import build_service_aggregator_c
 from agents.utils.reading_corrections import entries_of, render_block
 from backend.app.services.masking_service import encode_active
 from shared.workspace.file_refs import labelled_report_text
+from shared.workspace.merge_family import families_from_rows
 from shared.library.supersession import (
     aggregator_status,
     load_supersessions,
@@ -71,16 +77,95 @@ def _esc(value: object) -> str:
     return html.escape(str(value or ""), quote=False)
 
 
+Unit = tuple[Mapping[str, Any], ...]
+
+
+def report_units(rows_newest_first: Sequence[Mapping[str, Any]]) -> list[Unit]:
+    """Each «بحث شامل» is one unit, every other report its own, newest member first.
+
+    A family's unit is its merged answer, then the reports it merged in the
+    merger's order (``Family.child_ids``); only the merged answer is read, the
+    reports lend it their search results. Only reports in ``rows_newest_first``
+    count, so a merged answer whose reports are gone, or a cut-off that leaves the
+    merged answer out, reads as ordinary reports. A report two merged answers list
+    (not produced today) stays with the newest one.
+    """
+    rows = [r for r in rows_newest_first if r.get("item_id")]
+    by_id = {str(r["item_id"]): r for r in rows}
+    owner: dict[str, str] = {}  # member item_id → its merged answer's item_id
+    members: dict[str, tuple[str, ...]] = {}
+    for family in families_from_rows(rows):  # rows order: the newest merged answer first
+        if family.merged_id in owner:
+            continue
+        kids = tuple(c for c in family.child_ids if c not in owner and c not in members)
+        if not kids:
+            continue
+        members[family.merged_id] = (family.merged_id, *kids)
+        for member in members[family.merged_id]:
+            owner[member] = family.merged_id
+    units: list[Unit] = []
+    placed: set[str] = set()
+    for row in rows:
+        head = owner.get(str(row["item_id"]))
+        if head is None:
+            units.append((row,))
+        elif head not in placed:
+            placed.add(head)
+            units.append(tuple(by_id[m] for m in members[head]))
+    return units
+
+
+def select_units(
+    rows_newest_first: Sequence[Mapping[str, Any]],
+    picked_item_ids: Iterable[str],
+    pointed_item_id: str | None = None,
+) -> list[Unit]:
+    """All units up to the limit; above it the picked ones, else the newest.
+
+    A «بحث شامل» is read by its merged answer alone. When the user points at one
+    of its reports — the router picked it, or names it as ``target_wi`` — that
+    report is read on its own instead, and the merged answer only when it is
+    picked or named too.
+    """
+    wanted = {str(i) for i in picked_item_ids}
+    pointed = wanted | ({str(pointed_item_id)} if pointed_item_id else set())
+    units: list[Unit] = []
+    for unit in report_units(rows_newest_first):
+        head, *kids = unit
+        shown = [k for k in kids if str(k["item_id"]) in pointed]
+        if not shown:
+            units.append(unit)
+            continue
+        if str(head["item_id"]) in pointed:
+            units.append(unit)
+        units.extend((kid,) for kid in shown)
+        wanted.update(str(k["item_id"]) for k in shown)
+    if len(units) <= MAX_REPORTS_WITHOUT_PICK:
+        return units
+    chosen = [u for u in units if any(str(r.get("item_id")) in wanted for r in u)]
+    return chosen or units[:MAX_REPORTS_WITHOUT_PICK]
+
+
 def select_reports(
     rows_newest_first: Sequence[Mapping[str, Any]],
     picked_item_ids: Iterable[str],
+    pointed_item_id: str | None = None,
 ) -> list[Mapping[str, Any]]:
-    """All reports up to the limit; above it the picks, else the newest."""
-    if len(rows_newest_first) <= MAX_REPORTS_WITHOUT_PICK:
-        return list(rows_newest_first)
-    wanted = {str(i) for i in picked_item_ids}
-    chosen = [r for r in rows_newest_first if str(r.get("item_id")) in wanted]
-    return chosen or list(rows_newest_first[:MAX_REPORTS_WITHOUT_PICK])
+    """The reports read: one per unit, a «بحث شامل» by its merged answer alone."""
+    return [unit[0] for unit in select_units(rows_newest_first, picked_item_ids, pointed_item_id)]
+
+
+def _settled(metadata: Mapping[str, Any]) -> list[tuple[str, str, bool]]:
+    """The contradictions a merged answer settled. Stored real, so encoded here."""
+    out: list[tuple[str, str, bool]] = []
+    for entry in metadata.get("resolved") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        topic = str(entry.get("topic") or "").strip()
+        decision = str(entry.get("decision") or "").strip()
+        if topic or decision:
+            out.append((encode_active(topic), encode_active(decision), entry.get("settled") is not False))
+    return out
 
 
 def load_reports(supabase: Any, call: AnalyzerCall) -> list[ReportRow]:
@@ -95,15 +180,25 @@ def load_reports(supabase: Any, call: AnalyzerCall) -> list[ReportRow]:
     if call.reports_before:
         query = query.lt("created_at", call.reports_before)
     rows = query.order("created_at", desc=True).execute().data or []
-    chosen = select_reports(rows, call.picked_item_ids)
-    uras = _load_uras(supabase, [str(r["item_id"]) for r in chosen], call.user_id)
+    units = select_units(rows, call.picked_item_ids, call.pointed_item_id)
+    # A merged answer's reports are not read; their search results are its own.
+    uras = _load_uras(
+        supabase, [str(r["item_id"]) for unit in units for r in unit], call.user_id,
+    )
 
     reports: list[ReportRow] = []
-    for i, row in enumerate(chosen, start=1):
+    for i, (row, *kids) in enumerate(units, start=1):
+        item_id = str(row["item_id"])
         metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
         confidence = metadata.get("confidence")
         gaps = metadata.get("gaps")
-        ura = uras.get(str(row["item_id"])) or {}
+        if kids:
+            kid_uras = [uras.get(str(k["item_id"])) or {} for k in kids]
+            ura = _joined_ura(kid_uras)
+            searched = _joined_scope(kid_uras)
+        else:
+            ura = uras.get(item_id) or {}
+            searched = search_scope(ura)
         saved = entries_of(metadata)
         reports.append(ReportRow(
             label=f"R{i}",
@@ -120,12 +215,44 @@ def load_reports(supabase: Any, call: AnalyzerCall) -> list[ReportRow]:
             confidence=confidence if confidence in ("high", "medium", "low") else "medium",
             gaps=[encode_active(str(g)) for g in gaps] if isinstance(gaps, list) else [],
             summary=encode_active(row.get("summary") or ""),
-            searched=search_scope(ura),
+            searched=searched,
             ura=ura,
             corrections=encode_active(render_block(saved)),
             corrected_texts=[encode_active(str(e["report_text"])) for e in saved],
+            merged_searches=len(kids),
+            settled=_settled(metadata) if kids else [],
         ))
     return reports
+
+
+def _joined_ura(uras: Sequence[Mapping[str, Any]]) -> dict:
+    """The sources several searches kept, as one search result: high before medium,
+    each source once, in the merger's order of the searches."""
+    seen: set[str] = set()
+    joined: dict[str, list] = {"high_results": [], "medium_results": []}
+    for key, out in joined.items():
+        for ura in uras:
+            for row in ura.get(key) or []:
+                ref_id = str(row.get("ref_id") or "")
+                if ref_id and ref_id not in seen:
+                    seen.add(ref_id)
+                    out.append(row)
+    return joined
+
+
+def _joined_scope(uras: Sequence[Mapping[str, Any]]) -> SearchScope | None:
+    """What several searches looked for, as one: every query once, a kind of source
+    searched when any of them searched it. None when none left a record."""
+    scopes = [s for s in (search_scope(u) for u in uras) if s is not None]
+    if not scopes:
+        return None
+    searched_in = {label for s in scopes for label in s.searched_in}
+    return SearchScope(
+        queries=list(dict.fromkeys(q for s in scopes for q in s.queries)),
+        searched_in=[label for _, _, label in _SEARCH_GROUPS if label in searched_in],
+        not_searched_in=[label for _, _, label in _SEARCH_GROUPS if label not in searched_in],
+        sectors=list(dict.fromkeys(sector for s in scopes for sector in s.sectors)),
+    )
 
 
 def _load_uras(supabase: Any, item_ids: list[str], user_id: str) -> dict[str, dict]:
@@ -508,6 +635,29 @@ def _render_searched(scope: SearchScope | None) -> str:
     return "\n".join(lines)
 
 
+def _render_merged(report: ReportRow) -> str:
+    """How many searches a «بحث شامل»'s merged answer joins. "" for any other report."""
+    if not report.merged_searches:
+        return ""
+    return f'<merged searches="{report.merged_searches}"/>\n'
+
+
+def _render_settled(report: ReportRow) -> str:
+    """The contradictions a merged answer settled, or left open with both positions."""
+    if not report.settled:
+        return ""
+    lines = ["<settled>"]
+    for topic, decision, settled in report.settled:
+        attr = "" if settled else ' open="true"'
+        parts = "".join(
+            f"<{tag}>{_esc(text)}</{tag}>"
+            for tag, text in (("topic", topic), ("decision", decision)) if text
+        )
+        lines.append(f"  <point{attr}>{parts}</point>")
+    lines.append("</settled>")
+    return "\n".join(lines) + "\n"
+
+
 def _render_report(report: ReportRow) -> str:
     # Reports published before gaps were saved carry them in their summary.
     if report.gaps:
@@ -519,10 +669,12 @@ def _render_report(report: ReportRow) -> str:
     return (
         f'<report label="{report.label}" confidence="{report.confidence}">\n'
         f"<title>{_esc(report.title)}</title>\n"
+        f"{_render_merged(report)}"
         f"<asked>{_esc(report.describe_query)}</asked>\n"
         f"{_render_searched(report.searched)}\n"
         f"<content_md>\n{_esc(report.content_md)}\n</content_md>\n"
         f"<gaps>\n{gaps}\n</gaps>\n"
+        f"{_render_settled(report)}"
         f"{_render_corrections(report)}"
         f"</report>"
     )
