@@ -9,8 +9,9 @@ import { useTheme } from "@/theme/ThemeProvider";
 import { openInBrowser } from "./exits";
 import type { SourceRow } from "./source-rows";
 
-/** One row of a revealed source (see `sourceRows`). */
-export function SourceRowView({ row }: { row: SourceRow }) {
+/** One row of a revealed source (see `sourceRows`). `onOpenLink`: the
+ *  provenance links (default: the in-app browser; SourceSheet closes first). */
+export function SourceRowView({ row, onOpenLink = openInBrowser }: { row: SourceRow; onOpenLink?: (url: string) => void }) {
   const { colours, radius } = useTheme();
 
   switch (row.kind) {
@@ -64,7 +65,7 @@ export function SourceRowView({ row }: { row: SourceRow }) {
           {row.links.length > 0 ? (
             <View style={styles.links}>
               {row.links.map((l) => (
-                <ActionChip key={l.href} label={l.title} variant="ghost" onPress={() => openInBrowser(l.href)} />
+                <ActionChip key={l.href} label={l.title} variant="ghost" onPress={() => onOpenLink(l.href)} />
               ))}
             </View>
           ) : null}

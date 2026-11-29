@@ -1,14 +1,13 @@
 import { router } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
-import { Animated, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Animated, Pressable, StyleSheet, View } from "react-native";
 
 import { FILE_REFS_AR, stripMarkdownImages, type FileRefRow } from "@contracts";
 
-import { Sheet } from "@/components/ActionSheet";
 import { AppText } from "@/components/AppText";
 import { Icon } from "@/components/Icon";
-import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/markdown/Markdown";
+import { ScrollSheet } from "@/components/ScrollSheet";
 import { libraryFileHref } from "@/files/hrefs";
 import { isFileRefGone, useFileRefSection } from "@/files/use-files";
 import { modalCoordinator } from "@/lib/modal-coordinator";
@@ -27,13 +26,10 @@ export interface FileRefSectionSheetProps {
    * «افتح الملف» — runs once this sheet has closed and its Modal has settled.
    * Default: push the file in «الملفات» (`libraryFileHref`). A host inside the
    * ArtifactSheet passes its own, to save the list's scroll first (`onLeave`)
-   * exactly as it does before opening a source.
+   * exactly as it does before a child report.
    */
   onOpenFile?: (filesItemId: string) => void;
 }
-
-/** Web `max-h-[85dvh]`. */
-const MAX_HEIGHT_RATIO = 0.85;
 
 function openInFiles(filesItemId: string) {
   router.push(libraryFileHref(filesItemId));
@@ -41,18 +37,18 @@ function openInFiles(filesItemId: string) {
 
 /**
  * The sheet of a file ref (port of the web's FileRefSectionDialog.tsx — a
- * bottom sheet where the web shows a dialog): title = the section's
+ * ScrollSheet where the web shows a dialog: 50%–70% of the screen, title and
+ * «×» pinned above, «تراجع» below — owner 2026-11-29): title = the section's
  * description, then the document, «القسم 7», pages, owner, «قدّمه», and the
- * section's text from its top (no highlight, D5). «افتح الملف» opens the file
- * in «الملفات» when it is still listed there. A 410 = the attachment was
- * deleted on purpose → «لم يعد هذا الملف متاحًا».
+ * section's text from its top (no highlight, D5). «افتح الملف», at the end of
+ * the scroll, opens the file in «الملفات» when it is still listed there. A
+ * 410 = the attachment was deleted on purpose → «لم يعد هذا الملف متاحًا».
  *
  * The header renders at once from the list row; the route's answer replaces it
  * when it lands.
  */
 export function FileRefSectionSheet({ itemId, row, onClose, onOpenFile = openInFiles }: FileRefSectionSheetProps) {
   const { colours, radius } = useTheme();
-  const { height } = useWindowDimensions();
   // Keep the last row while the sheet slides away (state adjusted during
   // render, as ArtifactSheet does), so it never empties on its way down.
   const [last, setLast] = useState<FileRefRow | null>(row);
@@ -73,80 +69,76 @@ export function FileRefSectionSheet({ itemId, row, onClose, onOpenFile = openInF
   };
 
   return (
-    <Sheet visible={row !== null} onClose={onClose} testID="file-ref-sheet">
+    <ScrollSheet
+      visible={row !== null}
+      onClose={onClose}
+      title={head ? fileRefSheetTitle(head) : ""}
+      testID="file-ref-sheet"
+      contentContainerStyle={styles.body}
+    >
       {head ? (
-        <View style={{ maxHeight: Math.round(height * MAX_HEIGHT_RATIO) }}>
-          {/* Title + the dialog's close «×» stay above the scroll (a long
-              section must never push «إغلاق» out of reach — AngleSectionSheet). */}
-          <View style={styles.header}>
-            <AppText variant="base" weight={600} accessibilityRole="header" style={styles.title}>
-              {fileRefSheetTitle(head)}
-            </AppText>
-            <IconButton icon="close" label="إغلاق" size={18} colour={colours.textMuted} onPress={onClose} />
+        <>
+          <View style={styles.meta}>
+            {fileRefSheetMeta(head).map((part, i) => (
+              <AppText key={i} variant="xs" tone="muted" style={styles.metaPart}>
+                {part}
+              </AppText>
+            ))}
           </View>
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
-            <View style={styles.meta}>
-              {fileRefSheetMeta(head).map((part, i) => (
-                <AppText key={i} variant="xs" tone="muted" style={styles.metaPart}>
-                  {part}
-                </AppText>
-              ))}
-            </View>
 
-            <View
-              style={[
-                styles.textBox,
-                {
-                  borderColor: withAlpha(colours.border, 0.6),
-                  backgroundColor: withAlpha(colours.surface2, 0.2),
-                  borderRadius: radius.md,
-                },
-              ]}
-            >
-              {body === "gone" ? (
-                <AppText variant="sm" tone="muted">
-                  {FILE_REFS_AR.gone}
-                </AppText>
-              ) : body === "loading" ? (
-                <LoadingLines />
-              ) : body === "error" ? (
-                <AppText variant="sm" tone="muted">
-                  {FILE_REFS_AR.loadError}
-                </AppText>
-              ) : body === "text" ? (
-                // The user's own text: tags in it are never chips (web: no renderFileRef here).
-                <Markdown content={text} variant="reader" renderFileRef={null} />
-              ) : (
-                <AppText variant="sm" tone="muted">
-                  {FILE_REFS_AR.emptySection}
-                </AppText>
-              )}
-            </View>
+          <View
+            style={[
+              styles.textBox,
+              {
+                borderColor: withAlpha(colours.border, 0.6),
+                backgroundColor: withAlpha(colours.surface2, 0.2),
+                borderRadius: radius.md,
+              },
+            ]}
+          >
+            {body === "gone" ? (
+              <AppText variant="sm" tone="muted">
+                {FILE_REFS_AR.gone}
+              </AppText>
+            ) : body === "loading" ? (
+              <LoadingLines />
+            ) : body === "error" ? (
+              <AppText variant="sm" tone="muted">
+                {FILE_REFS_AR.loadError}
+              </AppText>
+            ) : body === "text" ? (
+              // The user's own text: tags in it are never chips (web: no renderFileRef here).
+              <Markdown content={text} variant="reader" renderFileRef={null} />
+            ) : (
+              <AppText variant="sm" tone="muted">
+                {FILE_REFS_AR.emptySection}
+              </AppText>
+            )}
+          </View>
 
-            {filesItemId ? (
-              <View style={styles.openRow}>
-                {/* The one green «افتح …» button (OpenArtifactButton's look). */}
-                <Pressable
-                  testID="file-ref-open-file"
-                  accessibilityRole="button"
-                  accessibilityLabel={FILE_REFS_AR.openFile}
-                  onPress={() => openFile(filesItemId)}
-                  style={({ pressed }) => [
-                    styles.openButton,
-                    { backgroundColor: colours.primary, borderRadius: radius.default, opacity: pressed ? 0.85 : 1 },
-                  ]}
-                >
-                  <Icon name="document" size={16} colour={colours.primaryFg} />
-                  <AppText variant="sm" weight={600} style={{ color: colours.primaryFg }}>
-                    {FILE_REFS_AR.openFile}
-                  </AppText>
-                </Pressable>
-              </View>
-            ) : null}
-          </ScrollView>
-        </View>
+          {filesItemId ? (
+            <View style={styles.openRow}>
+              {/* The one green «افتح …» button (OpenArtifactButton's look). */}
+              <Pressable
+                testID="file-ref-open-file"
+                accessibilityRole="button"
+                accessibilityLabel={FILE_REFS_AR.openFile}
+                onPress={() => openFile(filesItemId)}
+                style={({ pressed }) => [
+                  styles.openButton,
+                  { backgroundColor: colours.primary, borderRadius: radius.default, opacity: pressed ? 0.85 : 1 },
+                ]}
+              >
+                <Icon name="document" size={16} colour={colours.primaryFg} />
+                <AppText variant="sm" weight={600} style={{ color: colours.primaryFg }}>
+                  {FILE_REFS_AR.openFile}
+                </AppText>
+              </Pressable>
+            </View>
+          ) : null}
+        </>
       ) : null}
-    </Sheet>
+    </ScrollSheet>
   );
 }
 
@@ -176,12 +168,6 @@ function LoadingLines() {
 const styles = StyleSheet.create({
   // The sheet frame already pads 8 at the sides: 8 + 8 = the web's px-4.
   body: { paddingHorizontal: 8, paddingTop: 2, paddingBottom: 12, gap: 12 },
-  header: { flexDirection: "row", alignItems: "flex-start", gap: 4, paddingStart: 8, paddingEnd: 2, paddingTop: 4 },
-  // Web `text-base leading-7` (the close glyph's 44 box centres on this line);
-  // flex: 1 — never shrink-wrapped (Naskh clipping at large font scales, QA F3).
-  title: { flex: 1, lineHeight: 28, paddingTop: 8 },
-  // Under the fixed header, inside the 85 % cap: shrinks, never grows.
-  scroll: { flexGrow: 0, flexShrink: 1 },
   // Web: flex flex-wrap gap-x-2 gap-y-1 text-xs leading-5.
   meta: { flexDirection: "row", flexWrap: "wrap", columnGap: 8, rowGap: 4 },
   metaPart: { lineHeight: 20 },

@@ -28,7 +28,7 @@ const noop = () => undefined;
  * One workspace item (plan 05 §W2) — the web WorkspacePane detail mode as a
  * stack screen: title + «WI-n» in the header, the kind's viewer below.
  * Agent outputs reuse the chat sheet's viewer (ArtifactBody: markdown, `[n]` →
- * reader, المراجع, disclaimer, the full action bar); notes, attachments,
+ * the source popup, المراجع, disclaimer, the full action bar); notes, attachments,
  * ملخص المحادثة and المراجع have their own viewers. Every bar gets «المزيد»
  * (إخفاء/إظهار · حذف) except on the demo conversation and convo_context.
  * «الملفات» on (`useFilesEnabled`): an attachment with extracted text opens in

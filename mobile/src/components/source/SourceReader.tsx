@@ -1,6 +1,6 @@
 import { FlashList } from "@shopify/flash-list";
 import { router } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -35,17 +35,39 @@ import {
   type FailureAction,
 } from "./copy";
 import { CrossRefs } from "./CrossRefs";
-import { libraryWebUrl } from "./exits";
+import { isHttpUrl, libraryWebUrl, openInBrowser } from "./exits";
 import { RefusalCard } from "./RefusalCard";
 import { SourceExits } from "./SourceExits";
 import { SourceRowView } from "./SourceRowView";
 import { extractSourceContent, sourceRows, type SourceRow } from "./source-rows";
 import { useReferenceSource } from "./use-reference-source";
 
+/**
+ * How the reader leaves itself when it is shown in SourceSheet (a report's
+ * `[n]`): the sheet closes, its Modal settles, then the reader goes on.
+ */
+export interface SourceReaderSheetHost {
+  /** The refusal card's «حسناً» (the page's back): close the sheet. */
+  back: () => void;
+  /** Leave for the plans or the in-app browser: close the sheet, wait for
+   *  its Modal to settle, then run `go`. */
+  leave: (go: () => void) => void;
+  /** The list's content height — the sheet sizes itself on it (ScrollSheet). */
+  onContentSizeChange: (width: number, height: number) => void;
+}
+
 export interface SourceReaderProps {
   itemId: string;
   n: number;
+  /** Shown in SourceSheet; absent = the `/source` page. */
+  sheet?: SourceReaderSheetHost;
 }
+
+/** The `/source` page's navigation: back = the stack's back, links go at once. */
+const PAGE_NAV: Pick<SourceReaderSheetHost, "back" | "leave"> = {
+  back: () => router.back(),
+  leave: (go) => go(),
+};
 
 /**
  * The native source reader (plan 05 §R2–R4). The reference card renders at
@@ -57,11 +79,26 @@ export interface SourceReaderProps {
  * plan (`paid_locked_count`) a tapped `[n]` lands here with no card — the
  * reveal is not even asked (the server would 403); the paid-sources card
  * shows instead, with «عرض الباقات» while the app sells.
+ *
+ * One component for both containers: the `/source/{itemId}/{n}` page (the
+ * chat's `[n]`, deep links, push) and SourceSheet over a report (`sheet`).
+ * In the sheet every exit — «عرض الباقات», the browser links of the card,
+ * the source and its provenance — closes the sheet first and «حسناً» just
+ * closes it; copy and share stay in place.
  */
-export function SourceReader({ itemId, n }: SourceReaderProps) {
+export function SourceReader({ itemId, n, sheet }: SourceReaderProps) {
   const { colours } = useTheme();
   const insets = useSafeAreaInsets();
   const plansVisible = useIapEntryVisible();
+  const nav = sheet ?? PAGE_NAV;
+  const { leave } = nav;
+  // A browser exit leaves the sheet; a non-http href (never opened) keeps it.
+  const openLink = useCallback(
+    (url: string) => {
+      if (isHttpUrl(url)) leave(() => openInBrowser(url));
+    },
+    [leave],
+  );
   const refs = useReferences(itemId);
   const reference = refs.data?.references.find((r) => r.n === n) ?? null;
   const paidLocked = showsPaidLockedReferences(refs.data);
@@ -111,7 +148,7 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
   const header = (
     <View style={styles.header}>
       {reference ? (
-        <ReferenceCard reference={reference} snippetLines={4} />
+        <ReferenceCard reference={reference} snippetLines={4} onOpenLink={openLink} />
       ) : refs.isPending || paidLocked ? null : (
         <AppText variant="sm" tone="muted">
           {readerCopy.missingReference}
@@ -129,6 +166,7 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
         onLogin={() => void login()}
         relogging={relogging}
         loaderColour={colours.primary}
+        nav={nav}
       />
     </View>
   );
@@ -138,10 +176,16 @@ export function SourceReader({ itemId, n }: SourceReaderProps) {
       data={rows}
       keyExtractor={(row) => row.key}
       getItemType={(row) => row.kind}
-      renderItem={({ item }) => <SourceRowView row={item} />}
+      renderItem={({ item }) => <SourceRowView row={item} onOpenLink={openLink} />}
       ListHeaderComponent={header}
-      ListFooterComponent={<ReaderFooter reference={reference} ok={ok} showCrossRefs={!!result || knownNoSource} />}
-      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 + insets.bottom }}
+      ListFooterComponent={
+        <ReaderFooter reference={reference} ok={ok} showCrossRefs={!!result || knownNoSource} onOpenLink={openLink} />
+      }
+      onContentSizeChange={sheet?.onContentSizeChange}
+      // The sheet pads the sides (8 + 8) and the safe area itself, under «تراجع».
+      contentContainerStyle={
+        sheet ? styles.sheetContent : { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 32 + insets.bottom }
+      }
     />
   );
 }
@@ -171,6 +215,7 @@ function ReaderState({
   onLogin,
   relogging,
   loaderColour,
+  nav,
 }: {
   reference: Reference | null;
   loading: boolean;
@@ -185,12 +230,13 @@ function ReaderState({
   onLogin: () => void;
   relogging: boolean;
   loaderColour: string;
+  nav: Pick<SourceReaderSheetHost, "back" | "leave">;
 }) {
   const run = (action: FailureAction) => {
     if (action === "retry") onRetry();
     else if (action === "login") onLogin();
-    else if (action === "plans") openPaidFeaturePaywall("sources");
-    else router.back();
+    else if (action === "plans") nav.leave(() => openPaidFeaturePaywall("sources"));
+    else nav.back();
   };
 
   if (paidLocked && !ok) {
@@ -225,10 +271,12 @@ function ReaderFooter({
   reference,
   ok,
   showCrossRefs,
+  onOpenLink,
 }: {
   reference: Reference | null;
   ok: ReferenceSourceResponse | null;
   showCrossRefs: boolean;
+  onOpenLink: (url: string) => void;
 }) {
   const { colours, radius } = useTheme();
   const crossRefs = showCrossRefs ? (reference?.cross_refs ?? []) : [];
@@ -273,12 +321,14 @@ function ReaderFooter({
         libraryLabel={reference ? referenceLibraryExitLabel(reference) : "فتح المصدر في ريحان"}
         content={extractSourceContent(view)}
         title={title}
+        onOpenLink={onOpenLink}
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  sheetContent: { paddingHorizontal: 8, paddingTop: 4, paddingBottom: 12 },
   header: { gap: 12, marginBottom: 12 },
   loading: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 },
   footer: { gap: 12 },

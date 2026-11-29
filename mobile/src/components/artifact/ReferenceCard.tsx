@@ -47,6 +47,9 @@ export interface ReferenceCardProps {
   showExits?: boolean;
   /** Snippet lines; `undefined` = all. */
   snippetLines?: number;
+  /** The two exits (default: the in-app browser at once). Inside SourceSheet
+   *  the reader closes the sheet first. */
+  onOpenLink?: (url: string) => void;
 }
 
 /**
@@ -54,7 +57,13 @@ export interface ReferenceCardProps {
  * ريحان» (filled — the one that keeps the reader in ريحان; dropped when there
  * is no published page) and «فتح المصدر الرسمي». Both free navigation.
  */
-export function ReferenceCard({ reference, onViewSource, showExits = true, snippetLines = 2 }: ReferenceCardProps) {
+export function ReferenceCard({
+  reference,
+  onViewSource,
+  showExits = true,
+  snippetLines = 2,
+  onOpenLink = openInBrowser,
+}: ReferenceCardProps) {
   const { colours, radius } = useTheme();
   const libraryUrl = libraryWebUrl(reference.library_url);
   const officialUrl = referencePrimaryUrl(reference);
@@ -116,10 +125,10 @@ export function ReferenceCard({ reference, onViewSource, showExits = true, snipp
                 <ActionChip label="عرض المصدر" variant="ghost" onPress={onViewSource} testID={`reference-view-${reference.n}`} />
               ) : null}
               {showExits && libraryUrl ? (
-                <ActionChip label={referenceLibraryExitLabel(reference)} variant="filled" onPress={() => openInBrowser(libraryUrl)} />
+                <ActionChip label={referenceLibraryExitLabel(reference)} variant="filled" onPress={() => onOpenLink(libraryUrl)} />
               ) : null}
               {showExits && officialUrl ? (
-                <ActionChip label="فتح المصدر الرسمي" variant="ghost" onPress={() => openInBrowser(officialUrl)} />
+                <ActionChip label="فتح المصدر الرسمي" variant="ghost" onPress={() => onOpenLink(officialUrl)} />
               ) : null}
             </View>
           ) : null}

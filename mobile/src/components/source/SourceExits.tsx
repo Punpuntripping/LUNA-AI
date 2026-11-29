@@ -16,6 +16,9 @@ export interface SourceExitsProps {
   /** «نسخ المحتوى» payload; "" = no button. */
   content: string;
   title: string;
+  /** The two browser exits (default: the in-app browser at once). SourceSheet
+   *  closes itself first; copy and share never leave. */
+  onOpenLink?: (url: string) => void;
 }
 
 function useFlash(): [string | null, (key: string) => void] {
@@ -41,14 +44,21 @@ function useFlash(): [string | null, (key: string) => void] {
  * «نسخ الرابط» / «مشاركة» for the shareable link (ours when there is a page,
  * else the official one) and «نسخ المحتوى».
  */
-export function SourceExits({ officialUrl, libraryUrl, libraryLabel, content, title }: SourceExitsProps) {
+export function SourceExits({
+  officialUrl,
+  libraryUrl,
+  libraryLabel,
+  content,
+  title,
+  onOpenLink = openInBrowser,
+}: SourceExitsProps) {
   const [flash, setFlashKey] = useFlash();
   const shareable = libraryUrl ?? (officialUrl || null);
 
   return (
     <View style={styles.row}>
-      {libraryUrl ? <ActionChip label={libraryLabel} variant="filled" onPress={() => openInBrowser(libraryUrl)} testID="source-library-exit" /> : null}
-      {officialUrl ? <ActionChip label={readerCopy.officialExit} onPress={() => openInBrowser(officialUrl)} testID="source-official-exit" /> : null}
+      {libraryUrl ? <ActionChip label={libraryLabel} variant="filled" onPress={() => onOpenLink(libraryUrl)} testID="source-library-exit" /> : null}
+      {officialUrl ? <ActionChip label={readerCopy.officialExit} onPress={() => onOpenLink(officialUrl)} testID="source-official-exit" /> : null}
       {shareable ? (
         <ActionChip
           label={flash === "link" ? readerCopy.linkCopied : readerCopy.copyLink}

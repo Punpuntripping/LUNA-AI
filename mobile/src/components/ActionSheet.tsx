@@ -28,6 +28,15 @@ export interface SheetAction {
   onPress: () => void;
 }
 
+// The panel's own chrome around its children (ScrollSheet sizes itself on it).
+const PANEL_PAD_TOP = 8;
+const PANEL_PAD_BOTTOM = 12;
+const GRABBER_HEIGHT = 4;
+const GRABBER_GAP = 8;
+/** The panel's height beyond its children — paddings + grabber — not
+ *  counting the bottom safe area (added to `PANEL_PAD_BOTTOM` at render). */
+export const SHEET_FRAME = PANEL_PAD_TOP + GRABBER_HEIGHT + GRABBER_GAP + PANEL_PAD_BOTTOM;
+
 export interface SheetFrameProps {
   visible: boolean;
   onClose: () => void;
@@ -56,7 +65,7 @@ export function Sheet({ visible, onClose, children, testID }: SheetFrameProps) {
               backgroundColor: colours.surface1,
               borderTopStartRadius: radius["2xl"],
               borderTopEndRadius: radius["2xl"],
-              paddingBottom: insets.bottom + 12,
+              paddingBottom: insets.bottom + PANEL_PAD_BOTTOM,
             },
           ]}
         >
@@ -218,8 +227,8 @@ export function SheetPrompt({ onClose, title, initialValue, confirmLabel, maxLen
 const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: "flex-end", direction: "rtl" },
   backdrop: { ...StyleSheet.absoluteFill, backgroundColor: "rgba(0,0,0,0.35)" },
-  sheet: { paddingTop: 8, paddingHorizontal: 8 },
-  grabber: { alignSelf: "center", width: 40, height: 4, borderRadius: 2, marginBottom: 8 },
+  sheet: { paddingTop: PANEL_PAD_TOP, paddingHorizontal: 8 },
+  grabber: { alignSelf: "center", width: 40, height: GRABBER_HEIGHT, borderRadius: 2, marginBottom: GRABBER_GAP },
   title: { paddingHorizontal: 12, paddingVertical: 8 },
   message: { paddingHorizontal: 12, paddingBottom: 8 },
   row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 12, borderRadius: 10 },

@@ -51,11 +51,13 @@ const DISMISS_VELOCITY = 900;
  * Its content (and the drag offset) is remounted on every presentation, so a
  * previous drag-to-dismiss can never leave the new sheet translated off-screen.
  *
- * Opening a source (`[n]` / «عرض المصدر») does NOT close the sheet (QA N5): it
- * pushes the reader route, the host screen loses focus and the Modal hides
- * (a RN Modal draws above the whole navigator, so the reader would otherwise
- * open hidden behind it). Back → focus returns → the sheet shows again at the
- * row the user left from.
+ * A source (`[n]` / «عرض المصدر») or a file ref opens in a popup ON this sheet
+ * (SourceSheet / FileRefSectionSheet — a second Modal; owner 2026-11-29).
+ * Anything that pushes a screen — a child report, «افتح الملف», the plans (also
+ * from the source popup) — does NOT close the sheet (QA N5): the host screen
+ * loses focus and the Modal hides (a RN Modal draws above the whole navigator,
+ * so the screen would otherwise open hidden behind it). Back → focus returns →
+ * the sheet shows again at the row the user left from.
  */
 export function ArtifactSheet({ itemId, isDemo, onClose }: ArtifactSheetProps) {
   const open = itemId !== null;
@@ -84,7 +86,7 @@ export function ArtifactSheet({ itemId, isDemo, onClose }: ArtifactSheetProps) {
   }, [wanted]);
   const visible = wanted && presented.visible;
 
-  // Where the user was when they left for the reader; used by the next
+  // Where the user was when they left for another screen; used by the next
   // presentation of the same item, dropped when the sheet really closes.
   const [anchor, setAnchor] = useState<{ itemId: string; anchor: ScrollAnchor } | null>(null);
   if (!open && anchor !== null) setAnchor(null);

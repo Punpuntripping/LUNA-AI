@@ -1,7 +1,7 @@
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Keyboard, Pressable, StyleSheet, View } from "react-native";
 
 import {
   appendReferencesForCopy,
@@ -21,7 +21,7 @@ import { FileRefList, FileRefSectionSheet, useReportFileRefs } from "@/component
 import { FileRefRenderProvider, Markdown } from "@/components/markdown/Markdown";
 import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 import { chunkMarkdown } from "@/components/source/chunk-markdown";
-import { sourceHref } from "@/components/source/exits";
+import { SourceSheet } from "@/components/source/SourceSheet";
 import { workspaceItemHref } from "@/components/workspace/hrefs";
 import { WiPreviewFade, WiPreviewHiddenRefs, WiPreviewWall } from "@/components/workspace/WiPreviewWall";
 import { lockedRefCount, previewAccess } from "@/components/workspace/workspace-model";
@@ -76,10 +76,12 @@ export interface ArtifactBodyProps {
   bottomInset: number;
   /** The shared demo conversation: 👍/👎 hidden, مشاركة / حفظ كمدونة disabled. */
   isDemo: boolean;
-  /** Where to start (the user is back from the reader); read on mount only. */
+  /** Where to start (the user is back from another screen); read on mount only. */
   restore?: ScrollAnchor | null;
-  /** Called with the current scroll anchor right before the reader is pushed
-   *  (the sheet hides while the reader is up and comes back — ArtifactSheet). */
+  /** Called with the current scroll anchor right before another screen is
+   *  pushed — a child report, a file in «الملفات», the plans, or an exit of
+   *  the source sheet (the sheet hides while it is up and comes back —
+   *  ArtifactSheet). A source itself opens in a popup: nothing leaves. */
   onLeave: (anchor: ScrollAnchor | null) => void;
   /** Workspace screen only: the bar's «المزيد» (إخفاء/إظهار · حذف). The
    *  chat's sheet passes none. */
@@ -92,7 +94,8 @@ function isAgentKind(kind: WorkspaceItem["kind"]): kind is AgentOutputKind {
 
 /**
  * The viewer inside the sheet. `agent_search` / `agent_writing`: markdown body
- * with tappable `[n]` → reader, the reference cards (free list), the legal
+ * with tappable `[n]` → SourceSheet (the reader in a popup over the report,
+ * owner 2026-11-29), the reference cards (free list), the legal
  * disclaimer, and the floating action bar (WorkspaceItemActionBar — the web's
  * one standard). Anything else (never auto-opened, but reachable) renders its
  * markdown with a نسخ-only bar (web: convo_context / references).
@@ -106,7 +109,7 @@ function isAgentKind(kind: WorkspaceItem["kind"]): kind is AgentOutputKind {
  * AgentSearchViewer): the same body, references and bar, plus its own
  * sections — ExtendedSynthesisLead above the body, ExtendedSynthesisTrail
  * after it (after the wall on a preview); a child report opens its own
- * `/workspace/item/<id>` (the sheet hides and comes back, like the reader).
+ * `/workspace/item/<id>` (the sheet hides and comes back).
  *
  * Paid-only sources (free / marketing plan, web ReferencePanel): «المراجع»
  * becomes PaidLockedReferences and the body's `[n]` open nothing — the web's
@@ -161,8 +164,15 @@ interface OutputProps {
   manage?: ManageActions;
 }
 
-/** References + publish sheet + 👍/👎 — what both agent outputs share. */
-function useAgentOutput(item: WorkspaceItem, isDemo: boolean, onLeave: (a: ScrollAnchor | null) => void) {
+/** References + source sheet + publish sheet + 👍/👎 — what both agent
+ *  outputs share. `listRef`: the host's list, for the anchor saved before an
+ *  exit of the source sheet pushes another screen. */
+function useAgentOutput(
+  item: WorkspaceItem,
+  isDemo: boolean,
+  onLeave: (a: ScrollAnchor | null) => void,
+  listRef: RefObject<FlashListRef<Row> | null>,
+) {
   const access = previewAccess(item);
   const refs = useReferences(item.item_id, true);
   const references = useMemo(() => refs.data?.references ?? [], [refs.data]);
@@ -197,12 +207,28 @@ function useAgentOutput(item: WorkspaceItem, isDemo: boolean, onLeave: (a: Scrol
   const [publish, setPublish] = useState<PublishFlow | null>(null);
   const spec = barSpec(item.kind as AgentOutputKind, isDemo, access.locked);
 
-  const openSource = useCallback(
-    (n: number, anchor: ScrollAnchor | null) => {
-      onLeave(anchor);
-      router.push(sourceHref(item.item_id, n));
+  // `[n]` / «عرض المصدر»: the reader in a popup over the report (owner
+  // 2026-11-29) — the report stays mounted at its scroll underneath. The
+  // `/source` route stays for the chat's `[n]`, deep links and push.
+  const [sourceN, setSourceN] = useState<number | null>(null);
+  const openSource = useCallback((n: number) => {
+    // From under the draft editor (taps persist): the sheet's keyboard
+    // avoidance would push its pinned title off the top.
+    Keyboard.dismiss();
+    setSourceN(n);
+  }, []);
+  const closeSource = useCallback(() => setSourceN(null), []);
+  // Its exits (the plans, the in-app browser) run once it has closed and
+  // settled: save where the list is first, as before a child report.
+  const leaveFromSource = useCallback(
+    (go: () => void) => {
+      onLeave(readAnchor(listRef.current));
+      go();
     },
-    [item.item_id, onLeave],
+    [onLeave, listRef],
+  );
+  const sourceSheet = (
+    <SourceSheet itemId={item.item_id} n={sourceN} onClose={closeSource} onNavigate={leaveFromSource} />
   );
   // «بحث شامل»'s child reports: another item, on its own screen.
   const openItem = useCallback(
@@ -234,15 +260,13 @@ function useAgentOutput(item: WorkspaceItem, isDemo: boolean, onLeave: (a: Scrol
     spec.publish || publish !== null ? (
       <PublishSheet itemId={item.item_id} flow={publish} onClose={() => setPublish(null)} />
     ) : null;
-  return { refsState, references, openSource, openItem, barProps, publishSheet, previewLocked: access.locked };
+  return { refsState, references, openSource, openItem, barProps, publishSheet, sourceSheet, previewLocked: access.locked };
 }
 
 function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: OutputProps) {
-  const { refsState, references, openSource, openItem, barProps, publishSheet, previewLocked } = useAgentOutput(
-    item,
-    isDemo,
-    onLeave,
-  );
+  const listRef = useRef<FlashListRef<Row>>(null);
+  const { refsState, references, openSource, openItem, barProps, publishSheet, sourceSheet, previewLocked } =
+    useAgentOutput(item, isDemo, onLeave, listRef);
   const content = wiPreviewVisibleContent(item);
   // null for every subtype but «بحث شامل» — those render exactly as before.
   const extended = useMemo(() => parseExtendedSynthesis(item.metadata), [item.metadata]);
@@ -254,9 +278,8 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
     () => appendReferencesForCopy(content, references, fileRefs.rows),
     [content, references, fileRefs.rows],
   );
-  const listRef = useRef<FlashListRef<Row>>(null);
   // «افتح الملف» in the sheet → the file in «الملفات», with where the list was
-  // (the artifact sheet hides while it is up and comes back, like the reader).
+  // (the artifact sheet hides while it is up and comes back, like a child report).
   const openFile = useCallback(
     (filesItemId: string) => {
       onLeave(readAnchor(listRef.current));
@@ -286,6 +309,7 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
       </FileRefRenderProvider>
       <WorkspaceItemActionBar copyText={copyText} bottomInset={bottomInset} manage={manage} {...barProps} />
       {publishSheet}
+      {sourceSheet}
       <FileRefSectionSheet itemId={item.item_id} row={fileRefs.openRow} onClose={fileRefs.close} onOpenFile={openFile} />
     </View>
   );
@@ -293,8 +317,13 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
 
 function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: OutputProps) {
   const { colours } = useTheme();
-  const { refsState, references, openSource, barProps, publishSheet, previewLocked } = useAgentOutput(item, isDemo, onLeave);
   const listRef = useRef<FlashListRef<Row>>(null);
+  const { refsState, references, openSource, barProps, publishSheet, sourceSheet, previewLocked } = useAgentOutput(
+    item,
+    isDemo,
+    onLeave,
+    listRef,
+  );
   const locked = isAgentLocked(item);
   const draft = useDraft(item, locked, previewLocked);
   // Preview-locked: the visible part, read as a document (no معاينة/تحرير).
@@ -332,7 +361,7 @@ function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: 
           readOnly={locked}
           bottomInset={bottomInset}
           footer={
-            <ReferencesFooter refs={refsState} onOpenSource={(n) => openSource(n, null)} onLeave={() => onLeave(null)} />
+            <ReferencesFooter refs={refsState} onOpenSource={openSource} onLeave={() => onLeave(null)} />
           }
         />
       ) : (
@@ -358,6 +387,7 @@ function WritingOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: 
         {...barProps}
       />
       {publishSheet}
+      {sourceSheet}
     </View>
   );
 }
@@ -438,7 +468,7 @@ function positiveCount(n: number | undefined): number {
 /** What a row needs beyond itself. */
 interface RowCtx {
   refs: RefsState | null;
-  /** `[n]` / «عرض المصدر» → reader. */
+  /** `[n]` / «عرض المصدر» → the source sheet. */
   onOpenSource?: (n: number) => void;
   /** Another screen is about to be pushed over the sheet (the plans, from
    *  PaidLockedReferences): save where the list is. */
@@ -601,8 +631,8 @@ interface PreviewListProps {
   locked?: boolean;
   bottomInset: number;
   restore: ScrollAnchor | null;
-  /** `[n]` / «عرض المصدر» → reader, with where the list was. */
-  onOpenSource?: (n: number, anchor: ScrollAnchor | null) => void;
+  /** `[n]` / «عرض المصدر» → the source sheet (over the list: nothing to save). */
+  onOpenSource?: (n: number) => void;
   /** A row is about to push another screen (the plans): where the list was. */
   onLeave?: (anchor: ScrollAnchor | null) => void;
   /** «بحث شامل»'s sections (null for every other item). */
@@ -615,7 +645,7 @@ interface PreviewListProps {
   onOpenFileRef?: (ref: string) => void;
 }
 
-/** Back from the reader, the restore re-applies while the content is still
+/** Back from another screen, the restore re-applies while the content is still
  *  being measured, until it stops growing for this long (or the user drags)… */
 const RESTORE_SETTLE_MS = 600;
 /** …and never for longer than this. */
@@ -650,7 +680,7 @@ function PreviewList({
   const ctx = useMemo<RowCtx>(
     () => ({
       refs,
-      onOpenSource: onOpenSource ? (n: number) => onOpenSource(n, readAnchor(listRef.current)) : undefined,
+      onOpenSource,
       onLeave: onLeave ? () => onLeave(readAnchor(listRef.current)) : undefined,
       extended,
       conversationId,
@@ -661,7 +691,7 @@ function PreviewList({
     [listRef, refs, onOpenSource, onLeave, extended, conversationId, onOpenItem, fileRefs, onOpenFileRef],
   );
 
-  // Back from the reader (QA N5/F4): land on the row the user left from, at
+  // Back from another screen (QA N5/F4): land on the row the user left from, at
   // the same pixel. One scroll at load was not enough — the sheet's content
   // is mounted fresh as the Modal slides in, so that first scroll ran before
   // the native content had its height (Android clamps it to 0) and long

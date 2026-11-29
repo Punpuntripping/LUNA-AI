@@ -15,13 +15,14 @@ export function sourceHref(itemId: string, n: number): Href {
   return `/source/${encodeURIComponent(itemId)}/${n}` as Href;
 }
 
-function isHttp(url: string): boolean {
+/** What `openInBrowser` opens (anything else is ignored). */
+export function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url.trim());
 }
 
 /** http(s) only, in the in-app browser (plan K3). */
 export function openInBrowser(url: string): void {
-  if (!isHttp(url)) return;
+  if (!isHttpUrl(url)) return;
   WebBrowser.openBrowserAsync(url.trim()).catch(() => undefined);
 }
 
