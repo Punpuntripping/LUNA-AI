@@ -1088,6 +1088,7 @@ function CrossRefsSection({ crossRefs }: { crossRefs: CrossRef[] }) {
             const heading = [cr.target_reg_title, crossRefUnit(cr)]
               .filter(Boolean)
               .join(" — ");
+            const body = cr.content?.trim();
             return (
               <li
                 key={i}
@@ -1098,9 +1099,19 @@ function CrossRefsSection({ crossRefs }: { crossRefs: CrossRef[] }) {
                     {heading}
                   </span>
                 )}
-                {cr.content && (
+                {body ? (
                   <span className="mt-0.5 block text-muted-foreground">
-                    {cr.content}
+                    {body}
+                  </span>
+                ) : (
+                  // A إحالة whose target is not in the corpus arrives with no
+                  // text — e.g. 3,384 ruling citations of «قواعد عمل لجان الفصل
+                  // في المخالفات والمنازعات الضريبية», which the library does not
+                  // hold. A bare heading read as a broken entry; say why instead.
+                  <span className="mt-0.5 block text-muted-foreground/70">
+                    {cr.target_number != null
+                      ? "نص المادة غير متوفر في مكتبة ريحان."
+                      : "النص غير متوفر في مكتبة ريحان."}
                   </span>
                 )}
               </li>
