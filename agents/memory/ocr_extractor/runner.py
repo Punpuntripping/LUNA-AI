@@ -17,7 +17,9 @@ later turn once pages are available again.
 With ``OCR_TEXT_LAYER_OVERFLOW_ENABLED`` (owner, 2026-11-23) a PDF's pages past
 the budget are read from its own text layer instead (free, ``big_file.py``) —
 a PDF with no budget left at all is read from its text layer alone — and the
-text warns every later agent not to trust their dates and numbers. A PDF whose
+text warns every later agent not to trust their dates and numbers. On the free
+plan a file yields at most ``FREE_MAX_FILE_PAGES`` (10) pages in all, OCR and
+text layer together (owner, 2026-12-01). A PDF whose
 text layer has nothing (a scan) with no budget left is still left for later.
 
 Best-effort by contract — it must **never raise**. Every per-candidate failure
@@ -228,12 +230,13 @@ def _needs_cutting(metadata: dict, plan: FilePlan) -> bool:
 
 async def _ocr(
     signed_url: str, mime_type: str, metadata: dict, plan: FilePlan, item_id: str,
-    *, overflow: bool = False,
+    *, overflow: bool = False, ceiling: int | None = None,
 ) -> OcrDocumentResult:
     """Mistral first; the PDF's own text layer when Mistral fails (owner,
     2026-11-16). The cutting path falls back per cut inside ``ocr_big_pdf``;
     a whole-file call that fails falls back here. ``overflow``: the PDF's
-    pages past the budget come from its text layer too (2026-11-23). Raises
+    pages past the budget come from its text layer too (2026-11-23), up to
+    ``ceiling`` pages in all (the plan's per-file cap, 2026-12-01). Raises
     when nothing at all could be read — the caller marks the row ``failed``."""
     if not _needs_cutting(metadata, plan):
         try:
@@ -243,12 +246,12 @@ async def _ocr(
                 raise
             logger.warning("OCR: Mistral failed for item %s — text layer", item_id, exc_info=True)
             result = await text_layer_document(
-                signed_url, plan.pages, plan.total_pages, overflow=overflow,
+                signed_url, plan.pages, plan.total_pages, overflow=overflow, ceiling=ceiling,
             )
         return _readable_or_raise(result)
     try:
         return _readable_or_raise(await ocr_big_pdf(
-            signed_url, plan.pages, plan.total_pages, overflow=overflow,
+            signed_url, plan.pages, plan.total_pages, overflow=overflow, ceiling=ceiling,
         ))
     except _NothingReadable:
         raise
@@ -389,12 +392,22 @@ def _overflow_notices(ov: OverflowRead) -> list[str]:
             f"لم تُستخرج الصفحات {format_ranges(ov.blank_pages)} من «{ov.name}»: تجاوزت "
             "رصيدك وليس فيها نص مخزّن، والغالب أنها صور."
         )
-    if ov.beyond_pages:
+    if ov.beyond_pages and ov.plan_cap is not None:
+        lines.append(
+            f"لم تُستخرج الصفحات {format_ranges(ov.beyond_pages)} من «{ov.name}»: في الخطة "
+            f"المجانية نستخرج من الملف الواحد {_pages(ov.plan_cap)} على الأكثر."
+        )
+    elif ov.beyond_pages:
         lines.append(
             f"لم تُستخرج الصفحات {format_ranges(ov.beyond_pages)} من «{ov.name}»: نستخرج "
             f"من الملف الواحد {TEXT_LAYER_MAX_PAGES} صفحة على الأكثر."
         )
     return lines
+
+
+def _pages(n: int) -> str:
+    """«10 صفحات» / «11 صفحة» — the counted noun after a Latin numeral."""
+    return f"{n} صفحات" if 3 <= n <= 10 else f"{n} صفحة"
 
 
 def has_unread_attachments(supabase: SupabaseClient, conversation_id: str) -> bool:
@@ -634,7 +647,10 @@ async def _run_inner(
 
         # --- Mistral OCR call --------------------------------------------
         try:
-            ocr_result = await _ocr(signed_url, mime_type, metadata, plan, item_id, overflow=overflow)
+            ocr_result = await _ocr(
+                signed_url, mime_type, metadata, plan, item_id,
+                overflow=overflow, ceiling=budget.max_file_pages,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("OCR: Mistral call failed for item %s", item_id, exc_info=True)
             if no_budget:  # the text layer could not be read: wait for pages
@@ -698,6 +714,7 @@ async def _run_inner(
                 beyond_pages=tuple(p for p in (unread_pages or ()) if p not in blank_set),
                 total_pages=ocr_result.total_pages or plan.total_pages,
                 had_budget=not no_budget,
+                plan_cap=budget.max_file_pages,
             ))
         elif budget_partial:
             stats.partial.append(PartialRead(

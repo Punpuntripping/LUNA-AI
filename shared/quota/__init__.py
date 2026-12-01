@@ -89,7 +89,7 @@ from typing import Any, Literal, Optional
 from redis.asyncio import Redis as AsyncRedis
 from supabase import Client as SupabaseClient
 
-from shared.quota.ocr_budget import OcrBudget, budget_from_state
+from shared.quota.ocr_budget import FREE_MAX_FILE_PAGES, OcrBudget, budget_from_state
 from shared.quota.redis_store import Meter
 
 logger = logging.getLogger(__name__)
@@ -288,12 +288,14 @@ async def ocr_budget(supabase: SupabaseClient, user_id: str) -> "OcrBudget":
 
     The same RPC row the gate reads, so the runner plans against exactly what
     the gate enforced a moment earlier. A user with no plan (locked) gets a zero
-    budget. Raises on DB failure — the runner then leaves its files unread for
+    budget and the free plan's per-file page cap. Raises on DB failure — the runner then leaves its files unread for
     the next turn instead of spending pages it cannot count.
     """
     st = await _quota_state(supabase, user_id)
     if st is None or st.get("locked"):
-        return OcrBudget(total=0, used=0, per_file_cap=1)
+        return OcrBudget(
+            total=0, used=0, per_file_cap=1, max_file_pages=FREE_MAX_FILE_PAGES,
+        )
     return budget_from_state(st)
 
 

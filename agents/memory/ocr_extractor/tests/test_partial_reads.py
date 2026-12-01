@@ -193,7 +193,7 @@ def env(monkeypatch):
         return OcrDocumentResult(text=text, page_count=len(md), model="m",
                                  pages=[OcrPage(n, m, o) for n, m, o in zip(pages, md, offs)])
 
-    async def fake_big(url, pages, planned_total, *, overflow=False):
+    async def fake_big(url, pages, planned_total, *, overflow=False, ceiling=None):
         calls["big"].append((tuple(pages) if pages is not None else None, planned_total))
         calls["overflow"].append(overflow)
         md = [f"p{n}" for n in pages]
