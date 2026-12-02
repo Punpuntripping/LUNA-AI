@@ -32,19 +32,24 @@ What a reconcile pass does, in order:
    ``cancel_reason = CUSTOMER_SUPPORT`` / a negative price (research §D3) that
    REST does not confirm yet is answered ``refund_unconfirmed`` and changes
    nothing. A confirmed one: the row → ``refunded``, the plan ends if it was
-   that payment's term, the seat is released ``'refund'`` (the tier stays unused
-   — pricing v2 §1.4-7). A refund REST no longer shows (REFUND_REVERSED) puts
+   that payment's term. A refund REST no longer shows (REFUND_REVERSED) puts
    the row back to ``paid`` and the grant step re-grants it.
 3. **Expiry** of inactive products (``least(expires_at, store expiry)``).
-4. **Grants** for active products: ``grant_store_plan`` (pro / max, the STORE's
-   expiry) or ``grant_plan`` with the store source (basic), preceded by the
-   web's prior snapshot and followed by its usage reset; then the seat claim
-   (live + batch + user-initiated only) behind the ineligible-offer guard; and
-   the B5 crossover refund when a store sale replaces a running web plan.
+4. **Grants** for active products: ``grant_store_plan`` (pro / pro_plus / max,
+   the STORE's expiry) or ``grant_plan`` with the store source (basic), preceded
+   by the web's prior snapshot and followed by its usage reset; and the B5
+   crossover refund when a store sale replaces a running web plan.
 5. **Auto-renew / billing-issue flags** (REST ``unsubscribe_detected_at`` /
-   ``billing_issues_detected_at``): ``renewal_cancelled_at`` + seat release
-   ``'cancelled'``, or the undo + ``restore_early_adopter_seat`` (web
-   cancel / reactivate parity, pricing v2 §1.4-6); ``store_billing_issue_at``.
+   ``billing_issues_detected_at``): ``renewal_cancelled_at`` or its undo;
+   ``store_billing_issue_at``.
+
+**No seats (owner, 2026-12-02, spec 08 O7).** App offers are uncapped: a store
+purchase never claims, releases or restores an ``early_adopter_seats`` row, and
+web seats never gate an app offer. A discounted store sale is still stamped
+with the batch its store offer mirrors (``promo_batch_id`` +
+``intro_offer_terms`` with the price the store actually charged, e.g. 59.99 on
+Apple for the web's 59.90) — a record for analytics, never compared with
+``promo_batches.price_sar``.
 
 Every state mutation first matches the subscription row on source + plan +
 product + chain (194 header: ``grant_plan`` never clears the store columns, so
@@ -117,9 +122,11 @@ REST_STORE_PROVIDER = {
 # subscription id as a REST v1 key (research §E1) — both are listed.
 PRODUCT_PLAN: dict[str, str] = {
     "rayhan_pro_monthly": "pro",
-    "rayhan_pro_monthly_offer": "pro",
     "pro:monthly": "pro",
     "pro": "pro",
+    "rayhan_pro_plus_monthly": "pro_plus",
+    "pro_plus:monthly": "pro_plus",
+    "pro_plus": "pro_plus",
     "rayhan_max_monthly": "max",
     "max:monthly": "max",
     "max": "max",
@@ -130,11 +137,12 @@ PRODUCT_PLAN: dict[str, str] = {
 GOOGLE_BASE_PLAN = "monthly"
 
 # What the app buys at the regular price, per store (spec §2.3).
-APPLE_REGULAR_PRODUCT = {"pro": "rayhan_pro_monthly", "max": "rayhan_max_monthly",
-                         "basic": "rayhan_basic_7d"}
-GOOGLE_REGULAR_PRODUCT = {"pro": "pro:monthly", "max": "max:monthly", "basic": "basic_7d"}
+APPLE_REGULAR_PRODUCT = {"pro": "rayhan_pro_monthly", "pro_plus": "rayhan_pro_plus_monthly",
+                         "max": "rayhan_max_monthly", "basic": "rayhan_basic_7d"}
+GOOGLE_REGULAR_PRODUCT = {"pro": "pro:monthly", "pro_plus": "pro_plus:monthly",
+                          "max": "max:monthly", "basic": "basic_7d"}
 
-SUBSCRIPTION_PLAN_IDS = ("pro", "max")
+SUBSCRIPTION_PLAN_IDS = ("pro", "pro_plus", "max")
 BASIC_PLAN_ID = "basic"
 
 # §1.1: a non-SAR purchase is booked at RevenueCat's USD price × the SAR peg.
@@ -167,7 +175,7 @@ LIFECYCLE_EVENTS = PURCHASE_EVENTS | frozenset(
 
 # ``cancel_reason`` (research §D2/§D3). CUSTOMER_SUPPORT = a refund; it does NOT
 # mean auto-renew was turned off. BILLING_ERROR = the store could not charge —
-# not a user opt-out (web parity: a dunning lapse keeps the seat, 192 I2).
+# not a user opt-out (web parity: a dunning lapse is not a cancellation).
 CANCEL_REASON_REFUND = "CUSTOMER_SUPPORT"
 CANCEL_REASON_BILLING = "BILLING_ERROR"
 
@@ -185,7 +193,7 @@ INITIATED_BY_RENEWAL = ps.INITIATED_BY_RENEWAL
 # within this long before) the charged period's start. Anything later is a
 # lapsed user resubscribing — RevenueCat reports that as RENEWAL too
 # ("An existing subscription has been renewed or a lapsed user has
-# resubscribed") — and a resubscribe is a decision that may claim a seat.
+# resubscribed") — and a resubscribe is a new purchase, not a renewal.
 RENEWAL_GAP_TOLERANCE = timedelta(days=1)
 
 # Basic is sold as a one-time 7-day product; REST v1 lists every purchase.
@@ -821,75 +829,6 @@ def _batch_row(supabase: SupabaseClient, batch_id: str) -> Optional[dict]:
     return rows[0] if rows else None
 
 
-def _promo_quote(supabase: SupabaseClient, user_id: str, plan_id: str) -> Optional[dict]:
-    """``promo_quote(user, plan)`` (192). FAIL CLOSED: an error is "no quote"
-    (192's own comment on the function)."""
-    try:
-        res = supabase.rpc("promo_quote", {"p_user_id": user_id, "p_plan_id": plan_id}).execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("promo_quote unavailable for user=%s plan=%s — no quote: %s",
-                       user_id, plan_id, exc)
-        return None
-    rows = _rows(res)
-    if not rows or not rows[0].get("batch_id"):
-        return None
-    row = rows[0]
-    months = ps._quote_months(row.get("months"))
-    if months is None:
-        return None
-    return {"batch_id": str(row["batch_id"]), "price_tier": row.get("price_tier"),
-            "months": months}
-
-
-def _promo_tier_used(supabase: SupabaseClient, user_id: str, plan_id: str, tier: Any) -> Optional[bool]:
-    """``promo_tier_used`` (192), or None when it cannot be read."""
-    try:
-        res = supabase.rpc("promo_tier_used", {
-            "p_user_id": user_id, "p_plan_id": plan_id, "p_tier": int(tier),
-        }).execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.error("promo_tier_used failed for user=%s plan=%s tier=%s: %s",
-                     user_id, plan_id, tier, exc)
-        return None
-    data = getattr(res, "data", None)
-    if isinstance(data, list):
-        data = data[0] if data else None
-    if isinstance(data, dict):
-        data = next(iter(data.values()), None)
-    return bool(data)
-
-
-def _seat_rows(supabase: SupabaseClient, *, user_id: Optional[str] = None,
-               payment_id: Optional[str] = None) -> list[dict]:
-    q = supabase.table("early_adopter_seats").select(
-        "seat_id, user_id, payment_id, batch_id, released_at"
-    )
-    if user_id:
-        q = q.eq("user_id", user_id)
-    if payment_id:
-        q = q.eq("payment_id", payment_id)
-    return _rows(q.execute())
-
-
-def _live_seat_in_chain(supabase: SupabaseClient, user_id: str, provider: str,
-                        product_id: Optional[str]) -> bool:
-    """Is the user's live seat one this store chain claimed? A store refund
-    releases only that seat — never a web seat the store sale did not take."""
-    live = [s for s in _seat_rows(supabase, user_id=user_id) if not s.get("released_at")]
-    payment_ids = [str(s["payment_id"]) for s in live if s.get("payment_id")]
-    if not payment_ids:
-        return False
-    rows = _rows(
-        supabase.table("payment_transactions").select("payment_id, provider, store_product_id")
-        .in_("payment_id", payment_ids).execute()
-    )
-    return any(
-        r.get("provider") == provider
-        and canonical_product_id(r.get("store_product_id"), provider) == product_id
-        for r in rows
-    )
-
-
 def _grant_store_plan(supabase: SupabaseClient, user_id: str, plan_id: str, source: str,
                       payment_id: str, expires_at: datetime) -> Optional[dict]:
     rows = _rows(supabase.rpc("grant_store_plan", {
@@ -987,7 +926,8 @@ def _map_batch(
     amount: Optional[Decimal],
     list_price: Decimal,
 ) -> Optional[dict]:
-    """The seat batch a discounted store purchase sold (spec §2.2 step 2):
+    """The batch a discounted store purchase mirrors (spec §2.2 step 2; a
+    record only, never a seat — O7):
     first the ``store_offer_batches`` row live at ``purchased_at``, else the
     offer ref. Returns ``{batch_id, price_tier, price_sar, months, offer_kind,
     offer_ref}`` or None (regular price / not mappable)."""
@@ -1028,13 +968,10 @@ def _map_batch(
     if len(candidates) == 1:
         batch_id = str(candidates[0]["batch_id"])
     elif len(candidates) > 1:
-        # Several live offers on one product and no id in the event: the quote
-        # the backend showed this user is the one they bought (taken BEFORE the
-        # grant, so the user is not yet on the plan it describes).
-        quote = _promo_quote(supabase, user_id, plan_id)
-        match = [c for c in candidates if quote and c.get("batch_id") == quote["batch_id"]]
-        if match:
-            batch_id = str(match[0]["batch_id"])
+        # Several live offers on one product and no id in the event (the seed
+        # has one per product, O7): the newest mapping is the one on sale.
+        newest = max(candidates, key=lambda r: str(r.get("valid_from") or ""))
+        batch_id = str(newest["batch_id"])
     if batch_id is None and ref and kind != OFFER_KIND_INTRO:
         # Naming convention (spec §1.3): Apple promo id = batch id, Google
         # offer id = batch id with hyphens.
@@ -1129,9 +1066,9 @@ def _raw_payload(p: _Pass, amount_source: str) -> dict:
 
 
 def _batch_terms(batch: dict, amount: Decimal, amount_source: str) -> dict:
-    """``intro_offer_terms`` for a store batch sale (spec §2.2 step 2). The
-    claim RPC freezes the seat's price from ``offer_sar`` and gates on
-    ``amount_sar <= offer_sar + 0.01`` — equal by construction here."""
+    """``intro_offer_terms`` for a store batch sale (spec §2.2 step 2):
+    ``offer_sar`` is what the store charged (Apple's .99 point, O7), never the
+    batch's web price. No seat reads it."""
     terms: dict[str, Any] = {"offer_sar": ps._money(amount), "offer_months": batch["months"],
                              "store": True}
     if amount_source != "event":
@@ -1319,8 +1256,8 @@ async def _book_from_rest(supabase: SupabaseClient, p: _Pass, entry: StoreEntry)
 async def _apply_refund(supabase: SupabaseClient, p: _Pass, row: dict, entry: Optional[StoreEntry],
                         original_txn: Optional[str]) -> None:
     """Spec §2.2 CANCELLATION (refund): row → refunded + refunded_amount_sar,
-    end the plan if it was this payment's term, release the seat 'refund'.
-    ``revoked_at`` marks the plan/seat half done, so a retry finishes it once."""
+    end the plan if it was this payment's term (no seat: O7). ``revoked_at``
+    marks the plan half done, so a retry finishes it once."""
     payment_id = row["payment_id"]
     if row.get("status") != "refunded":
         await run_db(_update_payment, supabase, payment_id, {
@@ -1343,14 +1280,6 @@ async def _apply_refund(supabase: SupabaseClient, p: _Pass, row: dict, entry: Op
         await run_db(_update_sub, supabase, p.user_id, {"expires_at": ps._now_iso()})
         p.sub = await run_db(_fetch_sub, supabase, p.user_id)
         ended = True
-    # Web parity: a refund releases the seat (pricing v2 §1.4-7) — here only
-    # the seat this store chain holds. 192's release also gives back an
-    # 'upgraded' seat this purchase superseded (the row is 'refunded' first).
-    if await run_db(_live_seat_in_chain, supabase, p.user_id, row["provider"],
-                    canonical_product_id(row.get("store_product_id"), row["provider"])):
-        await run_db(subscription_service.release_early_adopter_seat, supabase, p.user_id,
-                     reason=subscription_service.RELEASE_REASON_REFUND, plan_id=row.get("plan_id"))
-        p.act("seat_released")
     await run_db(_update_payment, supabase, payment_id, {"revoked_at": ps._now_iso()})
     row["revoked_at"] = ps._now_iso()
     _tel("info", "store.refund", payment_id=payment_id, user_id=p.user_id,
@@ -1574,52 +1503,6 @@ async def _crossover_refund(supabase: SupabaseClient, p: _Pass, record: dict) ->
          status=status, reason=reason)
 
 
-async def _claim_seat(supabase: SupabaseClient, p: _Pass, row: dict) -> None:
-    """Seat (spec §2.2 step 5) behind the ineligible-offer guard (step 6)."""
-    batch_id = row.get("promo_batch_id")
-    if not (row.get("livemode") and batch_id and row.get("status") == "paid"
-            and row.get("initiated_by") == INITIATED_BY_USER
-            and row.get("plan_id") in SUBSCRIPTION_PLAN_IDS):
-        return
-    payment_id = row["payment_id"]
-    own = await run_db(_seat_rows, supabase, payment_id=payment_id)
-    if not own:
-        terms = row.get("intro_offer_terms") if isinstance(row.get("intro_offer_terms"), dict) else {}
-        if terms.get("offer_ineligible"):
-            return
-        live = [s for s in await run_db(_seat_rows, supabase, user_id=p.user_id)
-                if not s.get("released_at")]
-        same_batch = any(s.get("batch_id") == batch_id for s in live)
-        if not same_batch:
-            batch = await run_db(_batch_row, supabase, str(batch_id))
-            used = await run_db(_promo_tier_used, supabase, p.user_id, row["plan_id"],
-                                (batch or {}).get("price_tier") or 0) if batch else None
-            if used is None:
-                _tel("error", "store.offer_check_failed", payment_id=payment_id, user_id=p.user_id)
-                return
-            if used:
-                # The store sold an offer this user's tier history does not
-                # allow: Apple's own intro rules (the accepted leak, spec §2.4)
-                # — or a tampered client buying a promotional / developer offer
-                # the backend never quoted (security review M3: eligibility is
-                # client-side until a server-side hold exists). They paid: the
-                # plan stands, the seat does not. ERROR, ids only, so an alert
-                # can key on it.
-                logger.error("store.offer_ineligible: payment=%s user=%s batch=%s provider=%s",
-                             payment_id, p.user_id, batch_id, row.get("provider"))
-                _tel("error", "store.offer_ineligible", payment_id=payment_id,
-                     user_id=p.user_id, batch_id=str(batch_id), provider=row.get("provider"))
-                await run_db(_update_payment, supabase, payment_id,
-                             {"intro_offer_terms": {**terms, "offer_ineligible": True}})
-                p.act("offer_ineligible")
-                return
-    claim = await run_db(subscription_service.claim_early_adopter_seat, supabase, p.user_id,
-                         payment_id, plan_id=row.get("plan_id"))
-    if (claim or {}).get("action") == subscription_service.CLAIM_ACTION_CLAIMED:
-        p.act("seat_claimed")
-        await run_db(ps._alert_if_batch_near_full, supabase, str(batch_id))
-
-
 async def _grant_row(supabase: SupabaseClient, p: _Pass, row: dict,
                      entry: Optional[StoreEntry]) -> None:
     """Grant one paid store row (spec §2.2 steps 3–7)."""
@@ -1628,7 +1511,6 @@ async def _grant_row(supabase: SupabaseClient, p: _Pass, row: dict,
     plan_id = row.get("plan_id")
     provider = row["provider"]
     if row.get("fulfilled_at"):
-        await _claim_seat(supabase, p, row)   # idempotent; finishes a crashed pass
         return
     if not row.get("livemode") and not nonlive_allowed(p.user_id):
         # M2, second wall: no real money moved and this account is not on the
@@ -1700,7 +1582,6 @@ async def _grant_row(supabase: SupabaseClient, p: _Pass, row: dict,
     p.sub = await run_db(_fetch_sub, supabase, p.user_id)
     p.act("renewed" if row.get("initiated_by") == INITIATED_BY_RENEWAL else "granted")
 
-    await _claim_seat(supabase, p, row)
     if crossover is not None:
         await _crossover_refund(supabase, p, crossover)
 
@@ -1734,18 +1615,13 @@ async def _sync_flags(supabase: SupabaseClient, p: _Pass, entry: StoreEntry,
     if opted_out and not (sub or {}).get("renewal_cancelled_at"):
         when = (hint.event_at if hint and hint.type == EV_CANCELLATION and hint.event_at
                 else entry.unsubscribed_at)
+        # No seat to release: store sales never hold one (O7, module docstring).
         await run_db(_update_sub, supabase, p.user_id, {"renewal_cancelled_at": _iso(when)})
-        # Web cancel parity (pricing v2 §1.4-6): the seat goes, the tier is used.
-        await run_db(subscription_service.release_early_adopter_seat, supabase, p.user_id,
-                     reason=subscription_service.RELEASE_REASON_CANCELLED, plan_id=entry.plan_id)
         p.sub = {**(sub or {}), "renewal_cancelled_at": _iso(when)}
         p.act("renewal_cancelled")
         _tel("info", "store.renewal_cancelled", user_id=p.user_id, provider=entry.provider)
     elif entry.unsubscribed_at is None and (sub or {}).get("renewal_cancelled_at"):
         await run_db(_update_sub, supabase, p.user_id, {"renewal_cancelled_at": None})
-        # Web reactivate parity: the undo restores the seat.
-        await run_db(subscription_service.restore_early_adopter_seat, supabase, p.user_id,
-                     plan_id=entry.plan_id)
         p.sub = {**(sub or {}), "renewal_cancelled_at": None}
         p.act("renewal_restored")
         _tel("info", "store.renewal_restored", user_id=p.user_id, provider=entry.provider)
@@ -1781,7 +1657,7 @@ async def reconcile(
     parsed = parse_subscriber(subscriber)
     # M2: sandbox + Test Store sales count only for the non-live allowlist.
     entries = [e for e in parsed if e.livemode or nonlive_allowed(user_id)]
-    plans = await run_db(ps._fetch_plans, supabase, ["basic", "pro", "max"])
+    plans = await run_db(ps._fetch_plans, supabase, ["basic", "pro", "pro_plus", "max"])
     p = _Pass(user_id=user_id, via=via, hint=hint, plans=plans,
               sub=await run_db(_fetch_sub, supabase, user_id))
     if len(entries) < len(parsed):
@@ -2097,86 +1973,72 @@ async def app_sync(supabase: SupabaseClient, user_id: str, *, redis: Any = None)
 # ═══════════════════════════════════════════════════════════════════════════
 
 APP_STORES = ("apple", "google")
-OFFER_PLAN_IDS = ("pro", "max")
+OFFER_PLAN_IDS = SUBSCRIPTION_PLAN_IDS
 
 
 def _offer(product_id: str, purchase: str, *, offer_ref: Optional[str] = None,
-           months: Optional[int] = None, limited: bool = False) -> dict:
+           months: Optional[int] = None) -> dict:
     """``AppStoreOffer`` (frontend/lib/contracts/payments.ts). Never a count, a
     batch id, a tier number or a price (spec §2.3-7). ``intro_eligibility_jws``
-    is always null in v1 (spec §2.4)."""
+    is always null in v1 (spec §2.4). ``limited_seats`` is always false: app
+    offers are uncapped (O7)."""
     return {"product_id": product_id, "purchase": purchase, "offer_ref": offer_ref,
-            "intro_eligibility_jws": None, "offer_months": months, "limited_seats": bool(limited)}
+            "intro_eligibility_jws": None, "offer_months": months, "limited_seats": False}
 
 
-def _apple_plan_products(plan_id: str) -> frozenset[str]:
-    """Every Apple product that sells ``plan_id`` (one subscription group)."""
-    return frozenset(p for p, plan in PRODUCT_PLAN.items()
-                     if plan == plan_id and p.startswith("rayhan_"))
-
-
-def _live_intro_on(supabase: SupabaseClient, product_id: str, now: datetime) -> Optional[dict]:
-    """The Apple intro on sale on ``product_id`` right now → ``{batch_id,
-    months}``, or None."""
-    row = next((r for r in _offer_rows(supabase, store=PROVIDER_APPLE, product_id=product_id)
-                if r.get("offer_kind") == OFFER_KIND_INTRO and _live_at(r, now)), None)
-    if row is None:
+def _live_offer_on(supabase: SupabaseClient, store: str, product_id: str, kind: str,
+                   now: datetime) -> Optional[dict]:
+    """The ``kind`` offer on sale on ``product_id`` right now → ``{offer_ref,
+    months}``, or None. Newest mapping first (the seed has one per product)."""
+    rows = sorted((r for r in _offer_rows(supabase, store=store, product_id=product_id)
+                   if r.get("offer_kind") == kind and _live_at(r, now)),
+                  key=lambda r: str(r.get("valid_from") or ""), reverse=True)
+    if not rows:
         return None
-    batch = _batch_row(supabase, str(row["batch_id"]))
+    batch = _batch_row(supabase, str(rows[0]["batch_id"]))
     months = ps._quote_months((batch or {}).get("months"))
-    return {"batch_id": str(row["batch_id"]), "months": months} if months else None
+    return {"offer_ref": str(rows[0]["offer_ref"]), "months": months} if months else None
 
 
-def _plan_offer(supabase: SupabaseClient, *, user_id: str, store: str, plan_id: str,
-                intro_eligible: frozenset[str]) -> dict:
-    """One plan's offer for a purchasable plan (sync; through run_db)."""
+def _google_intro_used(supabase: SupabaseClient, user_id: str) -> bool:
+    """Has this user ever bought a Play subscription? Apple's intro is once per
+    Apple ID per group and Apple enforces it; a Play developer-determined offer
+    is checked by nobody but us, so the same rule is applied here: one
+    discounted start per user, any plan. FAIL CLOSED (an error = used: the
+    screen then shows, and the app buys, the regular price)."""
+    try:
+        rows = _rows(
+            supabase.table("payment_transactions").select("payment_id")
+            .eq("user_id", user_id).eq("provider", PROVIDER_GOOGLE)
+            .in_("plan_id", list(SUBSCRIPTION_PLAN_IDS)).limit(1).execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("app-offers: Play history unreadable for user=%s — regular price: %s",
+                       user_id, type(exc).__name__)
+        return True
+    return bool(rows)
+
+
+def _plan_offer(supabase: SupabaseClient, *, store: str, plan_id: str,
+                intro_eligible: frozenset[str], google_intro_used: bool) -> dict:
+    """One plan's offer for a purchasable plan (sync; through run_db). O7: the
+    live store mapping alone decides — no promo_quote, no seats, no profession
+    tier (spec 08 §2.3)."""
     regular = APPLE_REGULAR_PRODUCT[plan_id] if store == "apple" else GOOGLE_REGULAR_PRODUCT[plan_id]
-    quote = _promo_quote(supabase, user_id, plan_id)
     now = _now()
-    if quote is not None:
-        months = quote["months"]
-        rows = [r for r in _offer_rows(supabase, store=store, batch_id=quote["batch_id"])
-                if _live_at(r, now)]
-        if store == "apple":
-            intro = next((r for r in rows if r.get("offer_kind") == OFFER_KIND_INTRO
-                          and r.get("product_id") in intro_eligible), None)
+    if store == "apple":
+        # Apple decides intro eligibility and applies the intro on a plain buy;
+        # the device reports it (``intro_eligible``) so the screen matches the
+        # charge.
+        if regular in intro_eligible:
+            intro = _live_offer_on(supabase, PROVIDER_APPLE, regular, OFFER_KIND_INTRO, now)
             if intro is not None:
-                return _offer(str(intro["product_id"]), "intro", months=months, limited=True)
-            if _apple_plan_products(plan_id) & intro_eligible:
-                # The device says this Apple ID is NEW to the group, and the
-                # quoted batch has no intro on an eligible product. Apple only
-                # signs promotional offers for customers who had a subscription
-                # (research §B1), so `promotional` would be refused; a plain buy
-                # gets the main product's intro whatever we say — the accepted
-                # leak (spec §2.4), booked without a seat by the webhook's offer
-                # guard. Say what Apple will actually charge.
-                mapped = _live_intro_on(supabase, regular, now)
-                _tel("info", "store.intro_leak_possible", user_id=user_id, plan_id=plan_id,
-                     product_id=regular)
-                return _offer(regular, "intro", months=(mapped or {}).get("months"),
-                              limited=mapped is not None)
-            promo = next((r for r in rows if r.get("offer_kind") == OFFER_KIND_PROMOTIONAL), None)
-            if promo is not None:
-                return _offer(str(promo["product_id"]), "promotional",
-                              offer_ref=str(promo["offer_ref"]), months=months, limited=True)
-        else:
-            dev = next((r for r in rows if r.get("offer_kind") == OFFER_KIND_DEVELOPER), None)
-            if dev is not None:
-                return _offer(str(dev["product_id"]), "developer_offer",
-                              offer_ref=str(dev["offer_ref"]), months=months, limited=True)
-        logger.warning("app-offers: quote has no live %s mapping (plan=%s user=%s)",
-                       store, plan_id, user_id)
-    if store == "apple" and _apple_plan_products(plan_id) & intro_eligible:
-        # No quote (or no usable mapping), but the device is NEW to the group:
-        # a plain buy of the main product gets its intro whatever we say, and
-        # nothing in v1 can stop it (spec §2.4) — the accepted leak, booked
-        # without a seat by the webhook's offer guard. Make the screen match
-        # the charge. No live intro on the product → nothing to leak: regular.
-        mapped = _live_intro_on(supabase, regular, now)
-        if mapped is not None:
-            _tel("info", "store.intro_leak_possible", user_id=user_id, plan_id=plan_id,
-                 product_id=regular)
-            return _offer(regular, "intro", months=mapped["months"], limited=True)
+                return _offer(regular, "intro", months=intro["months"])
+        return _offer(regular, "regular")
+    if not google_intro_used:
+        dev = _live_offer_on(supabase, PROVIDER_GOOGLE, regular, OFFER_KIND_DEVELOPER, now)
+        if dev is not None:
+            return _offer(regular, "developer_offer", offer_ref=dev["offer_ref"], months=dev["months"])
     return _offer(regular, "regular")
 
 
@@ -2192,18 +2054,20 @@ async def app_offers(supabase: SupabaseClient, user_id: str, *, store: str,
     running = _running(sub)
     current_plan = (sub or {}).get("plan_id") if running else None
     shape = {"enabled": False, "managed_by": managed, "current_plan": current_plan,
-             "pro": None, "max": None, "basic": None, "prompt": None, "ends_web_plan": False}
+             "pro": None, "pro_plus": None, "max": None, "basic": None, "prompt": None,
+             "ends_web_plan": False}
     if not enabled:
         return shape
     shape["enabled"] = True
     if managed in APP_STORES and managed != store:
         return shape                          # billed by the OTHER store: nothing here
 
-    plans = await run_db(ps._fetch_plans, supabase, ["basic", "pro", "max"])
+    plans = await run_db(ps._fetch_plans, supabase, ["basic", "pro", "pro_plus", "max"])
     current_rank = ps._plan_rank(current_plan) if running else None
     source = (sub or {}).get("source")
     # The Test Store stands in for whichever store the dev build runs on.
     this_store = source in (store, PROVIDER_TEST_STORE)
+    google_used = (await run_db(_google_intro_used, supabase, user_id)) if store == "google" else False
 
     for plan_id in OFFER_PLAN_IDS:
         if (plans.get(plan_id) or {}).get("price_sar") is None:
@@ -2213,8 +2077,8 @@ async def app_offers(supabase: SupabaseClient, user_id: str, *, store: str,
             continue                          # no downgrade (web create_checkout)
         if running and current_plan == plan_id and this_store:
             continue                          # already on it with this store
-        shape[plan_id] = await run_db(_plan_offer, supabase, user_id=user_id, store=store,
-                                      plan_id=plan_id, intro_eligible=intro_eligible)
+        shape[plan_id] = await run_db(_plan_offer, supabase, store=store, plan_id=plan_id,
+                                      intro_eligible=intro_eligible, google_intro_used=google_used)
 
     if (plans.get(BASIC_PLAN_ID) or {}).get("price_sar") is not None:
         rank = ps._plan_rank(BASIC_PLAN_ID)
@@ -2224,7 +2088,8 @@ async def app_offers(supabase: SupabaseClient, user_id: str, *, store: str,
             shape["basic"] = _offer(product, "regular")
 
     reason, _ended_at = ps._basic_ended(sub)
-    if reason and any((shape.get(k) or {}).get("limited_seats") for k in OFFER_PLAN_IDS):
+    if reason and any((shape.get(k) or {}).get("purchase") in ("intro", "developer_offer")
+                      for k in OFFER_PLAN_IDS):
         shape["prompt"] = reason
     shape["ends_web_plan"] = managed == "moyasar"
     return shape

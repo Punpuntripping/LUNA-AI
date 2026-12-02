@@ -18,14 +18,25 @@ import type { StoreProductShape } from "./store-shapes";
 //   Android developer_offer / regular → purchaseSubscriptionOption with the
 //                          option `monthly:<offer_ref>` / `monthly` — never
 //                          purchaseStoreProduct, which auto-picks an offer
-//   Android Pro → Max    → + product change from Pro, CHARGE_PRORATED_PRICE
+//   Android upgrade      → + product change from the running Play plan
+//   (Pro → Pro Plus / Max, Pro Plus → Max), CHARGE_PRORATED_PRICE
 //   Basic                → the one-time product (purchaseStoreProduct)
 //
 // An offer the store product does not carry is refused with an Arabic message:
 // never a silent fallback to another price.
 
-/** The Google Pro subscription a Max purchase replaces (`pro:monthly` → `pro`). */
-export const GOOGLE_PRO_PRODUCT_ID = "pro:monthly";
+/** The Google subscription an upgrade replaces, by the running plan
+ *  (`pro:monthly` → `pro`). Rank order = the web's PLAN_RANK. */
+export const GOOGLE_SUBSCRIPTION_PRODUCT_IDS: Readonly<Record<string, string>> = {
+  pro: "pro:monthly",
+  pro_plus: "pro_plus:monthly",
+  max: "max:monthly",
+};
+const SUBSCRIPTION_RANK: ReadonlyMap<string, number> = new Map([
+  ["pro", 1],
+  ["pro_plus", 2],
+  ["max", 3],
+]);
 
 export type PurchasePlan =
   | { method: "storeProduct" }
@@ -65,16 +76,19 @@ function applePlan({ offer, product }: PurchasePlanInput): PurchasePlan {
 }
 
 /**
- * Pro → Max on Google replaces the running Pro subscription. The SDK wants the
- * subscription id WITHOUT the base plan: purchases-android strips `:monthly`
- * itself ("Using incorrect oldProductId … The productId should not contain the
- * basePlanId"), so `pro` is the documented form. Only when Google bills the
- * user's running Pro — a web or Apple Pro has nothing on Play to replace.
+ * An upgrade on Google (Pro → Pro Plus / Max, Pro Plus → Max) replaces the
+ * running Play subscription. The SDK wants the subscription id WITHOUT the base
+ * plan: purchases-android strips `:monthly` itself ("Using incorrect
+ * oldProductId … The productId should not contain the basePlanId"), so `pro` is
+ * the documented form. Only when Google bills the user's running plan — a web
+ * or Apple plan has nothing on Play to replace.
  */
 function googleUpgradeFrom({ planId, managedBy, currentPlan }: PurchasePlanInput): string | null {
-  return planId === "max" && managedBy === "google" && currentPlan === "pro"
-    ? googleSubscriptionId(GOOGLE_PRO_PRODUCT_ID)
-    : null;
+  if (managedBy !== "google" || !currentPlan) return null;
+  const from = SUBSCRIPTION_RANK.get(currentPlan);
+  const to = SUBSCRIPTION_RANK.get(planId);
+  const old = GOOGLE_SUBSCRIPTION_PRODUCT_IDS[currentPlan];
+  return from !== undefined && to !== undefined && to > from && old ? googleSubscriptionId(old) : null;
 }
 
 function googlePlan(input: PurchasePlanInput): PurchasePlan {

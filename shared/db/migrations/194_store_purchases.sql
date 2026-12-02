@@ -10,12 +10,10 @@
 --             (trg_payment_receipt_no + assign_payment_receipt_no — REPLACED
 --             here, A1), 120 (renewal_cancelled_at), 132
 --             (renewal_failed_count, the initiated_by / period_start CHECKs,
---             uniq_payment_renewal_period — REBUILT here, A2), 138/183/192
---             (early_adopter_seats, claim_early_adopter_seat — REPLACED here
---             from 192 §6.7, A3), 192 (promo_batches,
+--             uniq_payment_renewal_period — REBUILT here, A2), 192 (promo_batches,
 --             payment_transactions.promo_batch_id, the V7 column grants).
---             ⚠ §0 refuses to run before 192, and refuses to replace a
---             function whose live body is not the one this file expects.
+--             ⚠ §0 refuses to run before 192, and refuses to replace the
+--             receipt function unless its live body is the one this file expects.
 -- Idempotent: ADD COLUMN / CREATE TABLE / CREATE INDEX IF NOT EXISTS, named
 --             constraints added only when absent, a seed that never re-inserts
 --             a mapping it ever held, CREATE OR REPLACE on a NEW signature
@@ -29,16 +27,17 @@
 -- ── WHY ─────────────────────────────────────────────────────────────────────
 -- The app sells Pro / Max / Basic through Apple and Google via RevenueCat
 -- (owner O1–O6, spec 08 §0). A store sale must land in the SAME ledger and the
--- SAME subscription row as a web sale — finance, the quota gate and the seat
--- batches all read those — but three things differ:
+-- SAME subscription row as a web sale — finance, the quota gate and batch
+-- analytics all read those — but three things differ:
 --   * the store, not Moyasar, took the money and owns the receipt, the refund
 --     and the renewal (B4: Moyasar must never charge a store row);
 --   * the store decides the term: expires_at is the STORE's expiry, never
 --     now() + duration (grant_store_plan);
 --   * a sale can be a sandbox / Test Store one (livemode = false) that must
---     never count as revenue or take a seat.
--- A discounted store sale must also find its seat batch. Store offers are
--- configured per batch and rolled over by hand (O4), so the mapping is DATA
+--     never count as revenue.
+-- A discounted store sale is also stamped with the web batch it mirrors, as a
+-- record only (owner O7: store purchases never take a web seat). Store offers
+-- are configured per batch and rolled over by hand (O4), so the mapping is DATA
 -- with history (store_offer_batches), like the batches themselves (192).
 --
 -- ── SHIPS INERT ─────────────────────────────────────────────────────────────
@@ -54,8 +53,6 @@
 --     no store row exists yet;
 --   * (A2) every live row is Moyasar, so the rebuilt renewal index holds
 --     exactly the rows the old one held;
---   * (A3) every live payment is livemode = true (the default), so the claim
---     answers exactly as 192's;
 --   * authenticated cannot read the new payment_transactions columns (192 V7:
 --     column-level SELECT, deny-by-default for later columns). No client reads
 --     them.
@@ -134,14 +131,6 @@
 --      old one dropped, new one renamed; skipped when the live predicate
 --      already names provider. Every live row is Moyasar, so no uniqueness is
 --      lost. The backend matches the index by NAME (23505), which is kept.
--- (A3) A second wall in claim_early_adopter_seat: no seat for a non-live
---      payment. The body is 192 §6.7 VERBATIM plus one change: t.livemode is
---      selected into v_pay, and right after idempotency key 1 a payment with
---      livemode false answers 'plan_not_eligible' (+ NOTICE). It comes after
---      key 1 so a seat that already exists is still reported, never hidden.
---      Same signature, RETURNS, SECURITY DEFINER, search_path and grants, so
---      192's single-overload guard stays green. §6b proves the live body was
---      192's before the replace; drift aborts the run.
 -- Fix (coordinator): the §7.1 column alias `notnull` (reserved) → want_nn.
 --
 -- ── REVISION 2026-10-28 (security review M1) ───────────────────────────────
@@ -194,7 +183,7 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 -- ── 0. 192 must be live; every column grant_store_plan writes must exist;
---       the two functions this file REPLACES are snapshotted (A1, A3) ───────
+--       the function this file REPLACES is snapshotted (A1) ─────────────────
 DO $$
 DECLARE
     v_n   INTEGER;
@@ -218,23 +207,6 @@ BEGIN
         (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))
            FROM pg_proc p
           WHERE p.oid = to_regprocedure('public.assign_payment_receipt_no()')),
-        true);
-
-    -- (A3) claim_early_adopter_seat: exactly one overload with 192's signature
-    -- (a CREATE OR REPLACE on another signature would add a second overload —
-    -- PGRST203, and 192's guard goes red). Body snapshotted, judged in §6b.
-    SELECT count(*) INTO v_n
-      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-     WHERE n.nspname = 'public' AND p.proname = 'claim_early_adopter_seat';
-    IF v_n <> 1 OR to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)') IS NULL THEN
-        RAISE EXCEPTION
-            '194: expected exactly one public.claim_early_adopter_seat(uuid, uuid), found % overload(s) — '
-            'nothing changed', v_n;
-    END IF;
-    PERFORM set_config('m194.claim_src_md5',
-        (SELECT md5(btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')))
-           FROM pg_proc p
-          WHERE p.oid = to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)')),
         true);
 
     IF to_regclass('public.promo_batches') IS NULL
@@ -378,7 +350,7 @@ COMMENT ON COLUMN public.payment_transactions.provider IS
     'of that for their rows.';
 COMMENT ON COLUMN public.payment_transactions.livemode IS
     'FALSE for Apple / Google sandbox and the RevenueCat Test Store (194): no '
-    'real money moved. Revenue sums, seat claims and batch counters must filter '
+    'real money moved. Revenue sums and batch counters must filter '
     'livemode = true. Moyasar rows keep the default TRUE, as does every pre-194 '
     'row.';
 COMMENT ON COLUMN public.payment_transactions.store_transaction_id IS
@@ -394,8 +366,8 @@ COMMENT ON COLUMN public.payment_transactions.store_original_transaction_id IS
     'user_subscriptions.';
 COMMENT ON COLUMN public.payment_transactions.store_product_id IS
     'Store product id as RevenueCat reports it (194): Apple rayhan_pro_monthly / '
-    'rayhan_pro_monthly_offer / rayhan_max_monthly / rayhan_basic_7d, Google '
-    'subscriptionId:basePlanId (pro:monthly, max:monthly) or basic_7d. The '
+    'rayhan_pro_plus_monthly / rayhan_max_monthly / rayhan_basic_7d, Google '
+    'subscriptionId:basePlanId (pro:monthly, pro_plus:monthly, max:monthly) or basic_7d. The '
     'backend maps it to plan_id; with store_offer_ref it maps to a '
     'store_offer_batches row.';
 COMMENT ON COLUMN public.payment_transactions.store_offer_ref IS
@@ -512,6 +484,61 @@ BEGIN
         ALTER INDEX public.uniq_payment_renewal_period_194 RENAME TO uniq_payment_renewal_period;
         RAISE NOTICE '194: uniq_payment_renewal_period rebuilt, scoped to Moyasar';
     END IF;
+END $$;
+
+-- ── 1c-bis. (A2) 226's cross-plan guard is Moyasar's too ──────────────────
+-- 226 (scheduled downgrade, applied after this file was first written) added
+-- uniq_payment_renewal_period_any_plan: one non-failed renewal per
+-- (user, period_start) across plans — a Moyasar dunning guard. Store renewal
+-- rows (period_start = purchased_at) are deduplicated by uniq_payment_store_txn,
+-- so they leave this guard exactly like §1c. Same temp-build → drop → rename;
+-- the new predicate is a subset of 226's, so the build cannot hit a duplicate.
+-- If 226 is not applied, there is nothing to scope.
+DO $$
+DECLARE
+    v_def  TEXT;
+    v_pred TEXT;
+BEGIN
+    SELECT pg_get_indexdef(i.indexrelid), pg_get_expr(i.indpred, i.indrelid)
+      INTO v_def, v_pred
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+     WHERE i.indrelid = 'public.payment_transactions'::regclass
+       AND c.relname = 'uniq_payment_renewal_period_any_plan';
+    IF NOT FOUND THEN
+        RAISE NOTICE '194: uniq_payment_renewal_period_any_plan absent (226 not applied) — nothing to scope';
+        RETURN;
+    END IF;
+
+    IF v_pred LIKE '%provider%' THEN
+        RAISE NOTICE '194: uniq_payment_renewal_period_any_plan is already scoped by provider — kept (%)', v_pred;
+    ELSE
+        IF v_def NOT LIKE 'CREATE UNIQUE INDEX %(user_id, period_start)%'
+           OR v_pred NOT LIKE '%initiated_by = ''renewal''%'
+           OR v_pred NOT LIKE '%status <> ''failed''%'
+           OR v_pred NOT LIKE '%user_id IS NOT NULL%'
+           OR v_pred NOT LIKE '%period_start IS NOT NULL%' THEN
+            RAISE EXCEPTION
+                '194: uniq_payment_renewal_period_any_plan is not 226''s (%) — read it live and reconcile. '
+                'Nothing changed.', v_def;
+        END IF;
+
+        DROP INDEX IF EXISTS public.uniq_payment_renewal_period_any_plan_194;
+        CREATE UNIQUE INDEX uniq_payment_renewal_period_any_plan_194
+            ON public.payment_transactions (user_id, period_start)
+            WHERE initiated_by = 'renewal'
+              AND status <> 'failed'
+              AND user_id IS NOT NULL
+              AND period_start IS NOT NULL
+              AND COALESCE(provider, 'moyasar') = 'moyasar';
+        DROP INDEX public.uniq_payment_renewal_period_any_plan;
+        ALTER INDEX public.uniq_payment_renewal_period_any_plan_194
+            RENAME TO uniq_payment_renewal_period_any_plan;
+        RAISE NOTICE '194: uniq_payment_renewal_period_any_plan rebuilt, scoped to Moyasar';
+    END IF;
+
+    EXECUTE $c$COMMENT ON INDEX public.uniq_payment_renewal_period_any_plan IS
+'THE cross-plan double-charge guard (226; scoped to Moyasar by 194 A2). At most ONE non-failed MOYASAR renewal charge per (user, period_start), whatever plan it charges — a scheduled downgrade lets one period be attempted under the current plan or the scheduled one, which 132''s per-plan uniq_payment_renewal_period cannot see. Only status = ''failed'' releases the slot. Store renewal rows (provider apple / google / test_store) are outside it; uniq_payment_store_txn deduplicates them. COALESCE keeps a provider-less row inside, as before. The backend''s renewal pre-filter must match it: same period, any plan.'$c$;
 END $$;
 
 -- A rebuilt index is a new object: its comment is set here every run.
@@ -684,24 +711,21 @@ BEGIN
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', v_seq);
 END $$;
 
--- The seed (§1.3, owner naming: Apple promotional offer id = batch id, Google
--- offer id = batch id with hyphens, Apple intro offer_ref = 'intro').
+-- The seed (§1.3, owner O7 2026-12-02: one intro per subscription, no Apple
+-- promotional offers; Google offer id = batch id with hyphens, Apple intro
+-- offer_ref = 'intro'). The batch is the web offer the store offer mirrors
+-- (price, months) — a record for analytics; store purchases never take a seat.
 -- (I1) Never re-inserts a mapping it ever held, and never fights a live row
 -- that already holds the offer key (after a rollover, that row is the truth).
 INSERT INTO public.store_offer_batches (store, product_id, offer_kind, offer_ref, batch_id)
 SELECT v.store, v.product_id, v.offer_kind, v.offer_ref, v.batch_id
   FROM (VALUES
-        ('apple',  'rayhan_pro_monthly',       'intro',           'intro',    'pro_t2_a'),
-        ('apple',  'rayhan_pro_monthly',       'promotional',     'pro_t2_a', 'pro_t2_a'),
-        ('apple',  'rayhan_pro_monthly_offer', 'intro',           'intro',    'pro_t1_a'),
-        ('apple',  'rayhan_pro_monthly_offer', 'promotional',     'pro_t1_a', 'pro_t1_a'),
-        ('apple',  'rayhan_max_monthly',       'intro',           'intro',    'max_t1_a'),
-        ('apple',  'rayhan_max_monthly',       'promotional',     'max_t1_a', 'max_t1_a'),
-        ('apple',  'rayhan_max_monthly',       'promotional',     'max_t2_a', 'max_t2_a'),
-        ('google', 'pro:monthly',              'developer_offer', 'pro-t1-a', 'pro_t1_a'),
-        ('google', 'pro:monthly',              'developer_offer', 'pro-t2-a', 'pro_t2_a'),
-        ('google', 'max:monthly',              'developer_offer', 'max-t1-a', 'max_t1_a'),
-        ('google', 'max:monthly',              'developer_offer', 'max-t2-a', 'max_t2_a')
+        ('apple',  'rayhan_pro_monthly',       'intro',           'intro',         'pro_t2_a'),
+        ('apple',  'rayhan_pro_plus_monthly',  'intro',           'intro',         'pro_plus_t1_a'),
+        ('apple',  'rayhan_max_monthly',       'intro',           'intro',         'max_t2_c'),
+        ('google', 'pro:monthly',              'developer_offer', 'pro-t2-a',      'pro_t2_a'),
+        ('google', 'pro_plus:monthly',         'developer_offer', 'pro-plus-t1-a', 'pro_plus_t1_a'),
+        ('google', 'max:monthly',              'developer_offer', 'max-t2-c',      'max_t2_c')
        ) v(store, product_id, offer_kind, offer_ref, batch_id)
  WHERE NOT EXISTS (
         SELECT 1
@@ -717,9 +741,11 @@ COMMENT ON TABLE public.store_offer_batches IS
     '§1.3). One row per (store, product, offer) per sale window [valid_from, '
     'valid_to); valid_to NULL = on sale now. A webhook maps a discounted '
     'purchase to the row whose window contains purchased_at, so a late webhook '
-    'still finds the batch that was on sale. ROLLOVER (owner O4, manual, the day '
-    'promo.batch_near_full fires; scripts/store/rollover_batch.py): in ONE '
-    'transaction, UPDATE … SET valid_to = now() on the filled batch''s live rows '
+    'still finds the batch that was on sale. The batch is a record only: store '
+    'purchases never claim a web seat and app offers are never capped (owner O7, '
+    '2026-12-02). ROLLOVER (manual, when the web offer the app mirrors changes; '
+    'scripts/store/rollover_batch.py): in ONE '
+    'transaction, UPDATE … SET valid_to = now() on the old batch''s live rows '
     'and INSERT the next batch''s rows. Never DELETE (history). No test_store '
     'rows: the RevenueCat Test Store has no offers. RLS on, no policies, '
     'service_role only — the batch structure is never disclosed.';
@@ -740,8 +766,9 @@ COMMENT ON COLUMN public.store_offer_batches.offer_ref IS
     'Apple promotional offer id (= batch_id) or the Google offer id (= batch_id '
     'hyphenated). Safe to send to the app; the batch_id is not.';
 COMMENT ON COLUMN public.store_offer_batches.batch_id IS
-    'The promo_batches row this offer sells. The seat claim and the frozen '
-    'terms come from that batch, exactly as for a web sale.';
+    'The promo_batches row this offer mirrors. A sale on it is stamped with '
+    'that batch (promo_batch_id) as a record only: the amount booked is the '
+    'store''s actual price and no web seat is claimed (owner O7).';
 COMMENT ON COLUMN public.store_offer_batches.valid_from IS
     'Start of the sale window (inclusive).';
 COMMENT ON COLUMN public.store_offer_batches.valid_to IS
@@ -1071,450 +1098,6 @@ GRANT  EXECUTE ON FUNCTION public.grant_store_plan(uuid, text, text, uuid, times
 
 
 -- ════════════════════════════════════════════════════════════════════════════
--- 6b. (A3) claim_early_adopter_seat — 192 §6.7 verbatim + the livemode wall
--- ════════════════════════════════════════════════════════════════════════════
--- The ONLY differences from 192_promo_price_tiers.sql §6.7 (lines 1124–1473):
---   1. `, t.livemode` appended to the v_pay select list;
---   2. the "-- 194:" block right after idempotency key 1.
--- The check below this function proves that removing exactly those two edits
--- gives back the body that was live before this file ran. A future edit to
--- this copy must keep that true, or update the check with it.
-CREATE OR REPLACE FUNCTION public.claim_early_adopter_seat(p_user_id uuid, p_payment_id uuid)
- RETURNS TABLE(seat_id uuid, promo_ends_at timestamp with time zone, over_capacity boolean, action text)
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public'
-AS $function$
-DECLARE
-    v_pay      RECORD;
-    v_plan     RECORD;
-    v_camp     RECORD;
-    v_seat     RECORD;
-    v_batch    RECORD;
-    v_held     RECORD;
-    v_has_held BOOLEAN := false;
-    v_live     INTEGER;
-    v_over     BOOLEAN := false;
-    v_gross    NUMERIC;
-    v_at       TIMESTAMPTZ;
-    v_ends     TIMESTAMPTZ;
-    v_id       UUID;
-    v_v2       BOOLEAN;
-    v_v2_at    TIMESTAMPTZ;
-    v_price    NUMERIC;
-    v_months   INTEGER;
-    v_raw_sar  TEXT;
-    v_raw_mon  TEXT;
-BEGIN
-    -- ⚠ FIRST, same key as 138 — every writer of the seat table takes it.
-    PERFORM pg_advisory_xact_lock(hashtext('early_adopter_seats')::bigint);
-
-    SELECT t.user_id, t.plan_id, t.paid_at, t.amount_sar, t.upgrade_credit_sar,
-           t.promo_batch_id, t.created_at, t.intro_offer_terms, t.livemode
-      INTO v_pay
-      FROM public.payment_transactions t
-     WHERE t.payment_id = p_payment_id;
-
-    IF NOT FOUND THEN
-        RAISE NOTICE 'claim_early_adopter_seat: payment % not found', p_payment_id;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'payment_not_found'::text;
-        RETURN;
-    END IF;
-
-    -- Idempotency key 1: this exact payment (both paths).
-    SELECT s.seat_id AS id, s.promo_ends_at AS ends, s.over_capacity AS over_cap
-      INTO v_seat
-      FROM public.early_adopter_seats s
-     WHERE s.payment_id = p_payment_id;
-
-    IF FOUND THEN
-        RETURN QUERY SELECT v_seat.id, v_seat.ends, v_seat.over_cap, 'already_claimed'::text;
-        RETURN;
-    END IF;
-
-    -- 194: a payment that moved no real money (store sandbox / RevenueCat Test
-    -- Store, livemode false) never takes a seat. After key 1 on purpose: a seat
-    -- this payment already holds is still reported, never hidden.
-    IF v_pay.livemode IS FALSE THEN
-        RAISE NOTICE 'claim_early_adopter_seat: payment % is not live (livemode false) — no seat', p_payment_id;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-        RETURN;
-    END IF;
-
-    IF p_user_id IS NULL OR (v_pay.user_id IS NOT NULL AND v_pay.user_id <> p_user_id) THEN
-        RAISE NOTICE 'claim_early_adopter_seat: user mismatch (arg=%, payment=%)',
-                     p_user_id, v_pay.user_id;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'user_mismatch'::text;
-        RETURN;
-    END IF;
-
-    -- ══ v2: the payment was priced from a batch (192) ══════════════════════
-    IF v_pay.promo_batch_id IS NOT NULL THEN
-        SELECT b.batch_id AS bid, b.plan_id AS bplan, b.price_tier AS btier,
-               b.price_sar AS bprice, b.months AS bmonths, b.seat_limit AS blimit
-          INTO v_batch
-          FROM public.promo_batches b
-         WHERE b.batch_id = v_pay.promo_batch_id;
-
-        IF NOT FOUND THEN                     -- unreachable while the FK stands
-            RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-            RETURN;
-        END IF;
-        IF v_batch.bplan IS DISTINCT FROM v_pay.plan_id THEN
-            RAISE WARNING
-                'claim_early_adopter_seat: payment % is for plan % but carries batch % '
-                '(plan %) — no seat. Checkout bug: the stamped batch must be the one '
-                'promo_quote returned for this plan.',
-                p_payment_id, v_pay.plan_id, v_batch.bid, v_batch.bplan;
-            RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-            RETURN;
-        END IF;
-
-        -- (V1) THE QUOTED TERMS, not the batch row's current ones. Checkout
-        -- stamps intro_offer_terms {"offer_sar", "offer_months"} on every batch
-        -- sale; an operator may edit the batch between checkout and settlement
-        -- (the plan's whole point is that batches change by UPDATE), and the
-        -- customer bought what was on the screen. The batch row is only the
-        -- fallback for a payment that carries no terms. Parsed defensively — a
-        -- cast error here would 500 the webhook with the money already in.
-        v_raw_sar := v_pay.intro_offer_terms ->> 'offer_sar';
-        v_raw_mon := v_pay.intro_offer_terms ->> 'offer_months';
-
-        IF v_raw_sar ~ '^[0-9]+(\.[0-9]+)?$' THEN
-            v_price := round(v_raw_sar::numeric, 2);
-        ELSE
-            IF v_raw_sar IS NOT NULL THEN
-                RAISE WARNING
-                    'claim_early_adopter_seat: payment % has unreadable offer_sar % — '
-                    'using batch % price %', p_payment_id, v_raw_sar, v_batch.bid, v_batch.bprice;
-            END IF;
-            v_price := v_batch.bprice;
-        END IF;
-
-        -- regex and cast in separate statements: SQL does not promise to
-        -- evaluate the left side of an AND first
-        v_months := NULL;
-        IF v_raw_mon ~ '^[0-9]{1,2}$' THEN
-            v_months := v_raw_mon::integer;
-            IF v_months < 1 OR v_months > 12 THEN
-                v_months := NULL;
-            END IF;
-        END IF;
-        IF v_months IS NULL THEN
-            IF v_raw_mon IS NOT NULL THEN
-                RAISE WARNING
-                    'claim_early_adopter_seat: payment % has unreadable offer_months % — '
-                    'using batch % months %', p_payment_id, v_raw_mon, v_batch.bid, v_batch.bmonths;
-            END IF;
-            v_months := v_batch.bmonths;
-        END IF;
-
-        -- THE INVARIANT, per quote: a batch seat holder is someone charged the
-        -- quoted price (or less). gross = amount + credit = the price that was
-        -- on the screen; one cent covers q2 rounding; NULL fails closed (138).
-        v_gross := v_pay.amount_sar + COALESCE(v_pay.upgrade_credit_sar, 0);
-        IF v_gross IS NULL OR v_gross > v_price + 0.01 THEN
-            RAISE NOTICE
-                'claim_early_adopter_seat: payment % was quoted % (offer % in batch %) — no seat',
-                p_payment_id, v_gross, v_price, v_batch.bid;
-            RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'not_promo_priced'::text;
-            RETURN;
-        END IF;
-
-        -- The user's live seat, if any (early_adopter_seats_one_live: ≤ 1).
-        SELECT s.seat_id AS hid, s.batch_id AS hbatch, s.promo_ends_at AS hends,
-               s.over_capacity AS hover
-          INTO v_held
-          FROM public.early_adopter_seats s
-         WHERE s.user_id = p_user_id
-           AND s.released_at IS NULL
-         ORDER BY s.claimed_at DESC
-         LIMIT 1;
-        v_has_held := FOUND;
-
-        IF v_has_held THEN
-            IF v_held.hbatch IS NOT DISTINCT FROM v_batch.bid THEN
-                -- already seated in this very batch (another payment of the
-                -- same quote): keep the seat and its window
-                RETURN QUERY SELECT v_held.hid, v_held.hends, v_held.hover, 'already_claimed'::text;
-                RETURN;
-            END IF;
-        END IF;
-
-        -- Capacity of THIS batch, under the lock, before the insert. Past the
-        -- limit the seat is granted anyway and stamped (§1.4-5, 138 §3.5).
-        SELECT count(*) INTO v_live
-          FROM public.early_adopter_seats s
-         WHERE s.released_at IS NULL
-           AND s.batch_id = v_batch.bid;
-
-        IF v_live >= v_batch.blimit THEN
-            v_over := true;
-            RAISE NOTICE
-                'claim_early_adopter_seat: OVER CAPACITY — payment % was quoted batch % '
-                'before it filled; granting seat % of %',
-                p_payment_id, v_batch.bid, v_live + 1, v_batch.blimit;
-        END IF;
-
-        -- ANCHOR ON paid_at, NEVER now() (137/138: idempotent BY VALUE — both
-        -- confirmation paths compute the same window).
-        v_at   := COALESCE(v_pay.paid_at, now());
-        v_ends := v_at + make_interval(days => 30 * v_months);           -- (V1)
-
-        -- Release + insert in ONE subtransaction: a unique_violation (a manual
-        -- INSERT that skipped the lock) rolls the release back too.
-        BEGIN
-            IF v_has_held THEN
-                -- (I4) legacy seat, other plan, or a spent / other batch of
-                -- this plan: superseded by this purchase. Counts as used,
-                -- never forfeits. (V5) remembers WHICH payment superseded it,
-                -- so refunding that payment gives this seat back.
-                UPDATE public.early_adopter_seats s
-                   SET released_at            = now(),
-                       release_reason         = 'upgraded',
-                       released_by_payment_id = p_payment_id
-                 WHERE s.seat_id = v_held.hid;
-            END IF;
-
-            INSERT INTO public.early_adopter_seats AS s
-                (user_id, payment_id, claimed_at, promo_ends_at, over_capacity,
-                 batch_id, plan_id, price_tier, price_sar)
-            VALUES (p_user_id, p_payment_id, v_at, v_ends, v_over,
-                    v_batch.bid, v_batch.bplan, v_batch.btier, v_price)          -- (V1)
-            RETURNING s.seat_id, s.promo_ends_at, s.over_capacity
-                 INTO v_id, v_ends, v_over;
-        EXCEPTION WHEN unique_violation THEN
-            SELECT s.seat_id AS id, s.promo_ends_at AS ends, s.over_capacity AS over_cap
-              INTO v_seat
-              FROM public.early_adopter_seats s
-             WHERE s.payment_id = p_payment_id
-                OR (s.user_id = p_user_id AND s.released_at IS NULL)
-             ORDER BY s.claimed_at DESC
-             LIMIT 1;
-
-            RETURN QUERY SELECT v_seat.id, v_seat.ends, v_seat.over_cap, 'already_claimed'::text;
-            RETURN;
-        END;
-
-        RETURN QUERY SELECT v_id, v_ends, v_over, 'claimed'::text;
-        RETURN;
-    END IF;
-
-    -- ══ legacy path — 183's body from here ═════════════════════════════════
-    -- Idempotency key 2: the user already holds a live seat (an upgrade
-    -- carries the window over; 138 §1 rule 8).
-    SELECT s.seat_id AS id, s.promo_ends_at AS ends, s.over_capacity AS over_cap
-      INTO v_seat
-      FROM public.early_adopter_seats s
-     WHERE s.user_id = p_user_id
-       AND s.released_at IS NULL;
-
-    IF FOUND THEN
-        RETURN QUERY SELECT v_seat.id, v_seat.ends, v_seat.over_cap, 'already_claimed'::text;
-        RETURN;
-    END IF;
-
-    SELECT p.promo_price_sar AS promo, p.billing_cycle AS cycle
-      INTO v_plan
-      FROM public.plans p
-     WHERE p.plan_id = v_pay.plan_id;
-
-    IF NOT FOUND
-       OR v_plan.promo IS NULL
-       OR v_plan.cycle IS DISTINCT FROM 'recurring_30d' THEN
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-        RETURN;
-    END IF;
-
-    SELECT c.ladder_v2, c.ladder_v2_at
-      INTO v_v2, v_v2_at
-      FROM public.early_adopter_campaign c
-     WHERE c.id;
-
-    -- FORFEITURE — the same predicate effective_plan_price (a) uses, and like
-    -- it switched off while ladder_v2 is on (192). 'upgraded' never matches.
-    IF NOT COALESCE(v_v2, false)
-       AND EXISTS (SELECT 1
-                     FROM public.early_adopter_seats s
-                    WHERE s.user_id = p_user_id
-                      AND s.release_reason = 'cancelled')
-       AND NOT public.is_intro_offer_member(p_user_id) THEN
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'forfeited'::text;
-        RETURN;
-    END IF;
-
-    -- THE PROMO-QUOTE GATE (138): charged the legacy promo price or less.
-    v_gross := v_pay.amount_sar + COALESCE(v_pay.upgrade_credit_sar, 0);
-
-    IF v_gross IS NULL OR v_gross > v_plan.promo + 0.01 THEN
-        RAISE NOTICE
-            'claim_early_adopter_seat: payment % was quoted % (promo is %) — '
-            'no seat. This is normal for a pre-campaign quote settling after the '
-            'campaign opened.',
-            p_payment_id, v_gross, v_plan.promo;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'not_promo_priced'::text;
-        RETURN;
-    END IF;
-
-    -- (R2) NO NEW LEGACY SEATS AFTER THE FLIP. While ladder_v2 is on, every
-    -- promo checkout is stamped with a batch, so an UNSTAMPED payment created at
-    -- or after the flip that is nonetheless priced at or below the legacy promo
-    -- is a checkout bug (or the old backend): it must not mint a 90-day legacy
-    -- seat. Checked after the gate on purpose — a list-priced sale has already
-    -- answered 'not_promo_priced' above, exactly as today, so only the anomaly
-    -- lands here, on the backend's ERROR branch. A payment created BEFORE the
-    -- flip keeps today's claim: its quote was the legacy promo (the quote is the
-    -- promise). With the flag back off, the legacy claim applies again.
-    IF COALESCE(v_v2, false)
-       AND v_v2_at IS NOT NULL
-       AND v_pay.created_at >= v_v2_at THEN
-        RAISE WARNING
-            'claim_early_adopter_seat: payment % (plan %, gross %) was created after '
-            'the ladder_v2 flip (%) with NO promo_batch_id yet at or below the legacy '
-            'promo % — no seat. Checkout bug: every promo sale after the flip must be '
-            'stamped with the batch promo_quote returned.',
-            p_payment_id, v_pay.plan_id, v_gross, v_v2_at, v_plan.promo;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-        RETURN;
-    END IF;
-
-    SELECT c.seat_limit AS lim, c.promo_days AS days, c.enabled AS is_on
-      INTO v_camp
-      FROM public.early_adopter_campaign c
-     WHERE c.id;
-
-    IF NOT FOUND THEN
-        RAISE WARNING
-            'claim_early_adopter_seat: NO early_adopter_campaign ROW — payment % '
-            'was charged the promo price and cannot be seated. Restore the row '
-            '(migration 138 §3) and re-run the claim.',
-            p_payment_id;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'campaign_disabled'::text;
-        RETURN;
-    END IF;
-
-    IF NOT v_camp.is_on THEN
-        RAISE NOTICE
-            'claim_early_adopter_seat: campaign switch is OFF but payment % was '
-            'charged the promo price — seating it anyway (a quote outstanding at '
-            'the flip). No new promo quotes can be issued while the flag is down.',
-            p_payment_id;
-    END IF;
-
-    SELECT count(*) INTO v_live
-      FROM public.early_adopter_seats s
-     WHERE s.released_at IS NULL;
-
-    IF v_live >= v_camp.lim THEN
-        v_over := true;
-        RAISE NOTICE
-            'claim_early_adopter_seat: OVER CAPACITY — payment % (gross %) '
-            'was quoted the promo price; granting seat % of %',
-            p_payment_id, v_gross, v_live + 1, v_camp.lim;
-    END IF;
-
-    v_at   := COALESCE(v_pay.paid_at, now());
-    v_ends := v_at + make_interval(days => v_camp.days);
-
-    BEGIN
-        INSERT INTO public.early_adopter_seats AS s
-            (user_id, payment_id, claimed_at, promo_ends_at, over_capacity)
-        VALUES (p_user_id, p_payment_id, v_at, v_ends, v_over)
-        RETURNING s.seat_id, s.promo_ends_at, s.over_capacity
-             INTO v_id, v_ends, v_over;
-    EXCEPTION WHEN unique_violation THEN
-        SELECT s.seat_id AS id, s.promo_ends_at AS ends, s.over_capacity AS over_cap
-          INTO v_seat
-          FROM public.early_adopter_seats s
-         WHERE s.payment_id = p_payment_id
-            OR (s.user_id = p_user_id AND s.released_at IS NULL)
-         ORDER BY s.claimed_at DESC
-         LIMIT 1;
-
-        RETURN QUERY SELECT v_seat.id, v_seat.ends, v_seat.over_cap, 'already_claimed'::text;
-        RETURN;
-    END;
-
-    RETURN QUERY SELECT v_id, v_ends, v_over, 'claimed'::text;
-END;
-$function$;
-
--- Drift check (113's rule, made exact): undo this file's two edits on the new
--- body and compare with the §0 snapshot of the body that was live before. Both
--- sides are whitespace-normalised, so CRLF vs LF and re-indentation do not
--- matter; any other difference is drift (or a non-verbatim copy above) and
--- aborts the run, which rolls the replace back. A re-run (live = this file's
--- body) passes through the second branch.
-DO $$
-DECLARE
-    v_old  TEXT := current_setting('m194.claim_src_md5', true);
-    v_new  TEXT;
-    v_wall TEXT := btrim(regexp_replace($wall$
-    -- 194: a payment that moved no real money (store sandbox / RevenueCat Test
-    -- Store, livemode false) never takes a seat. After key 1 on purpose: a seat
-    -- this payment already holds is still reported, never hidden.
-    IF v_pay.livemode IS FALSE THEN
-        RAISE NOTICE 'claim_early_adopter_seat: payment % is not live (livemode false) — no seat', p_payment_id;
-        RETURN QUERY SELECT NULL::uuid, NULL::timestamptz, false, 'plan_not_eligible'::text;
-        RETURN;
-    END IF;$wall$, '\s+', ' ', 'g'));
-    v_rev  TEXT;
-BEGIN
-    IF v_old IS NULL OR v_old = '' THEN
-        RAISE EXCEPTION '194: the §0 snapshot of claim_early_adopter_seat is missing — run the file whole';
-    END IF;
-    SELECT btrim(regexp_replace(p.prosrc, '\s+', ' ', 'g')) INTO v_new
-      FROM pg_proc p
-     WHERE p.oid = to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)');
-
-    IF position(v_wall IN v_new) = 0
-       OR position(', t.livemode' IN v_new) = 0 THEN
-        RAISE EXCEPTION '194: the drift check''s copy of the livemode wall does not match the function body — fix the file';
-    END IF;
-
-    v_rev := replace(replace(v_new, ' ' || v_wall, ''), ', t.livemode', '');
-
-    IF v_old NOT IN (md5(v_rev), md5(v_new)) THEN
-        RAISE EXCEPTION
-            '194: claim_early_adopter_seat on prod was not 192 §6.7''s body (or 194''s) before this '
-            'replace — either prod drifted, or this file''s copy is not verbatim. Diff '
-            'pg_get_functiondef(''public.claim_early_adopter_seat(uuid, uuid)''::regprocedure) '
-            'against 192 §6.7 and reconcile. Nothing changed.';
-    END IF;
-END $$;
-
-COMMENT ON FUNCTION public.claim_early_adopter_seat(uuid, uuid) IS
-    'Seat a paid pro/max purchase (138; intro exemption 183; batches 192). Called '
-    'AFTER grant_plan, under pg_advisory_xact_lock(hashtext(''early_adopter_seats'')). '
-    'Idempotent on payment_id. V2 PATH — the payment carries promo_batch_id '
-    '(honoured even if ladder_v2 was turned off since): plan must match the batch; '
-    'the QUOTED terms (intro_offer_terms offer_sar / offer_months; the batch row '
-    'only if absent) set the gate amount_sar + upgrade_credit_sar <= offer + 0.01, '
-    'the seat price_sar and promo_ends_at = paid_at + 30 × offer_months days; any '
-    'live seat of the user not in this batch is released ''upgraded'' with '
-    'released_by_payment_id = this payment (a Pro → Max switch, a legacy seat, a '
-    'spent window); the new seat copies batch_id/plan_id/price_tier; '
-    'over_capacity when the batch already had seat_limit live seats. LEGACY PATH '
-    '(no promo_batch_id): 183''s body — a live seat carries over, gate against '
-    'plans.promo_price_sar, window promo_days — with the ''cancelled'' forfeiture '
-    'skipped while ladder_v2 is on, and (R2) while ladder_v2 is on a payment '
-    'created at or after early_adopter_campaign.ladder_v2_at that passes the '
-    'legacy gate gets NO seat (plan_not_eligible + WARNING: an unstamped promo '
-    'sale after the flip is a checkout bug); payments created before the flip '
-    'keep the legacy claim. 194: a payment with livemode = false (store sandbox / '
-    'Test Store) gets NO seat on either path (plan_not_eligible + NOTICE), checked '
-    'right after the payment_id idempotency key so an existing seat is still '
-    'reported. Actions unchanged: claimed / already_claimed '
-    '/ not_promo_priced / campaign_disabled / forfeited / plan_not_eligible / '
-    'payment_not_found / user_mismatch; seat_id IS NULL ⇔ no seat. Never raises '
-    'on a missing payment. Service-role only.';
-
-REVOKE EXECUTE ON FUNCTION public.claim_early_adopter_seat(uuid, uuid)
-    FROM PUBLIC, anon, authenticated;
-GRANT  EXECUTE ON FUNCTION public.claim_early_adopter_seat(uuid, uuid) TO service_role;
-
-
--- ════════════════════════════════════════════════════════════════════════════
 -- 7. Verification — structure, seed, grants, signature. Any failure aborts.
 -- ════════════════════════════════════════════════════════════════════════════
 DO $$
@@ -1733,17 +1316,12 @@ BEGIN
                        = (v.store, v.product_id, v.offer_kind, v.offer_ref, v.batch_id)
                    AND o.valid_to IS NULL) AS n_live
           FROM (VALUES
-                ('apple',  'rayhan_pro_monthly',       'intro',           'intro',    'pro_t2_a', 'pro'),
-                ('apple',  'rayhan_pro_monthly',       'promotional',     'pro_t2_a', 'pro_t2_a', 'pro'),
-                ('apple',  'rayhan_pro_monthly_offer', 'intro',           'intro',    'pro_t1_a', 'pro'),
-                ('apple',  'rayhan_pro_monthly_offer', 'promotional',     'pro_t1_a', 'pro_t1_a', 'pro'),
-                ('apple',  'rayhan_max_monthly',       'intro',           'intro',    'max_t1_a', 'max'),
-                ('apple',  'rayhan_max_monthly',       'promotional',     'max_t1_a', 'max_t1_a', 'max'),
-                ('apple',  'rayhan_max_monthly',       'promotional',     'max_t2_a', 'max_t2_a', 'max'),
-                ('google', 'pro:monthly',              'developer_offer', 'pro-t1-a', 'pro_t1_a', 'pro'),
-                ('google', 'pro:monthly',              'developer_offer', 'pro-t2-a', 'pro_t2_a', 'pro'),
-                ('google', 'max:monthly',              'developer_offer', 'max-t1-a', 'max_t1_a', 'max'),
-                ('google', 'max:monthly',              'developer_offer', 'max-t2-a', 'max_t2_a', 'max')
+                ('apple',  'rayhan_pro_monthly',       'intro',           'intro',         'pro_t2_a',      'pro'),
+                ('apple',  'rayhan_pro_plus_monthly',  'intro',           'intro',         'pro_plus_t1_a', 'pro_plus'),
+                ('apple',  'rayhan_max_monthly',       'intro',           'intro',         'max_t2_c',      'max'),
+                ('google', 'pro:monthly',              'developer_offer', 'pro-t2-a',      'pro_t2_a',      'pro'),
+                ('google', 'pro_plus:monthly',         'developer_offer', 'pro-plus-t1-a', 'pro_plus_t1_a', 'pro_plus'),
+                ('google', 'max:monthly',              'developer_offer', 'max-t2-c',      'max_t2_c',      'max')
                ) v(store, product_id, offer_kind, offer_ref, batch_id, plan)
           LEFT JOIN public.promo_batches b ON b.batch_id = v.batch_id
     LOOP
@@ -1839,40 +1417,24 @@ BEGIN
     IF to_regclass('public.uniq_payment_renewal_period_194') IS NOT NULL THEN
         RAISE EXCEPTION '194: the temp index uniq_payment_renewal_period_194 was left behind';
     END IF;
-
-    -- ── 7.10 (A3) claim_early_adopter_seat: still ONE overload, 192's
-    --        signature and RETURNS, definer, pinned path, service_role only,
-    --        and the livemode wall in place ────────────────────────────────
-    SELECT count(*) INTO v_n
-      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-     WHERE n.nspname = 'public' AND p.proname = 'claim_early_adopter_seat';
-    IF v_n <> 1 OR to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)') IS NULL THEN
-        RAISE EXCEPTION '194: claim_early_adopter_seat has % overload(s) / lost its signature — 192''s guard would go red', v_n;
+    -- 7.9b (A2) 226's cross-plan guard, when present: unique, valid, scoped
+    IF to_regclass('public.uniq_payment_renewal_period_any_plan') IS NOT NULL AND NOT EXISTS (
+        SELECT 1
+          FROM pg_index i
+         WHERE i.indexrelid = 'public.uniq_payment_renewal_period_any_plan'::regclass
+           AND i.indisunique AND i.indisvalid
+           AND pg_get_indexdef(i.indexrelid) LIKE '%(user_id, period_start)%'
+           AND pg_get_expr(i.indpred, i.indrelid) LIKE '%initiated_by = ''renewal''%'
+           AND pg_get_expr(i.indpred, i.indrelid) LIKE '%status <> ''failed''%'
+           AND pg_get_expr(i.indpred, i.indrelid) LIKE '%COALESCE(provider, ''moyasar''%) = ''moyasar''%') THEN
+        RAISE EXCEPTION '194: uniq_payment_renewal_period_any_plan is invalid or not scoped to Moyasar (%)',
+            (SELECT pg_get_indexdef(to_regclass('public.uniq_payment_renewal_period_any_plan')));
     END IF;
-    IF pg_get_function_result(to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)'))
-           IS DISTINCT FROM 'TABLE(seat_id uuid, promo_ends_at timestamp with time zone, over_capacity boolean, action text)' THEN
-        RAISE EXCEPTION '194: claim_early_adopter_seat returns %',
-            pg_get_function_result(to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)'));
-    END IF;
-    SELECT p.prosecdef, p.proconfig INTO v_def, v_cfg
-      FROM pg_proc p WHERE p.oid = to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)');
-    IF NOT v_def
-       OR NOT EXISTS (SELECT 1 FROM unnest(COALESCE(v_cfg, ARRAY[]::text[])) c(setting)
-                       WHERE c.setting LIKE 'search_path=%public%') THEN
-        RAISE EXCEPTION '194: claim_early_adopter_seat lost SECURITY DEFINER or its pinned search_path';
-    END IF;
-    IF has_function_privilege('anon', 'public.claim_early_adopter_seat(uuid, uuid)', 'EXECUTE')
-       OR has_function_privilege('authenticated', 'public.claim_early_adopter_seat(uuid, uuid)', 'EXECUTE')
-       OR NOT has_function_privilege('service_role', 'public.claim_early_adopter_seat(uuid, uuid)', 'EXECUTE') THEN
-        RAISE EXCEPTION '194: claim_early_adopter_seat EXECUTE grants are not service_role-only';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_proc p
-                    WHERE p.oid = to_regprocedure('public.claim_early_adopter_seat(uuid, uuid)')
-                      AND p.prosrc LIKE '%v_pay.livemode IS FALSE%') THEN
-        RAISE EXCEPTION '194: claim_early_adopter_seat lacks the livemode wall';
+    IF to_regclass('public.uniq_payment_renewal_period_any_plan_194') IS NOT NULL THEN
+        RAISE EXCEPTION '194: the temp index uniq_payment_renewal_period_any_plan_194 was left behind';
     END IF;
 
-    -- ── 7.11 (A4) users.purchases_user_id: uuid, NOT NULL, default
+    -- ── 7.10 (A4) users.purchases_user_id: uuid, NOT NULL, default
     --        gen_random_uuid(), UNIQUE on exactly that column, no NULLs ─────
     IF NOT EXISTS (SELECT 1 FROM pg_attribute a
                     WHERE a.attrelid = 'public.users'::regclass
@@ -1965,9 +1527,6 @@ END $$;
 --       half only — see the header's RECEIPT SEQUENCE note).
 --   [L] (A2) two store renewals with the same (user, plan, period_start)
 --       coexist; two Moyasar renewals do not (23505, uniq_payment_renewal_period)
---   [M] (A3) a non-live store payment carrying a promo_batch_id gets no seat;
---       the same sale live IS seated (the positive control); a seat that
---       exists is still reported after its payment turns non-live (key 1 first)
 DO $selftest$
 DECLARE
     -- residue snapshot
@@ -1976,7 +1535,6 @@ DECLARE
     v_sob0   TEXT;
     v_rce0   BIGINT;
     v_scr0   BIGINT;
-    v_seats0 BIGINT;
     v_sq0_last   BIGINT;
     v_sq0_called BOOLEAN;
     -- test state
@@ -1993,13 +1551,9 @@ DECLARE
     v_p3     UUID;
     v_p4     UUID;
     v_p5     UUID;
-    v_p7     UUID;
-    v_p8     UUID;
     v_rc_store   BIGINT;
     v_sq_last    BIGINT;
     v_sq_called  BOOLEAN;
-    v_seat   UUID;
-    v_terms  JSONB;
     -- deliberately NOT whole days: the assignment trigger would write
     -- now() + 30 days, so an exact match proves the store expiry won (I6)
     v_exp1   TIMESTAMPTZ := now() + interval '30 days 7 hours';
@@ -2025,7 +1579,6 @@ BEGIN
       INTO v_sob0 FROM public.store_offer_batches o;
     SELECT count(*) INTO v_rce0 FROM public.revenuecat_events;
     SELECT count(*) INTO v_scr0 FROM public.store_crossover_refunds;
-    SELECT count(*) INTO v_seats0 FROM public.early_adopter_seats;
     -- [K]: the receipt series before the test (it must not move)
     SELECT q.last_value, q.is_called INTO v_sq0_last, v_sq0_called
       FROM public.payment_receipt_no_seq q;
@@ -2287,22 +1840,22 @@ BEGIN
             RAISE EXCEPTION '194 self-test [G renewal, same chain]: subscription = %, returned %', v_s, v_r;
         END IF;
 
-        -- [H] a NEW chain on the same plan (a fresh purchase after a lapse, an
-        -- intro on the offer product): fresh term
+        -- [H] a NEW chain on the same plan (a fresh purchase after a lapse,
+        -- with the intro): fresh term
         UPDATE public.user_subscriptions s SET started_at = v_t0 WHERE s.user_id = v_uid;
         INSERT INTO public.payment_transactions
             (user_id, plan_id, amount_sar, status, paid_at, provider, livemode,
              store_transaction_id, store_original_transaction_id, store_product_id,
              store_offer_ref, store_period_type, store_currency, store_price_local)
-        VALUES (v_uid, 'pro', 19.90, 'paid', now(), 'test_store', false,
-                'selftest-194-' || v_run || '-t3', v_c2, 'rayhan_pro_monthly_offer',
-                'intro', 'INTRO', 'SAR', 19.90)
+        VALUES (v_uid, 'pro', 59.99, 'paid', now(), 'test_store', false,
+                'selftest-194-' || v_run || '-t3', v_c2, 'rayhan_pro_monthly',
+                'intro', 'INTRO', 'SAR', 59.99)
         RETURNING payment_id INTO v_p3;
         SELECT * INTO v_r FROM public.grant_store_plan(v_uid, 'pro', 'test_store', v_p3, v_exp3);
         SELECT s.started_at, s.expires_at, s.store_original_transaction_id, s.store_product_id
           INTO v_s FROM public.user_subscriptions s WHERE s.user_id = v_uid;
         IF (v_s.started_at, v_s.expires_at, v_s.store_original_transaction_id, v_s.store_product_id)
-           IS DISTINCT FROM (now(), v_exp3, v_c2, 'rayhan_pro_monthly_offer'::text) THEN
+           IS DISTINCT FROM (now(), v_exp3, v_c2, 'rayhan_pro_monthly'::text) THEN
             RAISE EXCEPTION '194 self-test [H new chain, same plan]: subscription = %', v_s;
         END IF;
 
@@ -2462,65 +2015,17 @@ BEGIN
                             'rejected by uniq_payment_renewal_period (got %)', COALESCE(v_con, 'no error');
         END IF;
 
-        -- [M] (A3) the livemode wall in claim_early_adopter_seat. A Pro tier-2
-        -- batch sale exactly as the store webhook will stamp it (spec §2.2-2).
-        v_terms := jsonb_build_object('offer_sar', '59.90', 'offer_months', 2, 'store', true);
-        INSERT INTO public.payment_transactions
-            (user_id, plan_id, amount_sar, status, paid_at, provider, livemode,
-             store_transaction_id, store_original_transaction_id, store_product_id,
-             store_offer_ref, store_period_type, promo_batch_id, intro_offer_terms)
-        VALUES (v_uid, 'pro', 59.90, 'paid', now(), 'test_store', false,
-                'selftest-194-' || v_run || '-m1', v_c3, 'rayhan_pro_monthly',
-                'intro', 'INTRO', 'pro_t2_a', v_terms)
-        RETURNING payment_id INTO v_p7;
-        SELECT * INTO v_r FROM public.claim_early_adopter_seat(v_uid, v_p7);
-        IF NOT FOUND
-           OR v_r.seat_id IS NOT NULL
-           OR v_r.action IS DISTINCT FROM 'plan_not_eligible'
-           OR EXISTS (SELECT 1 FROM public.early_adopter_seats s WHERE s.user_id = v_uid) THEN
-            RAISE EXCEPTION '194 self-test [M non-live]: claim_early_adopter_seat returned % and/or seated the user', v_r;
-        END IF;
-
-        -- positive control: the same sale, LIVE, is seated — so the refusal
-        -- above was the wall, not the batch, the price or the user
-        INSERT INTO public.payment_transactions
-            (user_id, plan_id, amount_sar, status, paid_at, provider, livemode,
-             store_transaction_id, store_original_transaction_id, store_product_id,
-             store_offer_ref, store_period_type, promo_batch_id, intro_offer_terms)
-        VALUES (v_uid, 'pro', 59.90, 'paid', now(), 'apple', true,
-                'selftest-194-' || v_run || '-m2', v_c3, 'rayhan_pro_monthly',
-                'intro', 'INTRO', 'pro_t2_a', v_terms)
-        RETURNING payment_id INTO v_p8;
-        SELECT * INTO v_r FROM public.claim_early_adopter_seat(v_uid, v_p8);
-        IF v_r.action IS DISTINCT FROM 'claimed' OR v_r.seat_id IS NULL THEN
-            RAISE EXCEPTION '194 self-test [M live control]: claim_early_adopter_seat returned %', v_r;
-        END IF;
-        v_seat := v_r.seat_id;
-        IF (SELECT s.batch_id FROM public.early_adopter_seats s WHERE s.seat_id = v_seat)
-           IS DISTINCT FROM 'pro_t2_a' THEN
-            RAISE EXCEPTION '194 self-test [M live control]: the seat is not in pro_t2_a';
-        END IF;
-
-        -- idempotency key 1 comes BEFORE the wall: a seat that exists is still
-        -- reported after its payment turns non-live
-        UPDATE public.payment_transactions t SET livemode = false WHERE t.payment_id = v_p8;
-        SELECT * INTO v_r FROM public.claim_early_adopter_seat(v_uid, v_p8);
-        IF v_r.action IS DISTINCT FROM 'already_claimed' OR v_r.seat_id IS DISTINCT FROM v_seat THEN
-            RAISE EXCEPTION '194 self-test [M key 1 first]: claim_early_adopter_seat returned %', v_r;
-        END IF;
-
         RAISE EXCEPTION USING ERRCODE = 'LU194', MESSAGE = '194 self-test sentinel — rolling back';
     EXCEPTION WHEN SQLSTATE 'LU194' THEN
-        RAISE NOTICE '194: behavioural self-tests A–M passed; every test write rolled back';
+        RAISE NOTICE '194: behavioural self-tests A–L passed; every test write rolled back';
     END;
 
     -- ── nothing left behind ──
     IF (SELECT count(*) FROM public.payment_transactions) <> v_pays0
        OR (SELECT count(*) FROM public.users) <> v_users0
        OR (SELECT count(*) FROM public.revenuecat_events) <> v_rce0
-       OR (SELECT count(*) FROM public.store_crossover_refunds) <> v_scr0
-       OR (SELECT count(*) FROM public.early_adopter_seats) <> v_seats0 THEN
-        RAISE EXCEPTION '194 self-test left rows behind (payments/users/events/refunds/seats counts changed)';
+       OR (SELECT count(*) FROM public.store_crossover_refunds) <> v_scr0 THEN
+        RAISE EXCEPTION '194 self-test left rows behind (payments/users/events/refunds counts changed)';
     END IF;
     -- the receipt series did not move (no test may draw a receipt number)
     SELECT q.last_value, q.is_called INTO v_sq_last, v_sq_called
@@ -2551,7 +2056,7 @@ COMMIT;
 -- POST-APPLY CHECKS — run manually
 -- ════════════════════════════════════════════════════════════════════════════
 --
--- -- 1. The seed. EXPECT 11 live rows on the first apply.
+-- -- 1. The seed. EXPECT 6 live rows on the first apply.
 -- SELECT store, product_id, offer_kind, offer_ref, batch_id, valid_from, valid_to
 --   FROM public.store_offer_batches
 --  ORDER BY store, product_id, offer_kind, offer_ref, valid_from;
@@ -2570,15 +2075,15 @@ COMMIT;
 -- --  WHERE store = $1 AND product_id = $2 AND offer_kind = $3 AND offer_ref = $4
 -- --    AND valid_from <= $5 AND (valid_to IS NULL OR $5 < valid_to);
 --
--- -- 4. ROLLOVER (owner O4; scripts/store/rollover_batch.py does this, after the
--- --    store-side change) — ONE transaction, e.g. pro_t1_a filled → pro_t1_b:
+-- -- 4. ROLLOVER (owner O4/O7; scripts/store/rollover_batch.py does this, after
+-- --    the store-side change) — ONE transaction, e.g. the web Max offer moves
+-- --    max_t2_c → max_t2_b:
 -- -- BEGIN;
 -- --   UPDATE public.store_offer_batches SET valid_to = now()
--- --    WHERE batch_id = 'pro_t1_a' AND valid_to IS NULL;
+-- --    WHERE batch_id = 'max_t2_c' AND valid_to IS NULL;
 -- --   INSERT INTO public.store_offer_batches (store, product_id, offer_kind, offer_ref, batch_id)
--- --   VALUES ('apple',  'rayhan_pro_monthly_offer', 'intro',           'intro',    'pro_t1_b'),
--- --          ('apple',  'rayhan_pro_monthly_offer', 'promotional',     'pro_t1_b', 'pro_t1_b'),
--- --          ('google', 'pro:monthly',              'developer_offer', 'pro-t1-b', 'pro_t1_b');
+-- --   VALUES ('apple',  'rayhan_max_monthly', 'intro',           'intro',    'max_t2_b'),
+-- --          ('google', 'max:monthly',        'developer_offer', 'max-t2-b', 'max_t2_b');
 -- -- COMMIT;
 --
 -- -- 5. Once live: the ledger by provider / livemode (revenue = livemode only).
@@ -2604,9 +2109,6 @@ COMMIT;
 -- -- and calls grant_store_plan), and only while NO store sale exists. After
 -- -- that, dropping loses money history, and user_subscriptions rows with
 -- -- source apple / google / test_store need a decision first. In THIS order:
--- --   (A3) FIRST, re-run 192 §6.7 (claim_early_adopter_seat) + its COMMENT ON
--- --     FUNCTION: the 194 body selects t.livemode, so dropping that column
--- --     under it would 42703 every claim, web sales included.
 -- --   (A1) CREATE OR REPLACE FUNCTION public.assign_payment_receipt_no() with
 -- --     114's body (no provider condition), once no store row can reach
 -- --     'paid' by UPDATE.
@@ -2614,6 +2116,9 @@ COMMIT;
 -- --     → drop → rename, as §1c) and re-set 132's COMMENT ON INDEX. This works
 -- --     only while no two non-failed store renewal rows share (user_id,
 -- --     plan_id, period_start); otherwise the build fails.
+-- --   (A2) likewise rebuild uniq_payment_renewal_period_any_plan with 226's
+-- --     predicate and 226's COMMENT ON INDEX (needs no two non-failed
+-- --     renewal rows of any provider sharing (user_id, period_start)).
 -- --   DROP FUNCTION public.grant_store_plan(uuid, text, text, uuid, timestamptz);
 -- --   DROP TABLE public.store_crossover_refunds;
 -- --   DROP TABLE public.revenuecat_events;

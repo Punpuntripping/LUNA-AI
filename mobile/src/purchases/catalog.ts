@@ -5,19 +5,13 @@ import type { AppStore, PaywallReason } from "@contracts";
 // /pricing page — keep the two in step by hand (the web catalog is not in
 // `@contracts`). ⚠ NO PRICE IS WRITTEN HERE: every amount on the paywall comes
 // from the store product / offer (`store-pricing.ts`). ⚠ No seat count, batch,
-// tier number or closing date anywhere — «المقاعد محدودة» is the only scarcity
-// signal (web `SEATS_LIMITED_NOTE`, plan pricing_campaigns_v2 §1.10).
-//
-// «الاحترافية بلس» (`pro_plus`, between pro and max) is NOT here on purpose:
-// the stores carry no product for it yet (owner task) and `GET
-// /payments/app-offers` never offers it, so the app sells only these three. A
-// Pro Plus subscriber still sees the plan by its server name (`plan_name_ar`)
-// in «الاشتراك», and the paywall offers them only what ranks above it (Max).
+// tier number or closing date anywhere. App offers are uncapped (plan 08 O7,
+// 2026-12-02): the intro price is whatever the store's intro offer says.
 
-export type PlanId = "basic" | "pro" | "max";
+export type PlanId = "basic" | "pro" | "pro_plus" | "max";
 
 /** Card order on the paywall — the web's /pricing order. */
-export const PLAN_ORDER: readonly PlanId[] = ["basic", "pro", "max"];
+export const PLAN_ORDER: readonly PlanId[] = ["basic", "pro", "pro_plus", "max"];
 
 export interface PlanCopy {
   id: PlanId;
@@ -26,7 +20,7 @@ export interface PlanCopy {
   features: readonly string[];
   /** The «الأكثر شيوعاً» card. */
   highlighted: boolean;
-  /** Auto-renewing store subscription (pro / max); Basic is a one-time 7-day purchase. */
+  /** Auto-renewing store subscription (pro / pro_plus / max); Basic is a one-time 7-day purchase. */
   renews: boolean;
 }
 
@@ -59,6 +53,20 @@ export const PLAN_COPY: Readonly<Record<PlanId, PlanCopy>> = {
     highlighted: true,
     renews: true,
   },
+  pro_plus: {
+    id: "pro_plus",
+    nameAr: "الاحترافية بلس",
+    tagline: "لمن يستخدم الأدوات المتقدمة بانتظام",
+    features: [
+      "250 نقطة استخدام أسبوعياً",
+      "50 نقطة لكل جلسة (5 ساعات)",
+      "500 صفحة استخراج نص شهرياً",
+      "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
+      "الوصول الكامل للمكتبة القانونية",
+    ],
+    highlighted: false,
+    renews: true,
+  },
   max: {
     id: "max",
     nameAr: "القصوى",
@@ -80,7 +88,7 @@ export const PLAN_COPY: Readonly<Record<PlanId, PlanCopy>> = {
  *  `GET /payments/app-offers` (plan 08 §1.3 seed). Product ids, never prices. */
 export const APPLE_SUBSCRIPTION_PRODUCT_IDS: readonly string[] = [
   "rayhan_pro_monthly",
-  "rayhan_pro_monthly_offer",
+  "rayhan_pro_plus_monthly",
   "rayhan_max_monthly",
 ];
 
