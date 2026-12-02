@@ -248,7 +248,8 @@ def ensure_offering(r: sc.Runner, api: RcApi | None, cat: sc.Catalog, products: 
                              placeholder=sc.placeholder("package", pk["lookup_key"]))
         have: set[str] = set()
         if api and not sc.is_placeholder(pkg_id):
-            have = {x["id"] for x in api.list_all(api.p(f"/packages/{pkg_id}/products"))}
+            # items are {"product": {...}, "eligibility_criteria": ...} (live API, 2026-12-02)
+            have = {(x.get("product") or x)["id"] for x in api.list_all(api.p(f"/packages/{pkg_id}/products"))}
         mine = [p for p in products if p["store_identifier"] in pk["products"] and p["rc_id"] not in have]
         if not mine:
             r.skip(f"package {pk['lookup_key']} products", "attached")
