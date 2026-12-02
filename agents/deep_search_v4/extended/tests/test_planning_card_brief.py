@@ -22,6 +22,8 @@ from agents.deep_search_v4.extended.prompts import (
     STRENGTHS_WEAKNESSES,
     SYSTEM_PROMPT_BUDGET,
     SYSTEM_PROMPT_NO_BUDGET,
+    PICK_RULE,
+    THREADS_RULE,
     system_prompt,
 )
 
@@ -182,7 +184,14 @@ def test_the_two_planner_prompt_variants():
     for p in (SYSTEM_PROMPT_BUDGET, SYSTEM_PROMPT_NO_BUDGET):
         assert STRENGTHS_WEAKNESSES in p
         assert "Never mention points, prices or the budget in any field" in p
-        assert "Fewer is better." in p and "«بحث شامل»" in p
+        assert "«بحث شامل»" in p
+        # owner 2026-11-30: one rule on how many searches, no "fewer" push anywhere
+        assert THREADS_RULE in p
+        assert "fewer is" not in p.lower() and "not targets" not in p and "Merge angles" not in p
+        assert "Never one request per angle" not in p
+        # owner 2026-11-30: a weak angle is searched when the budget covers it
+        assert "A weak angle needs a reason" not in p and "`weak` angles last" in p
+        assert PICK_RULE in p and "Pick the angles the answer depends on" not in p
     assert "Plan inside it." in SYSTEM_PROMPT_BUDGET and "inside the same budget" in SYSTEM_PROMPT_BUDGET
     assert "null" not in SYSTEM_PROMPT_BUDGET.replace("`cheaper` null", "").replace("or null)", "")
     assert "no budget limit" in SYSTEM_PROMPT_NO_BUDGET and "null for no cap" in SYSTEM_PROMPT_NO_BUDGET

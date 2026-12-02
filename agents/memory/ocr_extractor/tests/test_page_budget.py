@@ -137,3 +137,33 @@ def test_ranges():
     assert page_ranges([1, 2, 3, 7, 9, 10]) == [(1, 3), (7, 7), (9, 10)]
     assert format_ranges([5]) == "5"
     assert format_ranges([]) == ""
+
+
+# ── D7: the free plan's per-file cap (owner, 2026-12-01) ─────────────────────
+
+def test_free_plan_carries_the_per_file_cap():
+    from shared.quota.ocr_budget import FREE_MAX_FILE_PAGES, budget_from_state
+
+    assert FREE_MAX_FILE_PAGES == 10
+    free = budget_from_state({"effective_plan_id": "free", "ocr_pages_monthly": 3, "ocr_pages": 0})
+    assert free.max_file_pages == 10 and free.per_file_cap == 2
+    # An expired paid plan falls back to free: the cap follows the effective plan.
+    lapsed = budget_from_state({"plan_id": "pro", "effective_plan_id": "free",
+                                "ocr_pages_monthly": 3, "ocr_pages": 0})
+    assert lapsed.max_file_pages == 10
+    for plan in ("basic", "pro", "pro_plus", "max", "marketing_lawyer_7"):
+        st = {"effective_plan_id": plan, "ocr_pages_monthly": 150, "ocr_pages": 0}
+        assert budget_from_state(st).max_file_pages is None
+    dev = budget_from_state({"effective_plan_id": "dev", "ocr_pages_monthly": None, "ocr_pages": 0})
+    assert dev.max_file_pages is None
+
+
+def test_the_cap_also_bounds_ocr_pages():
+    from shared.quota.ocr_budget import plan_files
+
+    # A free user with a large page override still OCRs at most 10 pages of a file.
+    budget = OcrBudget(total=300, used=0, per_file_cap=200, max_file_pages=10)
+    [plan] = plan_files([("a", 160)], budget)
+    assert plan.pages == (1, 2, 3, 4, 5, 6, 82, 83, 159, 160)
+    [plan] = plan_files([("a", 160)], OcrBudget(total=3, used=0, per_file_cap=2, max_file_pages=10))
+    assert plan.pages == (1, 2)

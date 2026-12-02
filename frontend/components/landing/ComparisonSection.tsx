@@ -1,5 +1,6 @@
 import { Check, X } from "lucide-react";
 import type { ReactNode } from "react";
+import { BrandLockup } from "@/components/brand/BrandLockup";
 import { COMPARISON, COMPARISON_HEADER } from "./content";
 
 /**
@@ -37,9 +38,7 @@ export function ComparisonSection({
         <div className="hidden grid-cols-[1.3fr_1fr_1fr] border-b border-border md:grid">
           <div className="p-5" />
           <div className="flex flex-col items-center gap-0.5 bg-primary/[0.06] p-5 text-center">
-            <span className="text-lg font-bold text-primary">
-              {COMPARISON_HEADER.rayhanLabel}
-            </span>
+            <BrandLockup className="mb-1 h-8" />
             <span className="text-xs text-muted-foreground">
               {COMPARISON_HEADER.rayhanHint}
             </span>

@@ -31,7 +31,12 @@ from agents.deep_search_v4.extended.models import (
     ExtendedSearchPlan,
     PlannerView,
 )
-from agents.deep_search_v4.extended.prompts import ONE_PLANNER_HINT_NO, ONE_PLANNER_HINT_YES
+from agents.deep_search_v4.extended.prompts import (
+    ONE_PLANNER_HINT_NO,
+    ONE_PLANNER_HINT_YES,
+    PICK_RULE,
+    THREADS_RULE,
+)
 from agents.deep_search_v4.extended.router_view import UNAVAILABLE_AR
 from agents.deep_search_v4.extended.tests import wiring_fakes as F
 from agents.deep_search_v4.planner import agent as A
@@ -150,6 +155,10 @@ def test_a_typed_change_to_the_card_reaches_the_one_planner_with_its_rule():
         assert "A user's version left with ONE search is a `PlannerDecision`" in text
         assert "a user who asks for both sides on a search has given the reason" in text
         assert "without the sides (code adds them)" in text
+        # owner 2026-11-30: more angles → more searches within the budget; no "fewer" push
+        assert THREADS_RULE in text and "kept for a later search" in text and PICK_RULE in text
+        assert "fewer is" not in text.lower() and "not targets" not in text and "Merge angles" not in text
+        assert "Never one request per angle" not in text
     assert "**Beyond the budget**" in budget and "first merge two searches" in budget
     assert "Beyond the budget" not in none
 

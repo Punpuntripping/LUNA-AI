@@ -87,7 +87,6 @@ def mode_by_label(label: str | None) -> BudgetMode | None:
 _NO_BUDGET_BLOCK = (
     "<budget>\n"
     "No budget limit for this extended search: plan the searches, sides and caps the question needs.\n"
-    "Fewer is still better — every search adds minutes and a report the user must read.\n"
     "</budget>"
 )
 
@@ -110,7 +109,6 @@ def budget_block(mode: BudgetMode) -> str:
         f"- per search, at most {q} sub-queries on each side it runs (regulations, judgments) — "
         f"a `full` search may run {q} + {q};\n"
         f"{full_line}\n"
-        "These are limits, not targets: use less when the question needs less.\n"
         "</budget>"
     )
 

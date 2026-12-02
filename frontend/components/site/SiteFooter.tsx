@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Mail, MessageCircle } from "lucide-react";
+import { BrandLockup } from "@/components/brand/BrandLockup";
 import { LEGAL_ROUTES } from "@/lib/legal";
 import {
   SUPPORT_EMAIL,
@@ -51,10 +52,8 @@ export function SiteFooter() {
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:grid-cols-2 lg:grid-cols-5">
         {/* Brand + company blurb */}
         <div className="flex flex-col gap-3 lg:col-span-2 lg:max-w-sm">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground">
-              ريحان
-            </span>
+          <div className="flex items-center gap-3">
+            <BrandLockup className="h-9" />
             <span className="text-sm font-bold text-foreground">
               شركة ريحان تك
             </span>

@@ -82,7 +82,6 @@ def test_the_fifteen_mode_block_is_the_plan_text():
         "- at most 3 searches;\n"
         "- per search, at most 8 sub-queries on each side it runs (regulations, judgments) — a `full` search may run 8 + 8;\n"
         "- at most 2 searches may be `full`; the others search regulations only or judgments only.\n"
-        "These are limits, not targets: use less when the question needs less.\n"
         "</budget>"
     )
 
@@ -99,7 +98,6 @@ def test_the_no_budget_block_is_the_d33_text():
     assert B.budget_block(B.NO_BUDGET) == (
         "<budget>\n"
         "No budget limit for this extended search: plan the searches, sides and caps the question needs.\n"
-        "Fewer is still better — every search adds minutes and a report the user must read.\n"
         "</budget>"
     )
 

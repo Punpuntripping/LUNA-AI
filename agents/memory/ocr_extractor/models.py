@@ -113,10 +113,13 @@ class OverflowRead:
         ocr_pages: Pages read by OCR within the budget (may be empty).
         text_layer_pages: Pages past the budget read from the text layer.
         blank_pages: Pages past the budget with no text layer — not extracted.
-        beyond_pages: Pages past ``TEXT_LAYER_MAX_PAGES`` — not extracted.
+        beyond_pages: Pages past the per-file cap (``plan_cap``, else
+            ``TEXT_LAYER_MAX_PAGES``) — not extracted.
         total_pages: The document's page count.
         had_budget: The budget chose at least one page of this file (False =
             no pages were left at all).
+        plan_cap: The plan's per-file page cap (free plan: 10), None when the
+            plan has none.
     """
 
     item_id: str
@@ -127,6 +130,7 @@ class OverflowRead:
     beyond_pages: tuple[int, ...] = ()
     total_pages: int | None = None
     had_budget: bool = True
+    plan_cap: int | None = None
 
 
 @dataclass

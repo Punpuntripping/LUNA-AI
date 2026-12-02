@@ -48,6 +48,11 @@ export function AttachmentUploadCard({
 }: AttachmentUploadCardProps) {
   const partialRead =
     ocrPreview && ocrPreview.pages.length < ocrPreview.totalPages ? ocrPreview : null;
+  // Free plan: the file is longer than the pages it may yield in all.
+  const overCap =
+    partialRead !== null &&
+    partialRead.maxFilePages !== null &&
+    partialRead.totalPages > partialRead.maxFilePages;
   const isUploading =
     file.uploadStatus === "queued" || file.uploadStatus === "uploading";
   const isCompleted = file.uploadStatus === "completed";
@@ -192,19 +197,24 @@ export function AttachmentUploadCard({
 
         {/* Previews exist for PDFs only. Pages past the OCR budget are read
             from the PDF's own text layer, free (OCR_TEXT_LAYER_OVERFLOW_ENABLED,
-            2026-11-23) — so a PDF is never left unread for want of pages. */}
+            2026-11-23) — so a PDF is never left unread for want of pages.
+            The free plan caps a file at maxFilePages in all (2026-12-01). */}
         {partialRead && !isFailed && (
           <p
             className="text-xs text-warning-fg tabular-nums"
             title={
-              partialRead.pages.length > 0
+              overCap
+                ? `في الخطة المجانية نستخرج من الملف الواحد ${partialRead.maxFilePages} صفحات على الأكثر، من أوله ووسطه وآخره${partialRead.pages.length > 0 ? `: ${partialRead.pages.length} بـOCR حسب رصيدك والبقية من طبقة النص المخزّنة في الملف` : " من طبقة النص المخزّنة في الملف"}، ولن تُستخرج باقي صفحاته. قد تكون الأرقام والتواريخ المستخرجة من طبقة النص غير دقيقة.`
+                : partialRead.pages.length > 0
                 ? `الصفحات التي سنستخرجها بـOCR حسب رصيدك: ${formatRanges(partialRead.pages)}. بقية الصفحات نستخرجها من طبقة النص المخزّنة في الملف دون أن تُحسب من رصيدك، وقد تكون أرقامها وتواريخها غير دقيقة.`
                 : "نفد رصيد استخراج الملفات (OCR)، فسنستخرج النص المخزّن في الملف نفسه دون أن يُحسب من رصيدك. قد تكون الأرقام والتواريخ فيه غير دقيقة، وإن كان الملف صوراً ممسوحة فلن نستخرج منه شيئاً."
             }
           >
-            {partialRead.pages.length > 0
-              ? `${partialRead.pages.length} من ${partialRead.totalPages} صفحة بـOCR، والبقية من نص الملف`
-              : "نفد رصيد OCR: سنستخرج نص الملف"}
+            {overCap
+              ? `${partialRead.maxFilePages} من ${partialRead.totalPages} صفحة فقط (حدّ الخطة المجانية)`
+              : partialRead.pages.length > 0
+                ? `${partialRead.pages.length} من ${partialRead.totalPages} صفحة بـOCR، والبقية من نص الملف`
+                : "نفد رصيد OCR: سنستخرج نص الملف"}
           </p>
         )}
       </div>

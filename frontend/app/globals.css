@@ -284,65 +284,66 @@
   }
 
   /* ============================================================
-   * D — Warm Slate · Paper-Ink (dark primary)
+   * D — Warm Slate · Paper-Ink (dark primary) — depth pass 2026-11-29
    *
    * Warm-neutral charcoal surfaces; the brand carries ALL the color.
-   * Restores the light-mode (Herbarium Paper) identity that the previous
-   * D6 dark mode abandoned:
-   *   1. --primary is a LIFTED forest-teal (#5E9385) with real chroma — the
-   *      living CTA, not D6's dead desaturated gray-sage (#6A8077).
-   *   2. --bubble-user is AUBERGINE again (#574A66) — the light-mode "voice" —
-   *      instead of swapping to sage.
-   *   3. Surfaces are warm-neutral charcoal (a faint taupe relating to the
-   *      cream canvas), not muddy aubergine-purple.
-   *   4. Text is a warm off-white (#EFEBE6) echoing the cream light canvas.
-   *   5. --accent stays bright sage (system voice, ≤ 3% coverage).
-   *   6. Case-type pills now carry explicit dark overrides (D6 had none, so
-   *      light cream values bled onto the dark canvas).
+   * The light theme reads in layers because of three things; this block
+   * mirrors each of them (owner: "the dark colours have no depth"):
+   *   1. OUTLINES. --border sits well clear of the card it surrounds
+   *      (border vs surface-1 ≈ 1.57:1; light is 1.36:1). It used to be one
+   *      shade off the card (1.12:1), so cards, rows and chips had no edge.
+   *   2. COLOR WHERE LIGHT HAS IT. Pills / brand-soft are sage again (were
+   *      neutral grey), the secondary text ladder leans mauve like the light
+   *      ink (was warm grey), --accent is a livelier sage.
+   *   3. LAYER ORDER. The «الخيوط» / «بحث شامل» tints are OPAQUE like the
+   *      light ones, so a `/NN` modifier yields a visible panel and the
+   *      `bg-card` sitting on it stays the lighter plane.
+   * Kept from the earlier pass: forest-teal --primary (#5E9385), aubergine
+   * --bubble-user (#574A66), warm off-white text, semantic + case-type pills.
    * ============================================================ */
   .dark,
   [data-theme="dark"] {
-    /* Surfaces — warm-neutral charcoal ladder */
-    --canvas:          #1A1917;
-    --surface-1:       #222120;
-    --surface-2:       #2A2927;
-    --surface-3:       #343230;
-    --surface-sidebar: #131211;  /* deepest plane (light sidebar also steps down) */
+    /* Surfaces — warm-neutral charcoal ladder, wider steps */
+    --canvas:          #191714;
+    --surface-1:       #272421;
+    --surface-2:       #322E2B;
+    --surface-3:       #3E3A35;
+    --surface-sidebar: #110F0D;  /* deepest plane (light sidebar also steps down) */
 
-    /* Borders */
-    --border:          #2C2A28;
-    --border-strong:   #44413D;
+    /* Borders — clear of the surface they outline */
+    --border:          #47433E;
+    --border-strong:   #655F59;
 
-    /* Text — warm off-white ladder (echoes the cream light canvas) */
-    --text-primary:    #EFEBE6;
-    --text-secondary:  #C2BDB5;
-    --text-muted:      #8E8A82;
-    --text-subtle:     #64605A;
+    /* Text — cream primary, then a mauve-leaning ladder (the light ink, lifted) */
+    --text-primary:    #F1ECE6;
+    --text-secondary:  #C8C5CF;
+    --text-muted:      #9D98AA;
+    --text-subtle:     #736F7E;
 
-    /* Brand — lifted forest-teal CTA (the soul color, alive again) */
+    /* Brand — lifted forest-teal CTA (the soul color) */
     --primary:         #5E9385;
-    --primary-fg:      #14201C;  /* dark teal-ink on the bright CTA */
+    --primary-fg:      #101C18;  /* dark teal-ink on the bright CTA */
     --primary-hover:   #6FA697;
 
-    /* Accent — bright sage system voice (≤ 3% coverage) */
-    --accent:          #A8B6B0;
-    --accent-fg:       #14201C;  /* dark ink on bright sage */
-    --accent-soft:     rgba(168, 182, 176, 0.14);  /* sage @ 14% */
-    --accent-line:     #A8B6B0;  /* = accent, owns the quoted-clause left rule */
+    /* Accent — sage system voice (citation chips, quoted-clause rule) */
+    --accent:          #9FC9B8;
+    --accent-fg:       #101C18;  /* dark ink on bright sage */
+    --accent-soft:     rgba(126, 181, 161, 0.16);
+    --accent-line:     #709E8D;
 
-    /* Pills — neutral warm chips */
-    --pill-bg:         #2A2927;  /* = surface-2 */
-    --pill-fg:         #C2BDB5;  /* = text-secondary */
-    --brand-soft-bg:   #2A2927;  /* = pill-bg, alias for legacy utilities */
-    --brand-soft-fg:   #C2BDB5;
+    /* Pills — sage, as in light (were neutral grey) */
+    --pill-bg:         #20342C;
+    --pill-fg:         #B9DECD;
+    --brand-soft-bg:   #20342C;  /* = pill-bg, alias for legacy utilities */
+    --brand-soft-fg:   #B9DECD;
 
-    /* User bubble — aubergine (the light-mode voice, restored) */
+    /* User bubble — aubergine (the light-mode voice) */
     --bubble-user-bg:  #574A66;
-    --bubble-user-fg:  #F1EAE9;
+    --bubble-user-fg:  #F4EEF0;
 
-    /* Focus halo — sage @ 14%, no hard outer ring */
-    --ring:            #A8B6B0;
-    --ring-focus:      0 0 0 3px rgba(168, 182, 176, 0.14);
+    /* Focus halo — sage, no hard outer ring */
+    --ring:            #82B09F;
+    --ring-focus:      0 0 0 3px rgba(126, 181, 161, 0.22);
 
     /* Semantic — warm-tuned darks */
     --success-bg: #1E3A2C; --success-fg: #AEDABF;
@@ -363,38 +364,52 @@
     --case-admin-bg:      #18282E; --case-admin-fg:      #AECCD6;
     --case-execution-bg:  #18271F; --case-execution-fg:  #ADD6BE;
 
-    /* «من مستنداتك» file chip — dark: light mauve ink on a mauve veil */
-    --file-ref-bg:     rgba(167, 156, 190, 0.16);
-    --file-ref-fg:     #CFC6DE;
-    --file-ref-border: rgba(167, 156, 190, 0.32);
-    --file-ref-hover:  rgba(167, 156, 190, 0.26);
-    --file-ref-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    /* «من مستنداتك» file chip — dark: light mauve ink on a solid mauve fill */
+    --file-ref-bg:     #372B46;
+    --file-ref-fg:     #DCD0EC;
+    --file-ref-border: #5A4B6B;
+    --file-ref-hover:  #443654;
+    --file-ref-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 
-    /* «الخيوط» + «بحث شامل» — dark: mauve + sky. Full shade = veil + light ink +
-       mid line, solid = mid tone with dark ink; soft shade = fainter veil, greyer line,
-       solid = deep tone with light ink — so the two shades read apart in a circle as well
-       as a line. */
-    --thread-mauve-tint:           rgba(150, 135, 175, 0.20); --thread-mauve-ink:           #D0C6DF; --thread-mauve-line:           #9284A8;
-    --thread-mauve-solid:          #9C8FB3; --thread-mauve-solid-fg:          #17131C;
-    --thread-mauve-soft-tint:      rgba(167, 156, 190, 0.11); --thread-mauve-soft-ink:      #C3BBD0; --thread-mauve-soft-line:      #7A7089;
-    --thread-mauve-soft-solid:     #3A3344; --thread-mauve-soft-solid-fg:     #D2CADF;
-    --thread-sky-tint:           rgba(111, 139, 163, 0.20); --thread-sky-ink:           #BCCBDA; --thread-sky-line:           #7C9BB9;
-    --thread-sky-solid:          #8DA8C2; --thread-sky-solid-fg:          #101A24;
-    --thread-sky-soft-tint:      rgba(148, 162, 177, 0.11); --thread-sky-soft-ink:      #C4CED9; --thread-sky-soft-line:      #66798C;
-    --thread-sky-soft-solid:     #2C3A48; --thread-sky-soft-solid-fg:     #C4D1DE;
+    /* «الخيوط» + «بحث شامل» — dark: mauve + sky, tints OPAQUE like the light ones
+       (they were 11–20% veils: a `/45` panel came out lighter than nothing and the
+       cards on it looked sunk). Full shade = solid tint + light ink + mid line,
+       solid = light tone with dark ink; soft shade = greyer tint and line,
+       solid = deep tone with light ink — so the two shades read apart in a circle
+       as well as a line. */
+    --thread-mauve-tint:           #382B47; --thread-mauve-ink:           #DFD3EE; --thread-mauve-line:           #9582AC;
+    --thread-mauve-solid:          #B5A0CE; --thread-mauve-solid-fg:          #120C19;
+    --thread-mauve-soft-tint:      #2D2736; --thread-mauve-soft-ink:      #CEC7D9; --thread-mauve-soft-line:      #6E647A;
+    --thread-mauve-soft-solid:     #564965; --thread-mauve-soft-solid-fg:     #E2DAEC;
+    --thread-sky-tint:           #1C3447; --thread-sky-ink:           #C7DCEF; --thread-sky-line:           #6F90AD;
+    --thread-sky-solid:          #8CAFCF; --thread-sky-solid-fg:          #071019;
+    --thread-sky-soft-tint:      #202C36; --thread-sky-soft-ink:      #BFCDD9; --thread-sky-soft-line:      #5A6B7B;
+    --thread-sky-soft-solid:     #3D5265; --thread-sky-soft-solid-fg:     #D2E0ED;
 
-    /* Code block — warm-retoned (was raw cool zinc) */
-    --code-bg:      #121110;
-    --code-head-bg: #201F1D;
-    --code-border:  #2C2A28;
-    --code-fg:      #D6D2CB;
-    --code-muted:   #8E8A82;
+    /* Code block — a recessed plane, darker than the canvas */
+    --code-bg:      #100E0C;
+    --code-head-bg: #1E1B18;
+    --code-border:  #47433E;
+    --code-fg:      #DDD8D0;
+    --code-muted:   #9D98AA;
 
-    /* Depth — warm-black shadow, gentle ramp */
-    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.45);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
-    --shadow-md: 0 4px 10px rgba(0, 0, 0, 0.45);
-    --shadow-lg: 0 14px 32px rgba(0, 0, 0, 0.55);
+    /* Depth — a drop shadow barely shows on charcoal, so raised planes also
+       get a 1px lit top edge */
+    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.50);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --shadow-md: 0 6px 14px rgba(0, 0, 0, 0.50), 0 1px 2px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.60), 0 2px 6px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  /* Default border colour. A bare `border` / `border-b` / `divide-y` with no
+     colour class used to fall back to Tailwind's preflight grey (#E5E7EB):
+     close enough to the cream outline in light, a white stripe on the dark
+     canvas. Zero specificity (same as preflight, later in the layer), so any
+     `border-*` colour utility still wins. */
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
   }
 
   /* RTL-aware global styles */
