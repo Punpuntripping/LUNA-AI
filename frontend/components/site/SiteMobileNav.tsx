@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { Menu, X } from "lucide-react";
+import { BrandLockup } from "@/components/brand/BrandLockup";
 import { useAuthStore } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
@@ -97,12 +98,7 @@ export function SiteMobileNav() {
         }`}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <span className="flex items-center gap-2">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
-              ريحان
-            </span>
-            <span className="text-sm font-bold text-foreground">ريحان</span>
-          </span>
+          <BrandLockup className="h-8" />
           <Button
             variant="ghost"
             size="icon"

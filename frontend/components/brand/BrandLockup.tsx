@@ -2,34 +2,30 @@ import Image from "next/image";
 import { cn } from "@/lib/utils";
 
 /**
- * The «ريحان» lockup — Kufic wordmark + monstera leaf — theme-swapped.
+ * The «ريحان» lockup — Kufic wordmark with the leaf over the ن — theme-swapped.
  *
- * ONE component for every chrome surface (site header, sidebar, login, the
- * empty-chat hero) because the swap is two `<Image>`s and a `dark:` pair, and
- * four hand-rolled copies of that is four chances to ship a logo that is
- * invisible in one theme. Masters live in `public/brand/`; these two files are
- * the trimmed, downscaled render targets.
+ * ONE component for every chrome surface (site header, mobile nav, footer,
+ * sidebar, login, the empty-chat hero, the landing comparison) because the
+ * swap is two `<Image>`s and a `dark:` pair, and hand-rolled copies of that are
+ * chances to ship a logo that is invisible in one theme.
  *
- * ⚠ The two files are NOT one artwork recoloured, and neither can stand in for
- * the other:
- *   - `lockup-on-light.png` — deep green `#264236`, OUTLINE leaf. Cut from the
- *     cream-ground master the ground was baked into, so it drops onto any light
- *     surface. Shown in light mode.
- *   - `lockup-on-dark.png` — near-white wordmark whose charcoal `#18141A` leaf
- *     body merges into the dark canvas (`--canvas: #1A1917`) and leaves its
- *     sage veins drawing the leaf. Shown in dark mode. It reads as line art,
- *     which is what makes the pair look intentional rather than mismatched.
+ * Masters live in `public/brand/` (`rayhan-logo-light.png` green on cream,
+ * `rayhan-logo-dark.png` cream on green, both with the ground baked in). The
+ * two files used here are cut from them onto transparency, trimmed, 640px wide:
+ *   - `lockup-on-light.png` — deep green `#264236` ink. Shown in light mode.
+ *   - `lockup-on-dark.png`  — cream `#FCF8F2` ink. Shown in dark mode.
+ * Same artwork, same crop box (640×326), only the ink differs. The leaf's vein
+ * is a cut in the shape, so it shows whatever surface sits behind.
  *
- * Sized by HEIGHT with `w-auto`. The two lockups have different aspect ratios
- * (1.472 vs 1.387 — the outline leaf sits tighter), so pinning a width would
- * letterbox one of them. Pass the height through `className`.
+ * Sized by HEIGHT with `w-auto` — pass the height through `className`. The
+ * lockup is ~2:1, so `h-7` is ~55px wide.
  *
  * The lockup CONTAINS the wordmark, so never pair it with a «ريحان» text label:
  * that renders the brand name twice. `alt` carries the name for screen readers
  * and for the case where neither image loads.
  *
- * Server component — `dark:` is a CSS variant, so no client JS is involved in
- * the swap (next-themes writes `class` on <html>; see `providers.tsx`).
+ * `dark:` is a CSS variant, so no client JS is involved in the swap
+ * (next-themes writes `class` on <html>; see `providers.tsx`).
  */
 export function BrandLockup({
   className,
@@ -45,7 +41,7 @@ export function BrandLockup({
       <Image
         src="/brand/lockup-on-light.png"
         alt="ريحان"
-        width={480}
+        width={640}
         height={326}
         priority={priority}
         className={cn("w-auto dark:hidden", className)}
@@ -53,8 +49,8 @@ export function BrandLockup({
       <Image
         src="/brand/lockup-on-dark.png"
         alt="ريحان"
-        width={480}
-        height={346}
+        width={640}
+        height={326}
         priority={priority}
         className={cn("hidden w-auto dark:block", className)}
       />

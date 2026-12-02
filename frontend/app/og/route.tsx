@@ -46,8 +46,8 @@ const WIDTH = 1200;
 const HEIGHT = 630;
 const INSET = 76;
 const BODY_WIDTH = WIDTH - 2 * INSET;
-const LOGO_HEIGHT = 96;
-const LOGO_RATIO = 480 / 326; // the cream lockup's own crop box
+const LOGO_HEIGHT = 80;
+const LOGO_RATIO = 640 / 326; // the cream lockup's own crop box
 
 const DEFAULT_TITLE = "المساعد القانوني الذكي في الأنظمة السعودية";
 const TAGLINE = "مساعدك القانوني الذكي";
@@ -70,11 +70,8 @@ function loadAssets(): Promise<Assets | null> {
       readFile(join(fonts, "NotoNaskhArabic-wght.ttf")),
       readFile(join(fonts, "Cairo-Regular.ttf")),
       readFile(join(fonts, "Cairo-Bold.ttf")),
-      // The cream-ink lockup: `public/brand/lockup-on-light.png` — the
-      // OUTLINE-leaf artwork — with every opaque pixel repainted `#FCF8F2`.
-      // `lockup-on-dark.png` cannot stand in: its leaf body is charcoal so it
-      // can merge into the dark canvas `#1A1917`, and on this green it reads
-      // as a dark blob instead of line art.
+      // The cream-ink lockup — the same cut as `public/brand/lockup-on-dark.png`
+      // (cream `#FCF8F2` on transparency, from `rayhan-logo-dark.png`).
       readFile(join(root, "assets", "brand", "rayhan-logo-cream-ink.png")),
     ]);
     return {

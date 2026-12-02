@@ -29,9 +29,7 @@ export default function LoginPage() {
       <div className="w-full max-w-md space-y-8">
         {/* Header */}
         <div className="text-center space-y-2">
-          {/* Rayhan logo. Shown large here, which is the size the outline leaf
-              was drawn for — it reads as a leaf rather than the faint strokes
-              it becomes in the 40px header slot. */}
+          {/* Rayhan logo — the lockup carries the name, so no «ريحان» text. */}
           <div className="flex justify-center pb-2">
             <BrandLockup className="h-16" priority />
           </div>
