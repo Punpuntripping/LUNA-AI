@@ -22,6 +22,7 @@ import { errorMessage } from "@/api/errors";
 import { useSession } from "@/auth/session-store";
 import { useConversationsIndex, useSearchConversations } from "@/chat/use-conversations";
 import { AppText } from "@/components/AppText";
+import { BrandLockup } from "@/components/BrandLockup";
 import { Button } from "@/components/Button";
 import { ConversationMenu } from "@/components/chat/ConversationMenu";
 import { ConversationRow } from "@/components/chat/ConversationRow";
@@ -193,9 +194,9 @@ function SidebarBody({ onClose, activeConversationId }: Omit<SidebarProps, "open
             {initial}
           </AppText>
         </View>
-        <AppText variant="xl" weight={700} style={styles.brand} accessibilityRole="header">
-          ريحان
-        </AppText>
+        <View style={styles.brand}>
+          <BrandLockup height={28} />
+        </View>
         <IconButton icon="close" label="إغلاق الشريط الجانبي" onPress={onClose} testID="sidebar-close" />
       </View>
 

@@ -47,6 +47,7 @@ import { clearVisibleConversation, setVisibleConversation } from "@/push/handlin
 import { useArtifactInfo, useArtifactKinds } from "@/chat/use-workspace-lookup";
 import { AppText } from "@/components/AppText";
 import { ArtifactSheet } from "@/components/artifact/ArtifactSheet";
+import { BrandLockup } from "@/components/BrandLockup";
 import { Button } from "@/components/Button";
 import { useComposerExtraActions, useComposerExtrasStore } from "@/components/composer-extras";
 import { ErrorBanner } from "@/components/ErrorBanner";
@@ -771,6 +772,8 @@ function EmptyChat() {
   const callName = useSession((s) => s.user?.call_name?.trim() || null);
   return (
     <ScrollView contentContainerStyle={styles.empty} keyboardShouldPersistTaps="handled" testID="chat-empty">
+      {/* Web /chat hero: the lockup (h-20) above the greeting. */}
+      <BrandLockup height={80} style={styles.emptyLogo} />
       <AppText variant="h2" weight={700} align="center">
         {callName ? `مرحباً ${callName}` : "مرحباً بك"}
       </AppText>
@@ -794,5 +797,6 @@ const styles = StyleSheet.create({
   older: { paddingVertical: 12 },
   bottom: { paddingHorizontal: 12 },
   empty: { flexGrow: 1, justifyContent: "center", padding: 24, gap: 12 },
+  emptyLogo: { alignSelf: "center", marginBottom: 12 },
   disclaimer: { padding: 14, marginTop: 8 },
 });

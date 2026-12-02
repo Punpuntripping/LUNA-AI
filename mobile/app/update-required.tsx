@@ -1,6 +1,7 @@
 import { Linking, StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/AppText";
+import { BrandLockup } from "@/components/BrandLockup";
 import { Button } from "@/components/Button";
 import { Screen } from "@/components/Screen";
 import { useUpdateGate } from "@/stores/update-gate";
@@ -13,9 +14,7 @@ export default function UpdateRequiredScreen() {
   return (
     <Screen centred scroll={false}>
       <View style={styles.hero}>
-        <AppText variant="h1" weight={700} tone="link" align="center">
-          ريحان
-        </AppText>
+        <BrandLockup height={64} style={styles.logo} />
         <AppText variant="h2" weight={700} align="center">
           حدّث التطبيق
         </AppText>
@@ -36,4 +35,5 @@ export default function UpdateRequiredScreen() {
 
 const styles = StyleSheet.create({
   hero: { gap: 10, marginBottom: 16 },
+  logo: { alignSelf: "center", marginBottom: 6 },
 });
