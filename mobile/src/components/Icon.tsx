@@ -134,6 +134,8 @@ const ICONS = {
   chevronBack: { ios: "chevron.right", android: "chevron_right" },
   // Paid-only sheet (web QuotaUpgradeDialog: lucide ShieldCheck, Zap).
   shieldCheck: { ios: "checkmark.shield", android: "verified_user" },
+  // «نقاط الخصم وما يجب الرد عليه» (web ExtendedSynthesisSections: lucide ShieldAlert).
+  shieldAlert: { ios: "exclamationmark.shield", android: "gpp_maybe" },
   bolt: { ios: "bolt", android: "bolt" },
   // «الملفات» document types (web file-type-style FILE_TYPE_ICONS, lucide names).
   // SF Symbols has no gavel / stamp / microscope / handshake — the nearest

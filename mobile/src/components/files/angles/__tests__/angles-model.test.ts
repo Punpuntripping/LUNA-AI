@@ -6,7 +6,16 @@ import { angleMapRows, type AngleMap, type AngleMapSection } from "@contracts";
 
 import { darkColours, lightColours } from "@/theme/tokens.generated";
 
-import { angleConfidenceColours, angleGapColour, angleKindColours, angleSideColours } from "../angle-style";
+import { withAlpha } from "@/theme/alpha";
+
+import {
+  angleConfidenceColours,
+  angleGapColour,
+  angleKindColours,
+  angleKindFamily,
+  angleOcrSuspectColours,
+  angleSideColours,
+} from "../angle-style";
 import {
   CELL_MAX,
   DEFAULT_FILES_VIEW,
@@ -268,26 +277,61 @@ describe("revealOffset", () => {
   });
 });
 
-describe("angle-style (web angle-style.ts → theme tokens)", () => {
-  test("kinds use the status families; the number circle inverts them", () => {
+describe("angle-style (web angle-style.ts → thread tokens)", () => {
+  test("يقوّي = mauve, يطعن = soft mauve, يجب الرد = sky", () => {
     const s = angleKindColours(lightColours, "strengthen");
-    assert.equal(s.fg, lightColours.successFg);
-    assert.equal(s.softBg, lightColours.successBg);
-    assert.equal(s.solidBg, lightColours.successFg);
-    assert.equal(s.solidFg, lightColours.successBg);
-    assert.equal(angleKindColours(lightColours, "attack").fg, lightColours.errorFg);
-    assert.equal(angleKindColours(darkColours, "answer").fg, darkColours.warningFg);
-    assert.match(s.ring, /^rgba\(.+, 0\.6\)$/);
-    assert.match(s.chipBorder, /^rgba\(.+, 0\.5\)$/);
+    assert.equal(s.solidBg, lightColours.threadMauveSolid);
+    assert.equal(s.solidFg, lightColours.threadMauveSolidFg);
+    assert.equal(s.softBg, lightColours.threadMauveTint);
+    assert.equal(s.softFg, lightColours.threadMauveInk);
+    assert.equal(s.text, lightColours.threadMauveInk);
+    assert.equal(s.line, lightColours.threadMauveLine);
+    assert.equal(s.ring, withAlpha(lightColours.threadMauveLine, 0.6));
+    assert.equal(s.chipBorder, withAlpha(lightColours.threadMauveLine, 0.45));
+
+    const a = angleKindColours(lightColours, "attack");
+    assert.equal(a.solidBg, lightColours.threadMauveSoftSolid);
+    assert.equal(a.text, lightColours.threadMauveSoftInk);
+    assert.equal(a.line, lightColours.threadMauveSoftLine);
+    assert.equal(a.ring, withAlpha(lightColours.threadMauveSoftLine, 0.7));
+    assert.equal(a.chipBorder, withAlpha(lightColours.threadMauveSoftLine, 0.6));
+
+    const d = angleKindColours(darkColours, "answer");
+    assert.equal(d.solidBg, darkColours.threadSkySolid);
+    assert.equal(d.softBg, darkColours.threadSkyTint);
+    assert.equal(d.text, darkColours.threadSkyInk);
+    assert.equal(d.line, darkColours.threadSkyLine);
+    assert.equal(angleKindFamily("answer"), "sky");
   });
 
-  test("sides, gaps and confidence", () => {
-    assert.equal(angleSideColours(lightColours, "own").fg, lightColours.primary);
-    assert.equal(angleSideColours(lightColours, "opp").bg, lightColours.errorBg);
-    assert.equal(angleSideColours(darkColours, "neutral").fg, darkColours.textMuted);
-    assert.equal(angleGapColour(lightColours, "contradiction"), lightColours.errorFg);
-    assert.equal(angleGapColour(lightColours, "missing"), lightColours.infoFg);
-    assert.equal(angleGapColour(lightColours, "unanswered"), lightColours.warningFg);
-    assert.equal(angleConfidenceColours(lightColours, "likely").fg, lightColours.warningFg);
+  test("no status traffic-light colour is left in the mapping", () => {
+    const status = new Set(
+      [lightColours, darkColours].flatMap((p) => [p.successFg, p.successBg, p.errorFg, p.errorBg, p.warningFg, p.warningBg, p.infoFg, p.infoBg]),
+    );
+    for (const pal of [lightColours, darkColours]) {
+      for (const k of ["strengthen", "attack", "answer"] as const) {
+        const c = angleKindColours(pal, k);
+        for (const v of [c.solidBg, c.solidFg, c.softBg, c.softFg, c.text, c.line]) assert.ok(!status.has(v), `${k}: ${v}`);
+      }
+    }
+  });
+
+  test("sides: الموكّل mauve, الخصم sky, محايد neutral", () => {
+    assert.deepEqual(angleSideColours(lightColours, "own"), { bg: lightColours.threadMauveTint, fg: lightColours.threadMauveInk });
+    assert.deepEqual(angleSideColours(darkColours, "opp"), { bg: darkColours.threadSkyTint, fg: darkColours.threadSkyInk });
+    assert.deepEqual(angleSideColours(darkColours, "neutral"), { bg: darkColours.surface2, fg: darkColours.textMuted });
+  });
+
+  test("every gap is sky; confidence: واضح mauve, the rest neutral; OCR doubt neutral", () => {
+    for (const k of ["contradiction", "missing", "unanswered"] as const) {
+      assert.equal(angleGapColour(lightColours, k), lightColours.threadSkyInk);
+    }
+    assert.deepEqual(angleConfidenceColours(lightColours, "clear"), {
+      border: withAlpha(lightColours.threadMauveLine, 0.5),
+      fg: lightColours.threadMauveInk,
+    });
+    assert.deepEqual(angleConfidenceColours(darkColours, "likely"), { border: darkColours.borderStrong, fg: darkColours.textSecondary });
+    assert.deepEqual(angleConfidenceColours(lightColours, "unclear"), { border: lightColours.borderStrong, fg: lightColours.textSecondary });
+    assert.deepEqual(angleOcrSuspectColours(darkColours), { bg: darkColours.surface2, fg: darkColours.textSecondary });
   });
 });

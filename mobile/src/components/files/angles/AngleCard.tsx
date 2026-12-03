@@ -21,7 +21,7 @@ import { useTheme } from "@/theme/ThemeProvider";
 
 import { AngleNumber } from "./AngleMapDiagram";
 import type { ViewNode } from "./AngleScrollView";
-import { angleKindColours, angleSideColours } from "./angle-style";
+import { angleKindColours, angleOcrSuspectColours, angleSideColours } from "./angle-style";
 import { knownSectionRefs, sectionListRows, sectionRowLabel } from "./angles-model";
 
 export interface AngleCardProps {
@@ -73,7 +73,7 @@ export const AngleCard = memo(function AngleCard({
           styles.card,
           {
             borderColor: colours.border,
-            borderStartColor: tint.fg,
+            borderStartColor: tint.line,
             backgroundColor: colours.surface1,
             borderRadius: radius.default,
           },
@@ -92,8 +92,8 @@ export const AngleCard = memo(function AngleCard({
             </AppText>
           </View>
           {isCrossDocumentAngle(angle) ? (
-            <View style={[styles.pill, styles.outlined, { borderColor: withAlpha(colours.infoFg, 0.5) }]}>
-              <AppText variant="xs" weight={500} style={{ color: colours.infoFg }}>
+            <View style={[styles.pill, styles.outlined, { borderColor: colours.border }]}>
+              <AppText variant="xs" tone="secondary">
                 {ANGLES_COPY.crossDocument}
               </AppText>
             </View>
@@ -163,14 +163,15 @@ export const AngleCard = memo(function AngleCard({
 /** «قد يكون خطأ قراءة» — on an angle or a gap that rests on a figure the OCR could have misread. */
 export function OcrSuspectPill() {
   const { colours } = useTheme();
+  const tint = angleOcrSuspectColours(colours);
   return (
     <View
       accessibilityLabel={ANGLES_COPY.ocrSuspect}
       accessibilityHint={ANGLES_COPY.ocrSuspectHint}
-      style={[styles.pill, styles.ocr, { backgroundColor: colours.warningBg }]}
+      style={[styles.pill, styles.ocr, { backgroundColor: tint.bg }]}
     >
-      <Icon name="warning" size={12} colour={colours.warningFg} />
-      <AppText variant="xs" weight={500} style={{ color: colours.warningFg }}>
+      <Icon name="warning" size={12} colour={tint.fg} />
+      <AppText variant="xs" weight={500} style={{ color: tint.fg }}>
         {ANGLES_COPY.ocrSuspect}
       </AppText>
     </View>
@@ -290,7 +291,7 @@ export function SideTag({
 
 const styles = StyleSheet.create({
   ring: { borderWidth: 2, marginHorizontal: -2 },
-  card: { borderWidth: 1, borderStartWidth: 4, paddingHorizontal: 12, paddingVertical: 10 },
+  card: { borderWidth: 1, borderStartWidth: 3, paddingHorizontal: 12, paddingVertical: 10 },
   chips: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   pill: { borderRadius: 9999, paddingHorizontal: 8 },
   outlined: { borderWidth: 1 },

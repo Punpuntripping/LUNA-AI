@@ -37,10 +37,10 @@ function KindCounts({ kinds }: { kinds: Record<AngleKind, number> }) {
         const tint = angleKindColours(colours, kind);
         return (
           <View key={kind} style={styles.kind}>
-            <View style={[styles.kindDot, { backgroundColor: tint.fg }]} />
-            <AppText variant="xs" style={{ color: tint.fg }}>
+            <View style={[styles.kindDot, { backgroundColor: tint.line }]} />
+            <AppText variant="xs" style={{ color: tint.text }}>
               {`${ANGLE_KIND_LABELS[kind]} `}
-              <AppText variant="xs" weight={700} style={[styles.tabular, { color: tint.fg }]}>
+              <AppText variant="xs" weight={700} style={[styles.tabular, { color: tint.text }]}>
                 {count}
               </AppText>
             </AppText>

@@ -2,10 +2,20 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { extendedBoard, parseExtendedSynthesis, type ExtendedAngle, type ExtendedSynthesis } from "@contracts";
+import {
+  EXTENDED_ANGLE_STATES,
+  extendedBoard,
+  parseExtendedSynthesis,
+  type ExtendedAngle,
+  type ExtendedSynthesis,
+} from "@contracts";
+
+import { withAlpha } from "@/theme/alpha";
+import { darkColours, lightColours } from "@/theme/tokens.generated";
 
 import {
   angleDetails,
+  angleGroupColours,
   angleTags,
   boardCountLabel,
   childReportTarget,
@@ -83,9 +93,53 @@ describe("scoreboard", () => {
     assert.equal(boardCountLabel(board.rows.length), "3 أوجه");
   });
 
-  test("every state maps to theme status colours", () => {
-    assert.deepEqual(STATE_STYLE.open, { pillBg: "warningBg", pillFg: "warningFg", bar: "warningFg" });
-    assert.deepEqual(STATE_STYLE.not_researched, { pillBg: "surface3", pillFg: "textMuted", bar: "textSubtle" });
+  test("states use the web's two thread colours (mauve for, sky against), لم يُبحث neutral", () => {
+    assert.deepEqual(STATE_STYLE.supported, { pillBg: "threadMauveSolid", pillFg: "threadMauveSolidFg", bar: "threadMauveLine" });
+    assert.deepEqual(STATE_STYLE.answered, { pillBg: "threadMauveTint", pillFg: "threadMauveInk", bar: "threadMauveSoftLine" });
+    assert.deepEqual(STATE_STYLE.open, { pillBg: "threadSkyTint", pillFg: "threadSkyInk", bar: "threadSkySoftLine" });
+    assert.deepEqual(STATE_STYLE.against, { pillBg: "threadSkySolid", pillFg: "threadSkySolidFg", bar: "threadSkyLine" });
+    assert.deepEqual(STATE_STYLE.not_researched, { pillBg: "surface3", pillFg: "textMuted", bar: "borderStrong" });
+  });
+
+  test("every state's tokens resolve in light and dark (the web's globals.css values)", () => {
+    for (const k of EXTENDED_ANGLE_STATES) {
+      for (const pal of [lightColours, darkColours]) {
+        const s = STATE_STYLE[k];
+        for (const name of [s.pillBg, s.pillFg, s.bar]) assert.match(pal[name], /^#[0-9A-F]{6}$/);
+      }
+    }
+    // ثابت = mauve solid pill; في غير صالح الموكّل = sky solid pill.
+    assert.equal(lightColours[STATE_STYLE.supported.pillBg], "#4C4158");
+    assert.equal(darkColours[STATE_STYLE.supported.pillBg], "#B5A0CE");
+    assert.equal(lightColours[STATE_STYLE.against.pillBg], "#3F576C");
+    assert.equal(darkColours[STATE_STYLE.against.pillBg], "#8CAFCF");
+    // مفتوح = sky tint pill.
+    assert.equal(lightColours[STATE_STYLE.open.pillBg], "#E5EDF6");
+    assert.equal(darkColours[STATE_STYLE.open.pillFg], "#C7DCEF");
+  });
+});
+
+describe("angleGroupColours («نقاط قوتك» / «نقاط الخصم وما يجب الرد عليه»)", () => {
+  test("mine = mauve panel, icon and heading; theirs = sky", () => {
+    const mine = angleGroupColours(lightColours, "light", "mine");
+    assert.equal(mine.iconBg, lightColours.threadMauveSolid);
+    assert.equal(mine.iconFg, lightColours.threadMauveSolidFg);
+    assert.equal(mine.title, lightColours.threadMauveInk);
+    assert.equal(mine.panelBg, withAlpha(lightColours.threadMauveTint, 0.45));
+    assert.equal(mine.panelBorder, withAlpha(lightColours.threadMauveLine, 0.3));
+
+    const theirs = angleGroupColours(lightColours, "light", "theirs");
+    assert.equal(theirs.iconBg, lightColours.threadSkySolid);
+    assert.equal(theirs.title, lightColours.threadSkyInk);
+    assert.equal(theirs.panelBg, withAlpha(lightColours.threadSkyTint, 0.45));
+    assert.equal(theirs.panelBorder, withAlpha(lightColours.threadSkyLine, 0.35));
+  });
+
+  test("dark: a lighter panel fill (/25) from the dark palette", () => {
+    const mine = angleGroupColours(darkColours, "dark", "mine");
+    assert.equal(mine.panelBg, withAlpha(darkColours.threadMauveTint, 0.25));
+    assert.equal(mine.title, darkColours.threadMauveInk);
+    assert.equal(angleGroupColours(darkColours, "dark", "theirs").panelBg, withAlpha(darkColours.threadSkyTint, 0.25));
   });
 });
 

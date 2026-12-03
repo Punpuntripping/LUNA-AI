@@ -136,8 +136,8 @@ function ClientBox({ map }: { map: AngleMap }) {
         </View>
       ) : (
         <View style={styles.unknown}>
-          <Icon name="warning" size={14} colour={colours.warningFg} style={styles.unknownIcon} />
-          <AppText variant="sm" style={[styles.fill, { color: colours.warningFg }]}>
+          <Icon name="warning" size={14} colour={colours.textSecondary} style={styles.unknownIcon} />
+          <AppText variant="sm" tone="secondary" style={styles.fill}>
             {ANGLES_COPY.clientUnknown}
           </AppText>
         </View>

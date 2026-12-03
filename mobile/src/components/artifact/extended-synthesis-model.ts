@@ -11,21 +11,53 @@ import {
   type ExtendedSynthesis,
 } from "@contracts";
 
-import type { ColourName } from "@/theme/tokens.generated";
+import { withAlpha } from "@/theme/alpha";
+import type { ColourScheme } from "@/theme/theme";
+import { threadColours } from "@/theme/thread";
+import type { ColourName, Colours } from "@/theme/tokens.generated";
 
 // «بحث شامل» (`metadata.subtype = "extended_synthesis"`) — the view rules of
 // the web's ExtendedSynthesisSections.tsx / AgentSearchViewer.tsx, pure so they
 // are tested. Parsing and the words live in `@contracts` (extended-synthesis.ts).
 
-/** Pill + tally/legend colour per scoreboard state (web `STATE_STYLE`: the
- *  theme's status families only, so light and dark come for free). */
+/** Pill + tally/legend colour per scoreboard state (web `STATE_STYLE`):
+ *  «الخيوط»'s two colours (`--thread-*`, light + dark) — mauve for the client
+ *  (ثابت, soft: له ردّ), sky against them (في غير صالح الموكّل, soft: مفتوح);
+ *  لم يُبحث neutral grey. Never the status traffic light. */
 export const STATE_STYLE: Record<ExtendedAngleState, { pillBg: ColourName; pillFg: ColourName; bar: ColourName }> = {
-  supported: { pillBg: "successBg", pillFg: "successFg", bar: "successFg" },
-  answered: { pillBg: "infoBg", pillFg: "infoFg", bar: "infoFg" },
-  open: { pillBg: "warningBg", pillFg: "warningFg", bar: "warningFg" },
-  against: { pillBg: "errorBg", pillFg: "errorFg", bar: "errorFg" },
-  not_researched: { pillBg: "surface3", pillFg: "textMuted", bar: "textSubtle" },
+  supported: { pillBg: "threadMauveSolid", pillFg: "threadMauveSolidFg", bar: "threadMauveLine" },
+  answered: { pillBg: "threadMauveTint", pillFg: "threadMauveInk", bar: "threadMauveSoftLine" },
+  open: { pillBg: "threadSkyTint", pillFg: "threadSkyInk", bar: "threadSkySoftLine" },
+  against: { pillBg: "threadSkySolid", pillFg: "threadSkySolidFg", bar: "threadSkyLine" },
+  not_researched: { pillBg: "surface3", pillFg: "textMuted", bar: "borderStrong" },
 };
+
+export type AngleGroupKey = "mine" | "theirs";
+
+export interface AngleGroupColours {
+  panelBg: string;
+  panelBorder: string;
+  /** The heading's icon disc. */
+  iconBg: string;
+  iconFg: string;
+  /** The heading text. */
+  title: string;
+}
+
+/** «نقاط قوتك» / «نقاط الخصم وما يجب الرد عليه» — each its own tinted panel,
+ *  icon and heading (web `GROUP_STYLE`). The panel's fill is lighter in dark
+ *  (web `dark:bg-thread-mauve/25`, `…-sky/25`) so the cards on it stay the
+ *  lighter surface. */
+export function angleGroupColours(colours: Colours, scheme: ColourScheme, group: AngleGroupKey): AngleGroupColours {
+  const t = threadColours(colours, group === "mine" ? "mauve" : "sky");
+  return {
+    panelBg: withAlpha(t.tint, scheme === "dark" ? 0.25 : 0.45),
+    panelBorder: withAlpha(t.line, group === "mine" ? 0.3 : 0.35),
+    iconBg: t.solid,
+    iconFg: t.solidFg,
+    title: t.ink,
+  };
+}
 
 /** «نقاط القوة والضعف»'s count: «N أوجه». */
 export function boardCountLabel(rows: number): string {

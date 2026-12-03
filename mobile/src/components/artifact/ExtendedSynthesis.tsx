@@ -22,10 +22,12 @@ import {
 import { listConversationWorkspace } from "@/api/workspace";
 import { workspaceKeys } from "@/chat/keys";
 import { AppText } from "@/components/AppText";
+import { Icon } from "@/components/Icon";
 import { useTheme } from "@/theme/ThemeProvider";
 
 import {
   angleDetails,
+  angleGroupColours,
   angleTags,
   boardCountLabel,
   childReportTarget,
@@ -33,6 +35,7 @@ import {
   knownItemIds,
   presentStates,
   STATE_STYLE,
+  type AngleGroupKey,
 } from "./extended-synthesis-model";
 
 /**
@@ -115,19 +118,44 @@ function Scoreboard({ data }: { data: ExtendedSynthesis }) {
         ))}
       </View>
       <View style={styles.groups}>
-        <AngleGroup title={EXTENDED_SYNTHESIS_AR.mine} rows={board.mine} clientSide={data.client_side} />
-        <AngleGroup title={EXTENDED_SYNTHESIS_AR.theirs} rows={board.theirs} clientSide={data.client_side} />
+        <AngleGroup group="mine" title={EXTENDED_SYNTHESIS_AR.mine} rows={board.mine} clientSide={data.client_side} />
+        <AngleGroup group="theirs" title={EXTENDED_SYNTHESIS_AR.theirs} rows={board.theirs} clientSide={data.client_side} />
       </View>
     </Block>
   );
 }
 
-function AngleGroup({ title, rows, clientSide }: { title: string; rows: ExtendedBoardRow[]; clientSide: string }) {
+/** «نقاط قوتك» / «نقاط الخصم وما يجب الرد عليه»: a tinted panel, an icon and
+ *  a heading in the group's ink, then its cards (web `AngleGroup`). */
+function AngleGroup({
+  group,
+  title,
+  rows,
+  clientSide,
+}: {
+  group: AngleGroupKey;
+  title: string;
+  rows: ExtendedBoardRow[];
+  clientSide: string;
+}) {
+  const { colours, scheme, radius } = useTheme();
+  const look = angleGroupColours(colours, scheme, group);
   return (
-    <View style={styles.group}>
-      <AppText variant="sm" weight={600} tone="muted" accessibilityRole="header">
-        {title}
-      </AppText>
+    <View
+      style={[styles.group, { backgroundColor: look.panelBg, borderColor: look.panelBorder, borderRadius: radius.xl }]}
+      testID={`extended-group-${group}`}
+    >
+      <View style={styles.groupHead} accessible accessibilityRole="header" accessibilityLabel={`${title} ${rows.length}`}>
+        <View style={[styles.groupIcon, { backgroundColor: look.iconBg }]}>
+          <Icon name={group === "mine" ? "shieldCheck" : "shieldAlert"} size={14} colour={look.iconFg} />
+        </View>
+        <AppText variant="base" weight={700} style={[styles.shrink, { color: look.title }]}>
+          {title}
+        </AppText>
+        <AppText variant="sm" tone="muted">
+          {String(rows.length)}
+        </AppText>
+      </View>
       {rows.length > 0 ? (
         rows.map((row) => <AngleCard key={row.angle.id} row={row} clientSide={clientSide} />)
       ) : (
@@ -365,7 +393,7 @@ function ReportCard({ data, report, onOpen }: { data: ExtendedSynthesis; report:
             <Capsule label={confidence} bg={colours.pillBg} fg={colours.pillFg} />
           ) : null
         ) : (
-          <StatePill state="against" label={EXTENDED_SYNTHESIS_AR.incomplete} />
+          <StatePill state="not_researched" label={EXTENDED_SYNTHESIS_AR.incomplete} />
         )}
       </View>
       <AppText variant="base" weight={600}>
@@ -489,7 +517,9 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: "row", alignItems: "center", gap: 4 },
   swatch: { width: 10, height: 10, borderRadius: 3 },
   groups: { gap: 14 },
-  group: { gap: 8 },
+  group: { gap: 8, borderWidth: 1, padding: 10 },
+  groupHead: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 2 },
+  groupIcon: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   card: { borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   cardPad: { paddingHorizontal: 12, paddingVertical: 10 },
   summary: { gap: 4 },

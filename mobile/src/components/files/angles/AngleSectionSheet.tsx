@@ -161,7 +161,7 @@ function SectionSheetBody({
                     <AngleNumber seq={a.seq} kind={kind} style={styles.angleNumber} />
                     <AppText variant="sm" style={styles.fill}>
                       {a.title}
-                      <AppText variant="xs" weight={600} style={{ color: angleKindColours(colours, kind).fg }}>
+                      <AppText variant="xs" weight={600} style={{ color: angleKindColours(colours, kind).text }}>
                         {`  ${ANGLE_KIND_LABELS[kind]}`}
                       </AppText>
                     </AppText>

@@ -79,7 +79,7 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
             {line ? (
               <View
                 pointerEvents="none"
-                style={[styles.line, { start: line.start, width: line.width, backgroundColor: tint.fg }]}
+                style={[styles.line, { start: line.start, width: line.width, backgroundColor: tint.line }]}
               />
             ) : null}
             <Pressable
@@ -119,7 +119,7 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
                         },
                       ]}
                     >
-                      <AppText variant="xs" weight={600} align="center" style={[styles.tabular, { color: tint.fg }]}>
+                      <AppText variant="xs" weight={600} align="center" style={[styles.tabular, { color: tint.text }]}>
                         {s.seq}
                       </AppText>
                     </Pressable>
@@ -176,7 +176,7 @@ export function AngleMapDiagram({ map, selected, onSelect, onOpenSection }: Angl
       <View style={styles.legend}>
         {ANGLE_KINDS.map((k) => (
           <View key={k} style={styles.legendItem}>
-            <View style={[styles.legendLine, { backgroundColor: angleKindColours(colours, k).fg }]} />
+            <View style={[styles.legendLine, { backgroundColor: angleKindColours(colours, k).line }]} />
             <AppText variant="xs" tone="muted">
               {ANGLE_KIND_LABELS[k]}
             </AppText>
