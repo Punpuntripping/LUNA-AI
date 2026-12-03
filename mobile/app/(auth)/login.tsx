@@ -164,19 +164,20 @@ export default function LoginScreen() {
       <ErrorBanner message={serverError} />
       <CodeInput value={code} onChange={setCode} onComplete={verify} error={!!serverError} editable={!busy} testID="otp-code" />
       <Button label="تأكيد" onPress={() => verify()} loading={busy} disabled={code.length !== CODE_LENGTH} testID="otp-verify" />
-      <View style={styles.links}>
+      <View style={styles.codeLinks}>
         {cooldown.active ? (
-          <AppText variant="sm" tone="muted">
+          <AppText variant="sm" tone="muted" align="center">
             {`إعادة الإرسال بعد ${cooldown.secondsLeft} ثانية`}
           </AppText>
         ) : (
-          <LinkText label="إعادة إرسال الرمز" onPress={resend} disabled={busy} />
+          <LinkText label="إعادة إرسال الرمز" onPress={resend} disabled={busy} align="center" />
         )}
-        <LinkText label="تغيير البريد الإلكتروني" onPress={() => setStep("email")} disabled={busy} />
+        <LinkText label="تغيير البريد الإلكتروني" onPress={() => setStep("email")} disabled={busy} align="center" />
         <LinkText
           label={LABEL_PASSWORD_LOGIN}
           onPress={() => goToPassword()}
           disabled={busy}
+          align="center"
           testID="login-code-use-password"
         />
       </View>
@@ -186,5 +187,8 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   links: { alignItems: "center", marginTop: 4 },
+  // Full-width rows, text centred: a shrink-to-fit link box clipped
+  // «تسجيل الدخول باستخدام كلمة المرور» on Android (QA 2026-12-03).
+  codeLinks: { alignItems: "stretch", marginTop: 4 },
   row: { flexDirection: "row", alignItems: "center", gap: 6 },
 });
