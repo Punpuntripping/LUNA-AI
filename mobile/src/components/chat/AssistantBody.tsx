@@ -17,7 +17,6 @@ import { AppText } from "@/components/AppText";
 import { copyActions, CopyMenu } from "@/components/CopyMenu";
 import { IconButton } from "@/components/IconButton";
 import { Markdown } from "@/components/markdown/Markdown";
-import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 import { withAlpha } from "@/theme/alpha";
 import { useTheme } from "@/theme/ThemeProvider";
 import { typeVariants } from "@/theme/typography";
@@ -80,7 +79,6 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
   const running = useIsConversationRunning(conversationId);
   const summary = useDeepSearchSummary(message.message_id);
   const liveReferenced = useReferencedItems(message.message_id);
-  const paidSources = usePaidFeatures();
   const [menu, setMenu] = useState(false);
 
   const streaming = streamingContent !== null;
@@ -105,21 +103,17 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
 
   // K2 — `[n]` opens the agent_search artifact's reference n; a prior-report
   // reply's quotes win over it (web `renderCitation`). Inert while streaming.
-  // Paid-only sources (free / marketing plan): no reader — `[n]` keeps its
-  // look and opens the report, like the web (its pane opens on the item, whose
-  // «المراجع» is the locked box).
   const target = isQuestion || streaming ? null : citationTarget(message, artifactKinds);
   const quotes = streaming ? NO_QUOTES : quoteRefs;
-  const sourcesLocked = !paidSources;
   const onCitationPress = useMemo(() => {
     if (!citationsPressable(quotes, target)) return undefined;
     return (n: number) => {
-      const press = citationPress(n, quotes, target, sourcesLocked);
+      const press = citationPress(n, quotes, target);
       if (press?.kind === "quote") setOpenQuote(press.quote);
       else if (press?.kind === "source") openCitation(press.target, n);
       else if (press?.kind === "report") openArtifact(press.target);
     };
-  }, [quotes, target, sourcesLocked, openCitation, openArtifact]);
+  }, [quotes, target, openCitation, openArtifact]);
   // A prior-report reply: a number with no quote behind it is the plain, muted
   // marker, and the quote markers say «عرض المرجع رقم n» (web QuoteRefMarker).
   const isCitationPressable = useMemo(

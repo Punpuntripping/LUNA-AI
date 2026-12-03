@@ -17,8 +17,6 @@ from backend.app.models.responses import MessageListResponse
 from shared.auth.jwt import AuthUser
 from backend.app.services import message_service
 from backend.app.services.case_service import get_user_id
-from backend.app.services.demo_service import is_open_demo_conversation
-from backend.app.services.paid_features import access_for_auth_id
 from shared.db.run import run_db
 
 router = APIRouter()
@@ -47,43 +45,9 @@ async def list_messages(
         limit=limit,
         before=before,
     )
-    # Inside the «البحث الشامل» demo everything is open to every viewer (owner,
-    # 2026-11-28): no free-plan strip there. ``conversation_id`` must equal that
-    # HARDCODED id (demo_service.OPEN_DEMO_KEYS) — the messages were just read by
-    # that id, and ``list_messages`` only reads a non-owner's conversation when
-    # it is a demo shared with them. The original demo keeps the strip.
-    if not is_open_demo_conversation(conversation_id):
-        _strip_paid_sources(
-            result.get("messages") or [], await _sources_allowed(supabase, user.auth_id, result)
-        )
+    # Sources are open on every plan (owner 2026-12-03): the quotes behind [n]
+    # and the «اقرأ الحكم كاملًا» links are no longer stripped for free users.
     return {**result, "run_active": run_active}
-
-
-# Paid-only sources (owner 2026-11-25): the quotes behind a reply's [n] and the
-# «اقرأ الحكم كاملًا» links are sources — a free / marketing_* user gets the
-# reply text only. Old replies included: the gate is at read time. Not in the
-# «البحث الشامل» demo conversation (see ``list_messages``).
-_SOURCE_METADATA_KEYS = ("quote_refs", "library_links")
-
-
-async def _sources_allowed(supabase: SupabaseClient, auth_id: str, result: dict) -> bool:
-    """Ask the plan only when a message on this page carries sources."""
-    if not any(
-        isinstance(m.get("metadata"), dict)
-        and any(m["metadata"].get(k) for k in _SOURCE_METADATA_KEYS)
-        for m in result.get("messages") or []
-    ):
-        return True
-    return (await access_for_auth_id(supabase, auth_id)).allowed
-
-
-def _strip_paid_sources(messages: list[dict], allowed: bool) -> None:
-    if allowed:
-        return
-    for m in messages:
-        md = m.get("metadata")
-        if isinstance(md, dict) and any(k in md for k in _SOURCE_METADATA_KEYS):
-            m["metadata"] = {k: v for k, v in md.items() if k not in _SOURCE_METADATA_KEYS}
 
 
 @router.post("/conversations/{conversation_id}/messages")

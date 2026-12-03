@@ -19,7 +19,6 @@ import { errorMessage } from "@/api/errors";
 import { AppText } from "@/components/AppText";
 import { FileRefList, FileRefSectionSheet, useReportFileRefs } from "@/components/file-refs";
 import { FileRefRenderProvider, Markdown } from "@/components/markdown/Markdown";
-import { usePaidFeatures } from "@/components/paywall/use-paid-features";
 import { chunkMarkdown } from "@/components/source/chunk-markdown";
 import { SourceSheet } from "@/components/source/SourceSheet";
 import { workspaceItemHref } from "@/components/workspace/hrefs";
@@ -178,22 +177,20 @@ function useAgentOutput(
   const references = useMemo(() => refs.data?.references ?? [], [refs.data]);
   const hiddenCount = lockedRefCount(item, refs.data?.hidden_count);
   const paidLockedCount = positiveCount(refs.data?.paid_locked_count);
-  // Paid-only sources: `[n]` never opens the reader (the server would refuse).
-  // The list decides once it is in (withheld = empty + `paid_locked_count`);
-  // until then — or when it failed — `/auth/me` does.
-  const paidSources = usePaidFeatures();
+  // Sources are open on every plan (owner 2026-12-03); only a server that still
+  // withholds the list (empty + `paid_locked_count`) locks `[n]`.
   const { isPending, isError, refetch } = refs;
   const refsState = useMemo<RefsState>(
     () => ({
       list: references,
       hiddenCount,
       paidLockedCount,
-      sourcesLocked: !isPending && !isError ? references.length === 0 && paidLockedCount > 0 : !paidSources,
+      sourcesLocked: !isPending && !isError && references.length === 0 && paidLockedCount > 0,
       pending: isPending,
       error: isError,
       retry: () => void refetch(),
     }),
-    [references, hiddenCount, paidLockedCount, paidSources, isPending, isError, refetch],
+    [references, hiddenCount, paidLockedCount, isPending, isError, refetch],
   );
   // The lock flipped while open (upgraded, or the plan ended): the server now
   // lists a different set of sources — ask again.

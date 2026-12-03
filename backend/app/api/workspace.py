@@ -56,8 +56,7 @@ from backend.app.services import (
     workspace_service,
 )
 from backend.app.services.case_service import get_user_id
-from backend.app.services.paid_features import access_for_auth_id, require_paid_feature
-from backend.app.services.demo_service import is_demo_row, is_open_demo_row
+from backend.app.services.demo_service import is_demo_row
 from backend.app.services.reference_resolver import ResolvedRef, resolve_ref
 from backend.app.services.references_service import (
     build_reference_source_view,
@@ -326,7 +325,10 @@ async def list_workspace_item_references(
     SHARED DEMO (``demo_service``): a row of the «البحث الشامل» demo lists its
     full references for every viewer, whatever their plan — decided by
     ``is_open_demo_row`` on the row ``get_workspace_item`` read, never by
-    anything in the request. The original demo keeps the paid lock.
+    anything in the request.
+
+    Sources are open on every plan (owner 2026-12-03): the paid-only lock
+    (``paid_locked_count``) is gone; old app builds still read the key.
     """
     validate_uuid(item_id, "معرف العنصر")
     # Ownership check via the existing service. Raises 404 if the item is
@@ -337,15 +339,6 @@ async def list_workspace_item_references(
     references = await fetch_item_references_payload(
         supabase, item_id, used_only=bool(used) if used is not None else False,
     )
-    # Paid-only sources (owner 2026-11-25): a free / marketing_* user sees how
-    # many sources back the item, never the sources themselves. Not on a row of
-    # the «البحث الشامل» demo: everything is open there (owner, 2026-11-28).
-    if (
-        references
-        and not is_open_demo_row(item)
-        and not (await access_for_auth_id(supabase, current_user.auth_id)).allowed
-    ):
-        return {"references": [], "paid_locked_count": len(references)}
     preview = await wi_preview_service.preview_for(supabase, item)
     if preview is None:
         return {"references": references}
@@ -564,14 +557,6 @@ async def get_reference_source(
 
     Order is load-bearing:
 
-    0. **Paid feature.** ``require_paid_feature(..., "sources")`` — the first
-       gate, as it always was. Its ONE exemption is a row of the «البحث الشامل»
-       demo shared with the caller (``demo_service``): only when it refuses is
-       the row the path names read (``workspace_service.demo_item_row``) and
-       ``is_open_demo_row`` asked of the STORED row; anything else — not that
-       demo, the original demo (it keeps the paid gate), an invalid id, a failed
-       read — re-raises the very same refusal. So every non-demo request takes
-       exactly the path it took before, response for response.
     1. **Ownership.** ``get_workspace_item`` first, exactly like
        ``GET /workspace/{item_id}/references``. Skipping it would be an IDOR that
        hands out another lawyer's research — and would let an attacker mine the
@@ -605,15 +590,6 @@ async def get_reference_source(
     ``Cache-Control: private, no-store`` on every path. Rate-limited to 20/min
     per verified caller, sharing ONE budget with ``/library/full/*`` (D13.2).
     """
-    try:
-        await require_paid_feature(supabase, current_user.auth_id, "sources")
-    except LunaHTTPException:
-        # 0. The demo exemption from the paid gate (see the docstring). The
-        # decision is the STORED row's; any doubt keeps the original refusal.
-        viewer_id = await run_db(get_user_id, supabase, current_user.auth_id)
-        exempt = await run_db(workspace_service.demo_item_row, supabase, item_id, viewer_id)
-        if not is_open_demo_row(exempt):
-            raise
     validate_uuid(item_id, "معرف العنصر")
 
     # 1. OWNERSHIP — before anything else. 404 (Arabic) for someone else's item

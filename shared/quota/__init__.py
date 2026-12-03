@@ -709,12 +709,11 @@ async def parallel_cap(supabase: SupabaseClient, user_id: str) -> tuple[int, str
 
 PAID_FEATURE_GRANTS: frozenset[str] = frozenset({"dev"})
 
-PaidFeature = Literal["writer", "export", "sources"]
+PaidFeature = Literal["writer", "export"]
 
 PAID_FEATURE_MESSAGE_AR: dict[str, str] = {
     "writer": "كتابة المستندات متاحة في الباقات المدفوعة.",
     "export": "حفظ المستندات بصيغة PDF أو Word متاح في الباقات المدفوعة. يمكنك نسخ النص.",
-    "sources": "عرض المصادر متاح في الباقات المدفوعة.",
 }
 
 

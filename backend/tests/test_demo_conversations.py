@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.app.deps import get_current_user, get_supabase
-from backend.app.errors import ErrorCode, LunaHTTPException, luna_exception_handler
+from backend.app.errors import LunaHTTPException, luna_exception_handler
 from backend.app.services import angle_maps_service as ams
 from backend.app.services import conversation_service as cs
 from backend.app.services import demo_service as ds
@@ -45,7 +45,7 @@ from shared.files import flags as files_flags
 from shared.files import store as files_store
 from shared.files.tests.user_files_fake import FakeSupabase as _Fake
 from shared.files.tests.user_files_fake import Query as _Query
-from shared.quota import PAID_FEATURE_MESSAGE_AR, PaidFeatureAccess
+from shared.quota import PaidFeatureAccess
 
 # ---------------------------------------------------------------------------
 # ids
@@ -487,12 +487,12 @@ def test_references_are_full_on_a_demo_row_for_a_free_plan(monkeypatch, plan):
     c = _client(sb, workspace_api.router)
     res = c.get(f"/api/v1/workspace/{WI_REPORT}/references")
     assert res.status_code == 200 and res.json() == {"references": REFS}
-    # The original demo keeps the paid lock, as before (open in «البحث الشامل» only).
-    assert c.get(f"/api/v1/workspace/{OLD_ITEM}/references").json() == {"references": [], "paid_locked_count": 1}
-    # Unchanged elsewhere: a free plan on its own item sees the count only…
+    # Sources are open on every plan (owner 2026-12-03): the original demo and a
+    # free plan's own item list their references too…
+    assert c.get(f"/api/v1/workspace/{OLD_ITEM}/references").json() == {"references": REFS}
     sb.tables["workspace_items"].append(_item("dddddddd-0000-0000-0000-0000000000c2", VIEWER_CONV, VIEWER))
     res = c.get("/api/v1/workspace/dddddddd-0000-0000-0000-0000000000c2/references")
-    assert res.json() == {"references": [], "paid_locked_count": 1}
+    assert res.json() == {"references": REFS}
     # …and somebody else's item is the same 404 as ever.
     assert c.get(f"/api/v1/workspace/{WI_STRANGER}/references").status_code == 404
     plan["paid"] = True
@@ -561,44 +561,28 @@ def test_a_free_plan_reveals_a_shamil_source_free_unmetered_unshelved(reveal):
     assert reveal.calls == {"resolve_access": [], "record_use": []}
 
 
-def test_the_original_demo_keeps_the_paid_gate_for_a_free_plan(reveal):
-    res = reveal.make(world()).get(_src(OLD_ITEM))
-    assert res.status_code == 403, res.text
-    assert res.json()["error"]["code"] == ErrorCode.PAID_PLAN_REQUIRED.value
-    assert reveal.calls == {"resolve_access": [], "record_use": []}
-
-
+@pytest.mark.parametrize("paid", [False, True])
 @pytest.mark.parametrize("iid", [WI_REPORT, OLD_ITEM])
-def test_a_paid_plan_on_a_demo_row_is_free_too(reveal, iid):
-    reveal.plan["paid"] = True
+def test_any_plan_on_a_demo_row_is_free_too(reveal, iid, paid):
+    reveal.plan["paid"] = paid
     res = reveal.make(world()).get(_src(iid))
     assert res.status_code == 200 and res.json()["unlocked"]["reason"] == "open"
     assert reveal.calls == {"resolve_access": [], "record_use": []}
 
 
-@pytest.mark.parametrize("iid", [WI_VIEWER, WI_STRANGER, WI_OWNER_PRIVATE, "not-a-uuid"])
-def test_a_free_plan_off_the_demo_gets_the_very_same_paid_refusal(reveal, iid):
-    """The paid gate is still FIRST for every non-demo request: own item, somebody
-    else's (403, not 404 — as before), even a malformed id. A request flag can't help."""
-    c = reveal.make(world())
-    for res in (
-        c.get(_src(iid)),
-        c.get(_src(iid) + "?demo=true&demo_key=shamil", headers={"X-Demo": "1", "X-Demo-Key": "shamil"}),
-    ):
-        assert res.status_code == 403, res.text
-        assert res.json()["detail"] == PAID_FEATURE_MESSAGE_AR["sources"]
-        assert res.json()["error"]["code"] == ErrorCode.PAID_PLAN_REQUIRED.value
-    assert reveal.calls == {"resolve_access": [], "record_use": []}
-
-
-def test_a_paid_plan_off_the_demo_is_metered_and_shelved_as_before(reveal):
-    reveal.plan["paid"] = True
+@pytest.mark.parametrize("paid", [False, True])
+def test_any_plan_off_the_demo_is_metered_and_shelved(reveal, paid):
+    """Sources are open on every plan (owner 2026-12-03): a free plan takes the
+    same metered path a paid one does — no 403 PAID_PLAN_REQUIRED any more."""
+    reveal.plan["paid"] = paid
     c = reveal.make(world())
     res = c.get(_src(WI_VIEWER))
     assert res.status_code == 200 and res.json()["unlocked"]["charged"] is True
     assert reveal.calls["resolve_access"] == [(VIEWER, "regulation", "reg-1", "reference")]
     assert reveal.calls["record_use"] == [(VIEWER, "regulation", "reg-1")]
     assert c.get(_src(WI_STRANGER)).status_code == 404                    # IDOR guard unchanged
+    assert c.get(_src(WI_OWNER_PRIVATE)).status_code == 404
+    assert c.get(_src("not-a-uuid")).status_code == 404
 
 
 def test_file_refs_of_a_demo_report_read_with_the_owners_id(monkeypatch, who):
@@ -671,12 +655,12 @@ def test_a_non_owner_cannot_publish_a_demo_item(monkeypatch, who):
 
 
 # ===========================================================================
-# 5. Messages — no free-plan strip inside a demo
+# 5. Messages — sources are never stripped (owner 2026-12-03)
 # ===========================================================================
 
 
-@pytest.mark.parametrize("conv, kept", [(SHAMIL, True), (OLD, False), (VIEWER_CONV, False)])
-def test_message_sources_are_not_stripped_in_a_demo(monkeypatch, conv, kept):
+@pytest.mark.parametrize("conv", [SHAMIL, OLD, VIEWER_CONV])
+def test_message_sources_are_never_stripped(monkeypatch, conv):
     from backend.app.api import messages as messages_api
 
     def list_messages(_sb, _auth, conversation_id, **_kw):
@@ -684,18 +668,14 @@ def test_message_sources_are_not_stripped_in_a_demo(monkeypatch, conv, kept):
                               "metadata": {"quote_refs": [{"n": 1}], "library_links": [{"n": 1}], "x": 1}}],
                 "has_more": False}
 
-    async def free(_sb, _auth):
-        return PaidFeatureAccess(allowed=False, plan_id="free")
-
     monkeypatch.setattr(messages_api.message_service, "list_messages", list_messages)
     monkeypatch.setattr(messages_api.message_service, "conversation_run_active", lambda _c: False)
-    monkeypatch.setattr(messages_api, "access_for_auth_id", free)
     out = asyncio.run(messages_api.list_messages(
         conversation_id=conv, limit=50, before=None,
         user=AuthUser(auth_id="a", email="a@b.com", role="authenticated"), supabase=object(),
     ))
     meta = out["messages"][0]["metadata"]
-    assert ("quote_refs" in meta and "library_links" in meta) is kept and meta["x"] == 1
+    assert "quote_refs" in meta and "library_links" in meta and meta["x"] == 1
 
 
 # ===========================================================================
@@ -1038,11 +1018,10 @@ def test_the_allowlist_shares_it_with_the_listed_accounts_only(shamil_switch, wh
         ws.get_workspace_item(sb, "a", WI_REPORT)
 
 
-def test_switch_off_the_reveal_is_the_plain_paid_refusal(reveal, shamil_switch):
+def test_switch_off_the_reveal_is_not_found(reveal, shamil_switch):
     shamil_switch["on"] = False
     c = reveal.make(world())
-    res = c.get(_src(WI_REPORT))
-    assert res.status_code == 403 and res.json()["error"]["code"] == ErrorCode.PAID_PLAN_REQUIRED.value
+    assert c.get(_src(WI_REPORT)).status_code == 404                     # free plan
     reveal.plan["paid"] = True
     assert c.get(_src(WI_REPORT)).status_code == 404                     # not readable at all
     assert reveal.calls == {"resolve_access": [], "record_use": []}
