@@ -97,19 +97,47 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(red["name"], "rayhan")
 
     def test_target_prices_come_from_data(self):
+        # offered batches (pro_t2_a, pro_plus_t1_a, max_t2_c) + the four plan prices; the web-only
+        # tier-1 batches (19.90) are not sold in the app
         cat = sc.load_catalog()
         self.assertEqual([sc.money_str(p) for p in cat.target_prices()],
-                         ["19.90", "39.90", "59.90", "94.90", "149.90", "189.90", "289.90"])
+                         ["39.90", "59.90", "94.90", "99.90", "149.90", "169.90", "219.90"])
+
+    def test_apple_price_is_the_explicit_99_point(self):
+        cat = sc.load_catalog()
+        self.assertEqual([sc.money_str(cat.apple_price(p)) for p in cat.target_prices()],
+                         ["39.99", "59.99", "94.99", "99.99", "149.99", "169.99", "219.99"])
+        self.assertEqual(cat.apple_price(Decimal("12.34")), Decimal("12.34"))  # unmapped = exact point needed
+
+    def test_99_point_is_picked_exactly_never_the_nearest(self):
+        # nearest to 39.90 is 39.95; the catalog asks for 39.99 and pick_point must take exactly that
+        grid = {Decimal("39.95"): "a", Decimal("39.99"): "b", Decimal("40.99"): "c"}
+        cat = sc.load_catalog()
+        self.assertEqual(asc.pick_point(grid, cat.apple_price(Decimal("39.90")), False), ("b", Decimal("39.99")))
+        self.assertEqual(asc.pick_point({Decimal("39.95"): "a"}, Decimal("39.99"), False), (None, None))
 
 
 class CatalogTests(unittest.TestCase):
     def test_catalog_matches_spec_and_rules(self):
         code, out = run_main(lambda a: check_catalog.run(from_db=False), [])
         self.assertEqual(code, 0, out)
-        self.assertIn("spec 08 §1.3 table: 11 rows", out)
+        self.assertIn("spec 08 §1.3 table: 6 rows", out)
 
-    def test_spec_parser_reads_eleven_rows(self):
-        self.assertEqual(len(check_catalog.spec_rows(sc.SPEC_PATH.read_text(encoding="utf-8"))), 11)
+    def test_spec_parser_reads_six_rows(self):
+        self.assertEqual(len(check_catalog.spec_rows(sc.SPEC_PATH.read_text(encoding="utf-8"))), 6)
+
+    def test_seed_is_one_intro_per_subscription_and_no_promotional(self):
+        cat = sc.load_catalog()
+        apple = [r for r in cat.offer_rows if r.store == "apple"]
+        self.assertEqual(sorted((r.product_id, r.offer_kind, r.batch_id) for r in apple), [
+            ("rayhan_max_monthly", "intro", "max_t2_c"),
+            ("rayhan_pro_monthly", "intro", "pro_t2_a"),
+            ("rayhan_pro_plus_monthly", "intro", "pro_plus_t1_a")])
+        google = sorted((r.product_id, r.offer_ref) for r in cat.offer_rows if r.store == "google")
+        self.assertEqual(google, [("max:monthly", "max-t2-c"), ("pro:monthly", "pro-t2-a"),
+                                  ("pro_plus:monthly", "pro-plus-t1-a")])
+        levels = {s["product_id"]: s["group_level"] for s in cat.apple["subscriptions"]}
+        self.assertEqual(levels, {"rayhan_max_monthly": 1, "rayhan_pro_plus_monthly": 2, "rayhan_pro_monthly": 3})
 
     def test_rules_catch_bad_names(self):
         cat = sc.load_catalog()
@@ -127,47 +155,46 @@ class RolloverTests(unittest.TestCase):
     def rows(self, plan, attr):
         return {(r.store, r.product_id, r.offer_kind, r.offer_ref, r.batch_id) for r in getattr(plan, attr)}
 
-    def test_max_t1_to_t2_moves_only_the_intro(self):
-        p = rb.compute_rollover(self.cat, "max_t1_a", "max_t2_a")
-        self.assertEqual(len(p.close), 3)
-        self.assertEqual(self.rows(p, "insert"), {("apple", "rayhan_max_monthly", "intro", "intro", "max_t2_a")})
-        self.assertEqual(p.apple_intro_changes(), {"rayhan_max_monthly": ("max_t1_a", "max_t2_a")})
+    def enable(self, batch_id):
+        import dataclasses
+        self.cat.batches[batch_id] = dataclasses.replace(self.cat.batches[batch_id], enabled=True)
+
+    def test_swap_moves_the_intro_and_the_google_offer_only(self):
+        self.enable("max_t2_b")
+        p = rb.compute_rollover(self.cat, "max_t2_c", "max_t2_b")
+        self.assertEqual(len(p.close), 2)
+        self.assertEqual(self.rows(p, "insert"), {
+            ("apple", "rayhan_max_monthly", "intro", "intro", "max_t2_b"),
+            ("google", "max:monthly", "developer_offer", "max-t2-b", "max_t2_b")})
+        self.assertFalse(any(r.offer_kind == "promotional" for r in p.after))
+        self.assertEqual(p.apple_intro_changes(), {"rayhan_max_monthly": ("max_t2_c", "max_t2_b")})
         self.assertEqual(p.errors, [])
 
-    def test_pro_t1_a_to_b_matches_migration_194_example(self):
-        p = rb.compute_rollover(self.cat, "pro_t1_a", "pro_t1_b")
-        self.assertEqual(self.rows(p, "insert"), {
-            ("apple", "rayhan_pro_monthly_offer", "intro", "intro", "pro_t1_b"),
-            ("apple", "rayhan_pro_monthly_offer", "promotional", "pro_t1_b", "pro_t1_b"),
-            ("google", "pro:monthly", "developer_offer", "pro-t1-b", "pro_t1_b")})
-        # chain: then pro_t1_b fills, Tier 1 ends
-        self.cat.offer_rows = p.after
-        p2 = rb.compute_rollover(self.cat, "pro_t1_b", None)
-        self.assertEqual(p2.insert, [])
-        self.assertEqual(p2.apple_intro_changes(), {"rayhan_pro_monthly_offer": ("pro_t1_b", None)})
-        self.assertFalse(any(r.batch_id.startswith("pro_t1") for r in p2.after))
-
-    def test_max_t2_a_to_b_keeps_the_t1_intro(self):
-        p = rb.compute_rollover(self.cat, "max_t2_a", "max_t2_b")
-        self.assertEqual(p.apple_intro_changes(), {})
-        self.assertIn(("apple", "rayhan_max_monthly", "intro", "intro", "max_t1_a"), self.rows(p, "after"))
+    def test_none_closes_the_offer_and_leaves_the_others(self):
+        p = rb.compute_rollover(self.cat, "pro_t2_a", None)
+        self.assertEqual(p.insert, [])
+        self.assertEqual(p.apple_intro_changes(), {"rayhan_pro_monthly": ("pro_t2_a", None)})
+        self.assertEqual({r.batch_id for r in p.after}, {"pro_plus_t1_a", "max_t2_c"})
 
     def test_guards(self):
         with self.assertRaises(sc.StoreScriptError):
-            rb.compute_rollover(self.cat, "pro_t1_a", "max_t2_a")
+            rb.compute_rollover(self.cat, "pro_t2_a", "max_t2_c")      # other plan
         with self.assertRaises(sc.StoreScriptError):
-            rb.compute_rollover(self.cat, "pro_t1_a", "pro_t1_a")
+            rb.compute_rollover(self.cat, "pro_t2_a", "pro_t2_a")      # same batch
         with self.assertRaises(sc.StoreScriptError):
-            rb.compute_rollover(self.cat, "pro_t1_b", "none_such")
+            rb.compute_rollover(self.cat, "pro_t2_a", "none_such")
+        with self.assertRaises(sc.StoreScriptError):
+            rb.compute_rollover(self.cat, "max_t2_c", "max_t2_b")      # disabled in promo_batches
+        with self.assertRaises(sc.StoreScriptError):
+            rb.compute_rollover(self.cat, "pro_t1_a", None)            # web-only batch, no store rows
 
     def test_suggest_next(self):
-        sug = {b: rb.suggest_next(self.cat, self.cat.batch(b)) for b in self.cat.batches}
-        self.assertEqual(sug, {"pro_t1_a": "pro_t1_b", "pro_t1_b": None, "pro_t2_a": None,
-                               "max_t1_a": "max_t2_a", "max_t2_a": "max_t2_b", "max_t2_b": None})
+        sug = {b: rb.suggest_next(self.cat, self.cat.batch(b)) for b in ("pro_t2_a", "pro_plus_t1_a", "max_t2_c")}
+        self.assertEqual(sug, {"pro_t2_a": None, "pro_plus_t1_a": None, "max_t2_c": None})
 
     def test_sql_literal(self):
-        sql = rb.sql_literal(rb.compute_rollover(self.cat, "pro_t1_a", "pro_t1_b"))
-        self.assertIn("WHERE batch_id = 'pro_t1_a' AND valid_to IS NULL;   -- expect 3 row(s)", sql)
+        sql = rb.sql_literal(rb.compute_rollover(self.cat, "pro_t2_a", None))
+        self.assertIn("WHERE batch_id = 'pro_t2_a' AND valid_to IS NULL;   -- expect 2 row(s)", sql)
         self.assertTrue(sql.startswith("BEGIN;") and sql.endswith("COMMIT;"))
 
 
@@ -211,7 +238,7 @@ class FakeAsc:
         self.cat = cat
         self.pp = {}  # price point id -> price
         for p in cat.target_prices():
-            self.pp[f"pp-{p}"] = p
+            self.pp[f"pp-{cat.apple_price(p)}"] = cat.apple_price(p)
 
     def ppid(self, price):
         return f"pp-{sc.dec(price)}"
@@ -240,31 +267,32 @@ class FakeAsc:
         if path.endswith("/pricePoints"):
             return [{"id": k, "attributes": {"customerPrice": str(v)}} for k, v in self.pp.items()], []
         if path.endswith("/prices") and pid:
-            price = cat.plan_prices[subs[pid]["plan_id"]]
+            price = cat.apple_price(cat.plan_prices[subs[pid]["plan_id"]])
             return [{"relationships": {"subscriptionPricePoint": {"data": {"id": self.ppid(price)}}}}], self.inc(price)
         if path.endswith("/introductoryOffers"):
             rows = [r for r in cat.live_rows("apple", pid) if r.offer_kind == "intro"]
             out, inc = [], []
             for r in rows:
                 b = cat.batch(r.batch_id)
+                price = cat.apple_price(b.price_sar)
                 out.append({"id": f"io-{pid}", "attributes": {"offerMode": "PAY_AS_YOU_GO", "duration": "ONE_MONTH",
                                                               "numberOfPeriods": b.months},
-                            "relationships": {"subscriptionPricePoint": {"data": {"id": self.ppid(b.price_sar)}}}})
-                inc += self.inc(b.price_sar)
+                            "relationships": {"subscriptionPricePoint": {"data": {"id": self.ppid(price)}}}})
+                inc += self.inc(price)
             return out, inc
         if path.endswith("/promotionalOffers"):
             return [{"id": f"po-{r.offer_ref}", "attributes": {"offerCode": r.offer_ref, "offerMode": "PAY_AS_YOU_GO",
                                                                "duration": "ONE_MONTH", "numberOfPeriods": cat.batch(r.batch_id).months}}
                     for r in cat.live_rows("apple", pid) if r.offer_kind == "promotional"], []
         if path.startswith("/v1/subscriptionPromotionalOffers/po-"):
-            b = cat.batch(path.split("/")[3][3:])
-            return [{"relationships": {"subscriptionPricePoint": {"data": {"id": self.ppid(b.price_sar)}}}}], self.inc(b.price_sar)
+            price = cat.apple_price(cat.batch(path.split("/")[3][3:]).price_sar)
+            return [{"relationships": {"subscriptionPricePoint": {"data": {"id": self.ppid(price)}}}}], self.inc(price)
         if path.endswith("/inAppPurchasesV2"):
             return [{"id": "iap1", "attributes": {"productId": "rayhan_basic_7d", "inAppPurchaseType": "NON_RENEWING_SUBSCRIPTION"}}], []
         if path.endswith("/inAppPurchaseLocalizations"):
             return [{"id": f"il-{k}", "attributes": {"locale": k, **v}} for k, v in a["non_renewing"][0]["localizations"].items()], []
         if path.endswith("/manualPrices"):
-            price = cat.plan_prices["basic"]
+            price = cat.apple_price(cat.plan_prices["basic"])
             return ([{"relationships": {"inAppPurchasePricePoint": {"data": {"id": "ipp"}}, "territory": {"data": {"id": "SAU"}}}}],
                     [{"type": "inAppPurchasePricePoints", "id": "ipp", "attributes": {"customerPrice": str(price)}}])
         raise AssertionError(f"unexpected GET {path}")
@@ -298,7 +326,7 @@ class IdempotencyTests(unittest.TestCase):
     def test_play_everything_exists_means_no_writes_and_price_drift_is_reported(self):
         cat = sc.load_catalog()
         args = SimpleNamespace(regions_version="2022/02", no_activate=False)
-        for shift, drift in ((Decimal("0"), 0), (Decimal("1.00"), 2)):
+        for shift, drift in ((Decimal("0"), 0), (Decimal("1.00"), 3)):
             api = FakePlay(cat, shift)
             r = sc.Runner(apply=False, online=True)
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -312,12 +340,12 @@ class IdempotencyTests(unittest.TestCase):
 class DryRunSmokeTests(unittest.TestCase):
     def test_every_script_dry_runs_offline(self):
         for fn, argv, expect in (
-            (asc.main, [], "writes=30"),
+            (asc.main, [], "writes=26"),
             (asc.main, ["--check-prices"], "OFFLINE"),
             (play.main, [], "writes=14"),
             (play.main, ["--check-prices"], "OFFLINE"),
-            (rcs.main, [], "writes=24"),
-            (rb.main, ["pro_t1_a", "pro_t1_b"], "writes=6"),
+            (rcs.main, [], "writes=27"),
+            (rb.main, ["pro_t2_a", "none"], "writes=2"),
         ):
             code, out = run_main(fn, argv)
             self.assertEqual(code, 0, out)
@@ -327,14 +355,14 @@ class DryRunSmokeTests(unittest.TestCase):
     def test_argument_errors(self):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                rb.parse_args(["pro_t1_a"])
+                rb.parse_args(["pro_t2_a"])
             with self.assertRaises(SystemExit):
                 asc.parse_args(["--only", "nope"])
         with no_creds(), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 asc.main(["--apply"])
             with self.assertRaises(SystemExit):
-                rb.main(["pro_t1_a", "pro_t1_b", "--apply-db"])
+                rb.main(["pro_t2_a", "none", "--apply-db"])
 
 
 if __name__ == "__main__":

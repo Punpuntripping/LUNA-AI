@@ -17,8 +17,8 @@
  */
 
 /** v1 = Satori text (never versioned, the unversioned URLs). v2 = the
- * deep-green HarfBuzz card, 2026-09-14. */
-export const OG_VERSION = 2;
+ * deep-green HarfBuzz card, 2026-09-14. v3 = new solid-leaf logo, 2026-12-02. */
+export const OG_VERSION = 3;
 
 /**
  * `kind: "blog"` draws the «من مدوّنة ريحان» kicker and the «اقرأ المقال

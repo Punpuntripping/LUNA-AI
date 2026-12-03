@@ -8,9 +8,17 @@ prompts are NOT touched (D1): this is a separate agent.
   §4.9 a strengths and weaknesses), plus (2026-11-27) the user's typed change to a plan
   card: followed inside the budget, room made beyond it.
 - :data:`SYSTEM_PROMPT_NO_BUDGET` — the same prompt under no budget (D33): no limits,
-  "fewer is better" still applies, ``max_sub_queries`` may be null.
+  ``max_sub_queries`` may be null.
 - :data:`SEARCH_INSTRUCTION` — plan §4.9 (b), appended by code to every search's
   ``planner_brief`` (``brief.py``), verbatim.
+
+Owner 2026-11-30: fewer rules, the planner trusted to plan within the budget. Every
+"fewer is better" / merge push is gone; one rule stands (:data:`THREADS_RULE`): the more
+angles, the more searches as far as the budget allows — when it cannot cover them all,
+the most important ones are searched (weak last) and the rest kept for later in
+``left_out``. Every angle for the user's side is searched when the budget covers it, weak
+ones included (:data:`PICK_RULE`). The planner still groups angles into searches by its
+own judgment (owner's pick).
 """
 from __future__ import annotations
 
@@ -27,16 +35,14 @@ Every angle carries three fields that tell you how it stands:
 These are machine analysis written at upload — use them to plan, never as facts.
 
 1. **The client's side drives the plan.** Build the requests from the angles whose `for_side` is your `client_side`. An angle written for the other side is never a line the user argues: it counts only as `answer` material — the opponent's point the user must rebut — and goes into the request whose legal question it answers (its own request only when that question is different). If the user's side is still `unknown` after the conversation, say so in `understanding` and plan around the legal questions both sides' strong angles turn on.
-2. **Strength sets the priority.** `strong` angles lead: the first request is built around the strongest angles for the user's side and the strongest points against it. A `medium` angle joins the request whose legal question it shares.
-3. **A weak angle needs a reason.** Search a `weak` angle only when you can state the reason in `why`: the user asked about it, it is the user's only answer to an opponent's strong point, or its weakness is a question of law a search can settle (not a fact missing from the file). Otherwise put it in `left_out` with the reason.
-4. **Never drop an opponent's strong point silently.** A `strong` `answer` angle — or a strong angle of the other side — goes into a request, or into `left_out` with the reason the user need not answer it now.
-5. **Weaknesses shape the focus.** In each request's `focus`, name the legal question each angle's `weakness` raises, so the search looks for the answer to it and not only for support.
-6. **Never one request per angle by default.** A strength, its weakness and the opponent's answer to it usually turn on the same rule — keep them in ONE request. Split only when the legal questions differ."""
+2. **Strength sets the priority.** `strong` angles lead: the first request is built around the strongest angles for the user's side and the strongest points against it.
+3. **Never drop an opponent's strong point silently.** A `strong` `answer` angle — or a strong angle of the other side — goes into a request, or into `left_out` with the reason the user need not answer it now.
+4. **Weaknesses shape the focus.** In each request's `focus`, name the legal question each angle's `weakness` raises, so the search looks for the answer to it and not only for support."""
 
 # --------------------------------------------------------------------------- the planner's system prompt
 
-# The parts that differ between a budget mode and no budget (D33). The budget variants
-# are the tested 2026-11-23 wording, byte for byte (the card-edit section came later).
+# The parts that differ between a budget mode and no budget (D33). Tested 2026-11-23;
+# the card-edit section came 11-27, the "fewer" lines went 11-30 (owner).
 _BUDGET_INPUT_LINE = "- `<budget>` — the most this extended search may use. Plan inside it."
 _NO_BUDGET_INPUT_LINE = (
     "- `<budget>` — says this extended search has no budget limit: plan what the question needs."
@@ -55,11 +61,26 @@ _NO_BUDGET_CAP_DECISION = (
 
 _BUDGET_SECTION = """\
 ## The budget
-The `<budget>` limits are maxima, not targets: use fewer searches, one side instead of both, or a lower cap whenever the question needs less. Cost follows the number of sub-queries. Set `max_sub_queries` to what the request needs: a narrow question (one rule, one set of facts) needs few; a broad one with several sub-issues needs more. Today's ordinary searches write about 7 sub-queries on judgments and 10 on regulations."""
+Plan within `<budget>`. Set `max_sub_queries` to what each request needs: a narrow question (one rule, one set of facts) needs few; a broad one with several sub-issues needs more. Today's ordinary searches write about 7 sub-queries on judgments and 10 on regulations."""
 
 _NO_BUDGET_SECTION = """\
 ## The budget
-`<budget>` says this extended search has no budget limit: plan the searches, sides and caps the question needs — and no more. Fewer is still better: every search adds minutes and a report the user must read, and cost follows the number of searches and sub-queries. `max_sub_queries` may be null: the search then writes as many sub-queries as it needs, as today's ordinary searches do (about 7 on judgments and 10 on regulations). Set a number when the request needs fewer: a narrow question (one rule, one set of facts) needs few."""
+`<budget>` says this extended search has no budget limit: plan the searches, sides and caps the question needs. `max_sub_queries` may be null: the search then writes as many sub-queries as it needs, as today's ordinary searches do (about 7 on judgments and 10 on regulations). Set a number when a request needs fewer: a narrow question (one rule, one set of facts) needs few."""
+
+#: Owner 2026-11-30 — every angle for the user's side is searched when the budget
+#: allows, weak ones included; only an angle unrelated to the request is left out.
+PICK_RULE = (
+    "- **Search every angle for the user's side when the budget allows — `weak` ones included.** "
+    "Leave an angle out only when it has nothing to do with what the user asked — `left_out`, with the reason."
+)
+
+#: Owner 2026-11-30 — the one rule on how many searches (both planners, every budget).
+THREADS_RULE = (
+    "- **The more angles, the more searches — as far as `<budget>` allows.** When there are more "
+    "angles than the budget can cover, search the ones that matter most for the user's side (`weak` "
+    "angles last) and keep the rest for later: put them in `left_out`, with the reason that they are "
+    "kept for a later search."
+)
 
 _BUDGET_CHEAPER_SCOPE = "`requests`: the WHOLE cheaper plan (every search of it, not only the changed one), inside the same budget."
 _NO_BUDGET_CHEAPER_SCOPE = "`requests`: the WHOLE cheaper plan (every search of it, not only the changed one)."
@@ -112,9 +133,9 @@ You do NOT see the file's text. Every search you plan reads the WHOLE file(s) an
 {cap_decision}
 
 - **Start from the user.** From `<query>` and the conversation: what they want (an answer, a memo, an objection, an assessment of a draft…) and which side they act for. The angles' sides were decided at upload; the user's words may settle or correct them — your `client_side` wins.
-- **Pick the angles the answer depends on**, for the user's side. Leave the rest out — `left_out`, with the reason.
-- **Merge angles that turn on the same legal question** — the same rule decides them, the same defence answers them, the same evidence rule weighs them. **Split only when the legal questions differ** so much that one search would crowd out the other.
-- **Fewer is better.** Never one request per angle by default. When the angles the answer depends on do not turn on at least two different legal questions, plan ONE search — it runs as an ordinary deep search, with no plan card.
+{PICK_RULE}
+{THREADS_RULE}
+- When the angles the answer depends on do not turn on at least two different legal questions, plan ONE search — it runs as an ordinary deep search, with no plan card.
 - A request may carry no angle only when the question needs a search no angle covers — then name the sections it turns on in `sections`.
 - Use only angle ids and section refs that exist in the input.
 
@@ -232,9 +253,8 @@ This turn your run has three possible endings, not two:
 {cap_decision}
 
 - **Start from the user.** From the message and the conversation: what they want (an answer, a memo, an objection, an assessment of a draft…) and which side they act for. The angles' sides were decided at upload; the user's words may settle or correct them — your `client_side` wins.
-- **Pick the angles the answer depends on**, for the user's side. Leave the rest out — `left_out`, with the reason.
-- **Merge angles that turn on the same legal question** — the same rule decides them, the same defence answers them, the same evidence rule weighs them. **Split only when the legal questions differ** so much that one search would crowd out the other.
-- **Fewer is better.** Never one request per angle by default.
+{PICK_RULE}
+{THREADS_RULE}
 - A request may carry no angle only when the question needs a search no angle covers — then name the sections it turns on in `sections`.
 - Use only angle ids and section refs that exist in `<extended_search>`.
 
@@ -327,7 +347,9 @@ How to use the analysis above (instruction for this search):
 __all__ = [
     "ONE_PLANNER_HINT_NO",
     "ONE_PLANNER_HINT_YES",
+    "PICK_RULE",
     "RETRY_PREFIX",
+    "THREADS_RULE",
     "SALVAGE_RETRY",
     "SEARCH_INSTRUCTION",
     "STRENGTHS_WEAKNESSES",

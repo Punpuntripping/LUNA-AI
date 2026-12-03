@@ -1,7 +1,9 @@
 // In-app purchases (mobile Phase 4b, `.claude/plans/mobile/08_phase4b_build_spec.md`).
-// Types only. The backend decides WHO gets WHICH price (`promo_quote`); the
-// app only shows what these payloads say and reads every price from the store.
-// Nothing here ever carries a seat count, a batch id or a tier number.
+// Types only. The backend decides which store offer each plan shows (the live
+// store mapping; app offers are uncapped and ignore web seats — plan 08 O7,
+// 2026-12-02); the app only shows what these payloads say and reads every
+// price from the store. Nothing here ever carries a seat count, a batch id or
+// a tier number.
 
 /** Which store a native purchase goes through. */
 export type AppStore = "apple" | "google";
@@ -21,8 +23,9 @@ export type AppPurchaseKind = "intro" | "promotional" | "developer_offer" | "reg
 
 /** One purchasable product for this user, on this store, right now. */
 export interface AppStoreOffer {
-  /** Store product id to buy. Apple: `rayhan_pro_monthly`, `rayhan_pro_monthly_offer`,
-   *  `rayhan_max_monthly`, `rayhan_basic_7d`. Google: `pro:monthly`, `max:monthly`, `basic_7d`. */
+  /** Store product id to buy. Apple: `rayhan_pro_monthly`, `rayhan_pro_plus_monthly`,
+   *  `rayhan_max_monthly`, `rayhan_basic_7d`. Google: `pro:monthly`, `pro_plus:monthly`,
+   *  `max:monthly`, `basic_7d`. */
   product_id: string;
   purchase: AppPurchaseKind;
   /** Apple promotional offer identifier, or Google offer id. `null` for intro / regular. */
@@ -33,7 +36,8 @@ export interface AppStoreOffer {
   intro_eligibility_jws: string | null;
   /** Discounted months, for copy («لأول شهرين»). `null` for regular. Prices come from the store, never from here. */
   offer_months: number | null;
-  /** Show «المقاعد محدودة» (a seat batch backs this offer). */
+  /** Show «المقاعد محدودة». Always `false` since plan 08 O7 (app offers are uncapped);
+   *  kept for older app builds. */
   limited_seats: boolean;
 }
 
@@ -44,19 +48,23 @@ export interface AppOffersResponse {
   /** Backend kill switch (`APP_IAP_ENABLED`). `false` → the app hides every buy button. */
   enabled: boolean;
   managed_by: ManagedBy;
-  /** Running plan id (`pro` / `max` / `basic` / …) or `null`. */
+  /** Running plan id (`pro` / `pro_plus` / `max` / `basic` / …) or `null`. */
   current_plan: string | null;
   /** `null` = not purchasable for this user now (already on it, on a higher plan,
    *  or billed by the OTHER store). */
   pro: AppStoreOffer | null;
+  /** Added with plan 08 O7. Optional only because a backend older than that
+   *  omits it — read it as `null` when absent. */
+  pro_plus?: AppStoreOffer | null;
   max: AppStoreOffer | null;
   basic: AppStoreOffer | null;
-  /** `basic_ended`: a Basic term just ended and an offer is open → the app shows
-   *  the paywall once for that term. */
+  /** `basic_ended`: a Basic term just ended and a discounted offer (intro /
+   *  developer_offer) is open → the app shows the paywall once for that term. */
   prompt: "basic_ended" | null;
-  /** A Pro/Max store purchase now would end a running WEB plan; the unused web
-   *  value is refunded to the card (plan 07 §1-6). A Basic purchase stacks and
-   *  refunds nothing. The paywall says so before a Pro/Max purchase only. */
+  /** A Pro / Pro Plus / Max store purchase now would end a running WEB plan; the
+   *  unused web value is refunded to the card (plan 07 §1-6). A Basic purchase
+   *  stacks and refunds nothing. The paywall says so before a subscription
+   *  purchase only. */
   ends_web_plan: boolean;
 }
 

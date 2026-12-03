@@ -1,7 +1,7 @@
 """Google Play catalog setup for Rayhan (Phase 4b). Dry-run by default.
 
 Creates, idempotently (lists first, skips what exists, reports drift):
-  - subscriptions `pro` / `max`, each with auto-renewing base plan `monthly` (P1M), SA price in SAR,
+  - subscriptions `pro` / `pro_plus` / `max`, each with auto-renewing base plan `monthly` (P1M), SA price in SAR,
     ar + en-US listings; base plan activated;
   - developer-determined offers per live google row (spec 08 section 1.3): offer id = batch id with
     hyphens, one phase = the batch months at the batch price (then the base plan applies), tags

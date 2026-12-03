@@ -188,11 +188,24 @@ class Catalog:
         return [r for r in self.offer_rows
                 if (store is None or r.store == store) and (product_id is None or r.product_id == product_id)]
 
+    def offered_batches(self) -> list[Batch]:
+        """The batches a store offer sells (the live mapping), not every web batch: the
+        profession tier-1 batches are web-only (owner 2026-12-02)."""
+        ids = sorted({r.batch_id for r in self.offer_rows if r.batch_id in self.batches})
+        return [self.batches[i] for i in ids]
+
     def target_prices(self) -> list[Decimal]:
-        """Every distinct SAR price the stores must carry: batch prices + regular plan prices."""
-        prices = {b.price_sar for b in self.batches.values() if b.enabled}
+        """Every distinct web SAR price the stores must carry: offered batch prices + regular plan prices."""
+        prices = {b.price_sar for b in self.offered_batches()}
         prices |= set(self.plan_prices.values())
         return sorted(prices)
+
+    def apple_price(self, web_price: Decimal) -> Decimal:
+        """The Apple SAR customerPrice for a web SAR price (catalog apple.price_points, the
+        owner's .99 rule). A price the map does not name is used as is (it must then be an
+        exact Apple point)."""
+        mapped = (self.apple.get("price_points") or {}).get(money_str(web_price))
+        return dec(mapped) if mapped is not None else dec(web_price)
 
 
 def _load_raw() -> dict[str, Any]:

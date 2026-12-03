@@ -80,9 +80,6 @@ export default function ChatEmptyPage() {
   return (
     <div className="flex flex-1 flex-col h-full">
       <div className="flex flex-1 flex-col items-center justify-center px-4 text-center">
-        {/* Shown large, so the outline leaf resolves properly here — same
-            reason the login page gets the lockup at h-16 rather than the
-            header's h-10. */}
         <BrandLockup className="h-20 mb-6" />
 
         <h1 className="text-2xl font-bold text-foreground mb-2">

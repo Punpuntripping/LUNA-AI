@@ -1,23 +1,24 @@
 """Roll a filled seat batch over to the next one, on the stores and in store_offer_batches. Dry-run by default.
 
   python scripts/store/rollover_batch.py <filled_batch_id> <next_batch_id|none> --from-db
-  python scripts/store/rollover_batch.py max_t1_a max_t2_a --from-db --apply            # stores
-  python scripts/store/rollover_batch.py max_t1_a max_t2_a --from-db --apply-db         # DB (one transaction)
+  python scripts/store/rollover_batch.py max_t2_c max_t2_b --from-db --apply            # stores
+  python scripts/store/rollover_batch.py max_t2_c max_t2_b --from-db --apply-db         # DB (one transaction)
   (both flags together: stores first, DB right after)
 
 What it changes (derived from spec 08 section 1.3 naming rules):
   DB    UPDATE store_offer_batches SET valid_to = now() on the filled batch's live rows, and INSERT the next
-        batch's rows: Apple promotional (code = batch id) + Google developer offer (batch id with hyphens),
-        plus the Apple intro of the next batch's product when that product loses its intro (one intro per
-        product). Rows already live are left alone.
-  Apple intro offers can't be edited: DELETE the product's current SAU intro, POST the next batch's intro.
-        Adds the next batch's promotional offer. The filled batch's promotional offer stays on Apple (never
-        offered again once the DB row is closed; Apple allows 10 per subscription).
+        batch's rows: the Google developer offer (batch id with hyphens), plus the Apple intro of the next
+        batch's product when that product loses its intro (one intro per product). No Apple promotional
+        rows: the app sells intro offers only (owner 2026-12-02). Rows already live are left alone.
+  Apple intro offers can't be edited: DELETE the product's current SAU intro, POST the next batch's intro
+        (at its catalog apple.price_points price, the .99 rule). A promotional row still live from an older
+        mapping keeps its offer on Apple (Apple allows 10 per subscription).
+  App offers are NOT capped by web seats (owner 2026-12-02), so a rollover here only follows a change of the
+        web offer the app mirrors; it is never needed because seats filled.
   Google deactivates the filled batch's offer; creates + activates the next batch's offer (or activates it).
 
-'none' as the next batch = close the filled batch only (e.g. pro_t1_b: Tier 1 is over, the Tier 2 product
-already sells). Timing: run it the day the batch FILLS. Before that the web still sells the filled batch while
-the app finds no live mapping for it and quotes the regular price (spec 08 section 2.3).
+'none' as the next batch = close the filled batch only (the product then sells at its regular price).
+Timing: the day the web offer the app mirrors changes. Seats never trigger it (the app's offers are uncapped).
 """
 from __future__ import annotations
 
@@ -76,11 +77,10 @@ def compute_rollover(cat: sc.Catalog, filled_id: str, next_id: str | None) -> Ro
         product = cat.apple_product_for(nxt.plan_id, nxt.price_tier)
         if not any(r.store == "apple" and r.product_id == product and r.offer_kind == "intro" for r in remaining):
             insert.append(sc.OfferRow("apple", product, "intro", "intro", nxt.batch_id))
-        for row in (sc.OfferRow("apple", product, "promotional", nxt.batch_id, nxt.batch_id),
-                    sc.OfferRow("google", cat.google_product_for(nxt.plan_id), "developer_offer",
-                                sc.Catalog.google_offer_id(nxt.batch_id), nxt.batch_id)):
-            if row.key() not in keys:
-                insert.append(row)
+        row = sc.OfferRow("google", cat.google_product_for(nxt.plan_id), "developer_offer",
+                          sc.Catalog.google_offer_id(nxt.batch_id), nxt.batch_id)
+        if row.key() not in keys:
+            insert.append(row)
     after = remaining + insert
     return RolloverPlan(filled, nxt, close, insert, after, sc.rule_errors(cat, after))
 
@@ -181,9 +181,10 @@ def apple_side(r: sc.Runner, api, cat: sc.Catalog, plan: RolloverPlan, args) -> 
         if new:
             b = cat.batch(new)
             grid = asc.price_grid(api, "subscription", sid, territory)
-            ppid = asc.resolve_point(r, grid, b.price_sar, sid, f"{product} intro", args.allow_nearest)
+            price_apple = cat.apple_price(b.price_sar)
+            ppid = asc.resolve_point(r, grid, price_apple, sid, f"{product} intro", args.allow_nearest)
             body = asc.intro_body(sid, territory, b.months, ppid)
-            r.write(f"{product}: new intro {sc.money_str(b.price_sar)} SAR x {b.months} ({new})", "POST",
+            r.write(f"{product}: new intro {sc.money_str(price_apple)} SAR x {b.months} ({new})", "POST",
                     "/v1/subscriptionIntroductoryOffers", body, fn=lambda bd=body: api.post("/v1/subscriptionIntroductoryOffers", bd))
         else:
             r.note(f"{product}: no next intro (the product sells at the regular price, or not at all)")
@@ -195,9 +196,10 @@ def apple_side(r: sc.Runner, api, cat: sc.Catalog, plan: RolloverPlan, args) -> 
             continue
         b = cat.batch(row.batch_id)
         grid = asc.price_grid(api, "subscription", sid, territory)
-        ppid = asc.resolve_point(r, grid, b.price_sar, sid, f"{row.product_id} promotional {b.batch_id}", args.allow_nearest)
-        body = asc.promo_body(sid, territory, b, ppid)
-        r.write(f"{row.product_id}: promotional offer code {b.batch_id} {sc.money_str(b.price_sar)} SAR x {b.months}",
+        price_apple = cat.apple_price(b.price_sar)
+        ppid = asc.resolve_point(r, grid, price_apple, sid, f"{row.product_id} promotional {b.batch_id}", args.allow_nearest)
+        body = asc.promo_body(sid, territory, b, ppid, price_apple)
+        r.write(f"{row.product_id}: promotional offer code {b.batch_id} {sc.money_str(price_apple)} SAR x {b.months}",
                 "POST", "/v1/subscriptionPromotionalOffers", body, fn=lambda bd=body: api.post("/v1/subscriptionPromotionalOffers", bd))
     for row in plan.close:
         if row.store == "apple" and row.offer_kind == "promotional":
@@ -250,8 +252,8 @@ def google_side(r: sc.Runner, api, cat: sc.Catalog, plan: RolloverPlan, args) ->
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Swap a filled seat batch for the next one on Apple, Google and in "
                                 "store_offer_batches. Dry-run unless --apply / --apply-db.")
-    p.add_argument("filled_batch_id", help="the batch that filled, e.g. pro_t1_a")
-    p.add_argument("next_batch_id", help="the batch to sell next, e.g. pro_t1_b, or 'none'")
+    p.add_argument("filled_batch_id", help="the batch to retire, e.g. max_t2_c")
+    p.add_argument("next_batch_id", help="the batch to sell next, e.g. max_t2_b, or 'none'")
     p.add_argument("--from-db", action="store_true", help="read prices, seats and the live mapping from the DB (read-only)")
     p.add_argument("--apply", action="store_true", help="perform the store-side changes")
     p.add_argument("--apply-db", action="store_true", help="execute the store_offer_batches change in one transaction")
@@ -298,9 +300,6 @@ def main(argv: list[str] | None = None) -> int:
         seats = (f"{b.seats_live}/{b.seat_limit} seats live" if b.seats_live is not None else "seats: --from-db to see")
         print(f"  {b.batch_id}: plan {b.plan_id} tier {b.price_tier} order {b.batch_order} — "
               f"{sc.money_str(b.price_sar)} SAR x {b.months}, {seats}{'' if b.enabled else ', DISABLED'}")
-    if f.seats_live is not None and f.seat_limit is not None and f.seats_live < f.seat_limit:
-        print(f"  WARN  {f.batch_id} is not full yet ({f.seats_live}/{f.seat_limit}). Until it fills the web keeps selling it, "
-              "and the app finds no live mapping for it (regular price on that product). Prefer the day it fills.")
     sug = suggest_next(cat, f)
     if (sug or None) != nxt:
         print(f"  WARN  promo_active_batch order suggests next = {sug or 'none'} (you asked {nxt or 'none'})")

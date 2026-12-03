@@ -98,23 +98,22 @@ key files in the repo or in OneDrive.
    your app → **App Information** → App Store Server Notifications → paste it as the Production and the Sandbox
    URL, Version 2.
 8. Apps & providers → **Test configuration** → create the **Test Store** → copy its `test_…` API key.
-9. Product catalog → Products → + New → **Test Store**, four products. The price is fixed at creation and the
-   API can't set it, so create them here:
+9. Product catalog → Products → + New → **Test Store**, four products (`catalog.json`
+   `revenuecat.test_store_products`). The price is fixed at creation and the API can't set it, so create them
+   here, at the Apple prices (owner O7, 2026-12-02):
 
    | Identifier (exactly) | Type | Duration | Price |
    |---|---|---|---|
-   | `rayhan_pro_monthly` | subscription | 1 month | 94.90 SAR |
-   | `rayhan_pro_monthly_offer` | subscription | 1 month | 94.90 SAR |
-   | `rayhan_max_monthly` | subscription | 1 month | 289.90 SAR |
-   | `rayhan_basic_7d` | non-renewing | — | 39.90 SAR |
-   | `pro:monthly` | subscription | 1 month | 94.90 SAR |
-   | `max:monthly` | subscription | 1 month | 289.90 SAR |
-   | `basic_7d` | non-renewing | — | 39.90 SAR |
+   | `basic_7d` | non-renewing | — | 39.99 SAR |
+   | `pro:monthly` | subscription | 1 month | 94.99 SAR |
+   | `pro_plus:monthly` | subscription | 1 month | 149.99 SAR |
+   | `max:monthly` | subscription | 1 month | 219.99 SAR |
 
    - If SAR isn't offered, use USD at price ÷ 3.75 (the backend converts USD × 3.75).
-   - The last three are for Android dev builds: they ask for the Google ids. If the form refuses `:` in an id,
-     skip them and tell Claude, because Android Test Store QA then needs an app-side switch (integration check
-     S2).
+   - The Test Store carries the Google ids, so it serves Android dev builds. An iOS dev build asks for the
+     `rayhan_*` ids, which the Test Store doesn't have: test iOS in Apple sandbox (G3). If the form refuses `:`
+     in an id, tell Claude (integration check S2).
+   - The Test Store has no intro offers: it shows the regular price only.
    - Known Test Store limit: a Test Store plan reads as `managed_by: null`, not store-managed, so restore and the
      subscription screen behave as for an unmanaged plan. Real Apple/Google sandbox (G) covers those flows.
 10. Project settings → **General** → **Restore behavior** → «**Keep with original App User ID**» → Save. Leave
@@ -172,9 +171,10 @@ key files in the repo or in OneDrive.
    $env:REVENUECAT_WEBHOOK_AUTH="<value from C14>"
    pip install httpx "PyJWT[crypto]" "psycopg[binary]"
    ```
-2. `python scripts/store/asc_setup.py --check-prices`. Exit code 2 means a SAR price has no exact Apple price
-   point. **Stop here** and decide on each one: take the nearest point and move the web price to match (a
-   `promo_batches` / `plans` UPDATE plus `frontend/lib/pricing.ts`), or run E3 with `--allow-nearest`.
+2. `python scripts/store/asc_setup.py --check-prices`. Every web price goes through `catalog.json`
+   `apple.price_points` (owner O7: the .99 point — 39.99, 59.99, 94.99, 99.99, 149.99, 169.99, 219.99).
+   Exit code 2 means a mapped price has no exact Apple point: **stop** and fix the map. Never `--allow-nearest`
+   (the nearest point to 39.90 is 39.95, not 39.99). The web keeps its .90 prices.
 3. `python scripts/store/asc_setup.py --from-db` → read the plan → `python scripts/store/asc_setup.py --from-db --apply`.
 4. App Store Connect → your app → Subscriptions → «ريحان» → each of the 3 subscriptions → Review Information →
    upload a paywall screenshot → Save. Do the same for `rayhan_basic_7d` under In-App Purchases. (The scripts
@@ -220,18 +220,18 @@ tester-only override first.
    - cancel;
    - expiry (the Test Store renews every 5 minutes, 5 times).
 3. Apple sandbox + Play license testers:
-   - each batch's intro shows to the right user. v1 has no eligibility JWS, so a user who already used the tier
-     on the web may still get Apple's intro. Check that it logs `store.offer_ineligible` and claims no seat;
-   - a lapsed user gets the promotional offer;
-   - Pro → Max switch (iOS: same group; Android: `CHARGE_PRORATED_PRICE` with the Max offer) 🔎;
-   - the two same-price Pro products: which intro is shown, and does the switch sheet look right 🔎;
-   - refund → the seat is released;
+   - each plan's intro (Pro 59.99 × 2, Pro Plus 99.99 × 2, Max 169.99 × 2) shows to a new subscriber,
+     whatever their web history or profession (O7: uncapped, no seat). A tester who already took one intro in
+     the group sees regular prices (Apple: one intro per Apple ID per group);
+   - Pro → Pro Plus → Max switches (iOS: same group, levels 3/2/1; Android: `CHARGE_PRORATED_PRICE`) 🔎;
+   - refund → the plan ends; no seat to release;
    - web subscriber → store purchase → a `pending` row in `store_crossover_refunds` (auto-refund is off);
    - store subscriber → web `/pay` is blocked («اشتراكك يُدار من App Store / Google Play»);
    - Basic: buy, then buy again on Android (consumable); restore on a second device after signing in;
    - no link to web checkout anywhere in the app;
    - a push tap still opens the conversation (Android `singleTop`, spec 08 §4.1).
-4. DB: sandbox rows have `payment_transactions.livemode = false` and claim no seats.
+4. DB: sandbox rows have `payment_transactions.livemode = false`. No store row (live or not) ever has an
+   `early_adopter_seats` row (O7).
 5. `@mobile-qa`: RTL, Arabic copy, Latin digits, dark mode, font scale 1.3.
 
 ## H. Go live and rollback
@@ -258,24 +258,23 @@ The app tells them the amount comes back to their card, so clear these daily:
    decided_at = now() where id = '<id>';`
 4. Once a few have gone through cleanly, set `STORE_CROSSOVER_AUTO_REFUND=true` to automate it.
 
-## I. Batch rollover (ongoing, owner decision O4)
+## I. Changing an app offer (owner decisions O4 + O7)
 
-1. When the `promo.batch_near_full` alert fires, run `python scripts/store/rollover_batch.py <batch> <next>
-   --from-db`. It shows the seats used and the store + SQL plan.
-2. Do the rollover **the day the batch fills**. Before that, the web still sells the old batch, while the app
-   has no live mapping for it and quotes the regular price.
-3. `... --from-db --apply` (stores), then `... --from-db --apply-db` (one transaction; it refuses if
+App offers are uncapped (O7, 2026-12-02): web seats filling up never changes them, and the
+`promo.batch_near_full` alert needs no app action. Change an app offer only when the owner changes the web
+offer the app mirrors.
+
+1. Add the new price to `catalog.json` `apple.price_points` if it is new (the .99 rule), then
+   `python scripts/store/rollover_batch.py <old batch> <new batch|none> --from-db`. It shows the store + SQL
+   plan.
+2. `... --from-db --apply` (stores), then `... --from-db --apply-db` (one transaction; it refuses if
    `store_offer_batches` changed since the dry-run).
-4. The expected sequence, from the seed (each row assumes the rows above it already ran):
+3. Examples from the seed:
 
-   | Filled | Next | Store effect |
+   | Old | New | Store effect |
    |---|---|---|
-   | `pro_t1_a` | `pro_t1_b` | `rayhan_pro_monthly_offer` intro 19.90 × 1 + promo `pro_t1_b`; Play `pro-t1-a` off, `pro-t1-b` on |
-   | `pro_t1_b` | `none` | the Tier 1 intro is deleted; Play `pro-t1-b` off |
+   | `max_t2_c` | `max_t2_b` (after enabling it) | `rayhan_max_monthly` intro becomes its price × months; Play `max-t2-c` off, `max-t2-b` on |
    | `pro_t2_a` | `none` | the `rayhan_pro_monthly` intro is deleted; Play `pro-t2-a` off |
-   | `max_t1_a` | `max_t2_a` | `rayhan_max_monthly` intro becomes 189.90 × 3; Play `max-t1-a` off |
-   | `max_t2_a` | `max_t2_b` | the Max intro becomes 189.90 × 1 + promo `max_t2_b`; Play `max-t2-a` off, `max-t2-b` on |
-   | `max_t2_b` | `none` | the Max intro is deleted; Play `max-t2-b` off |
 
 5. 🔎 Verify once in sandbox: deleting a running Apple intro doesn't cut the discounted months short for people
    who already took it. Apple's help doesn't say what happens to them.

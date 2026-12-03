@@ -38,24 +38,61 @@ function card(m: ReturnType<typeof model>, planId: string): PlanCard {
 const INTRO_2M = { price: 59.9, cycles: 2, periodUnit: "MONTH", periodNumberOfUnits: 1 };
 
 describe("Apple offers → cards", () => {
-  test("intro (pay as you go, 2 months): billed price big, regular struck, months copy, seats, disclosure", () => {
+  test("intro (pay as you go, 2 months): billed price big, regular struck, months copy, disclosure", () => {
+    // The O7 catalog (2026-12-02): Apple's .99 points, uncapped (no seats line).
     const m = model({
       response: response({
-        pro: offer({ purchase: "intro", offer_months: 2, limited_seats: true }),
+        pro: offer({ purchase: "intro", offer_months: 2 }),
       }),
-      products: [appleProduct({ introPrice: INTRO_2M })],
+      products: [appleProduct({ price: 94.99, introPrice: { ...INTRO_2M, price: 59.99 } })],
     });
     const pro = card(m, "pro");
     assert.equal(pro.status, "buy");
-    assert.deepEqual(pro.price, { amount: "59.90", currency: "ريال", regularAmount: "94.90", cadence: "شهرياً" });
+    assert.deepEqual(pro.price, { amount: "59.99", currency: "ريال", regularAmount: "94.99", cadence: "شهرياً" });
     assert.equal(pro.billingNote, "فترة الاشتراك شهر واحد · سعر العرض لأول شهرين، ثم يعود إلى السعر المعتاد");
-    assert.equal(pro.limitedSeats, true);
-    assert.equal(pro.schedule, "59.90 ريال لأول شهرين، ثم 94.90 ريال شهرياً");
-    assert.ok(pro.renewal?.startsWith("يتجدد الاشتراك تلقائياً كل شهر بسعر 94.90 ريال"));
+    assert.equal(pro.limitedSeats, false);
+    assert.equal(pro.schedule, "59.99 ريال لأول شهرين، ثم 94.99 ريال شهرياً");
+    assert.ok(pro.renewal?.startsWith("يتجدد الاشتراك تلقائياً كل شهر بسعر 94.99 ريال"));
     assert.match(pro.renewal ?? "", /24 ساعة/);
     assert.match(pro.renewal ?? "", /App Store/);
-    assert.equal(m.campaignVisible, true);
+    assert.equal(m.campaignVisible, false);
     assert.equal(m.allSar, true);
+  });
+
+  test("four plans in the web's order, each with its store intro", () => {
+    const m = model({
+      response: response({
+        basic: offer({ product_id: "rayhan_basic_7d" }),
+        pro: offer({ purchase: "intro", offer_months: 2 }),
+        pro_plus: offer({ product_id: "rayhan_pro_plus_monthly", purchase: "intro", offer_months: 2 }),
+        max: offer({ product_id: "rayhan_max_monthly", purchase: "intro", offer_months: 2 }),
+      }),
+      products: [
+        appleProduct({ identifier: "rayhan_basic_7d", price: 39.99, subscriptionPeriod: null }),
+        appleProduct({ price: 94.99, introPrice: { ...INTRO_2M, price: 59.99 } }),
+        appleProduct({ identifier: "rayhan_pro_plus_monthly", price: 149.99, introPrice: { ...INTRO_2M, price: 99.99 } }),
+        appleProduct({ identifier: "rayhan_max_monthly", price: 219.99, introPrice: { ...INTRO_2M, price: 169.99 } }),
+      ],
+    });
+    assert.deepEqual(
+      m.cards.map((c) => [c.planId, c.status, c.price?.amount, c.price?.regularAmount]),
+      [
+        ["basic", "buy", "39.99", null],
+        ["pro", "buy", "59.99", "94.99"],
+        ["pro_plus", "buy", "99.99", "149.99"],
+        ["max", "buy", "169.99", "219.99"],
+      ],
+    );
+    assert.equal(card(m, "pro_plus").copy.nameAr, "الاحترافية بلس");
+    assert.equal(card(m, "pro_plus").schedule, "99.99 ريال لأول شهرين، ثم 149.99 ريال شهرياً");
+    assert.equal(m.campaignVisible, false);
+  });
+
+  test("a backend older than O7 (no `pro_plus` key) → no Pro Plus card, nothing breaks", () => {
+    const old = response({ pro: offer() }) as Partial<ReturnType<typeof response>>;
+    delete old.pro_plus;
+    const m = model({ response: old as ReturnType<typeof response>, products: [appleProduct()] });
+    assert.deepEqual(m.cards.map((c) => c.planId), ["pro"]);
   });
 
   test("intro the store does not carry → the regular price, no strike, no seats line", () => {
@@ -75,19 +112,18 @@ describe("Apple offers → cards", () => {
     const m = model({
       response: response({
         pro: offer({
-          product_id: "rayhan_pro_monthly_offer",
+          product_id: "rayhan_pro_monthly",
           purchase: "promotional",
-          offer_ref: "pro_t1_a",
+          offer_ref: "pro_t2_a",
           offer_months: 1,
-          limited_seats: true,
         }),
       }),
       products: [
         appleProduct({
-          identifier: "rayhan_pro_monthly_offer",
+          identifier: "rayhan_pro_monthly",
           discounts: [
-            { identifier: "Pro Tier 1 A", price: 9.9, cycles: 1, periodUnit: "MONTH", periodNumberOfUnits: 1 },
-            { identifier: "pro_t1_a", price: 19.9, cycles: 1, periodUnit: "MONTH", periodNumberOfUnits: 1 },
+            { identifier: "Pro Tier 2 A", price: 9.9, cycles: 1, periodUnit: "MONTH", periodNumberOfUnits: 1 },
+            { identifier: "pro_t2_a", price: 19.9, cycles: 1, periodUnit: "MONTH", periodNumberOfUnits: 1 },
           ],
         }),
       ],
@@ -275,20 +311,22 @@ describe("paywall states", () => {
     const m = model({
       response: response({
         basic: offer({ product_id: "rayhan_basic_7d" }),
-        pro: offer({ purchase: "intro", offer_months: 2, limited_seats: true }),
-        max: offer({ product_id: "rayhan_max_monthly", purchase: "promotional", offer_ref: "max_t1_a", offer_months: 4 }),
+        pro: offer({ purchase: "intro", offer_months: 2 }),
+        pro_plus: offer({ product_id: "rayhan_pro_plus_monthly", purchase: "intro", offer_months: 2 }),
+        max: offer({ product_id: "rayhan_max_monthly", purchase: "promotional", offer_ref: "max_t2_c", offer_months: 4 }),
       }),
       products: [
         appleProduct({ identifier: "rayhan_basic_7d", price: 39.9, subscriptionPeriod: null }),
         appleProduct({ introPrice: INTRO_2M }),
+        appleProduct({ identifier: "rayhan_pro_plus_monthly", price: 149.99, introPrice: { ...INTRO_2M, price: 99.99 } }),
         appleProduct({
           identifier: "rayhan_max_monthly",
           price: 289.9,
-          discounts: [{ identifier: "max_t1_a", price: 149.9, cycles: 4, periodUnit: "MONTH", periodNumberOfUnits: 1 }],
+          discounts: [{ identifier: "max_t2_c", price: 149.9, cycles: 4, periodUnit: "MONTH", periodNumberOfUnits: 1 }],
         }),
       ],
     });
-    assert.equal(m.cards.length, 3);
+    assert.equal(m.cards.length, 4);
     assert.doesNotMatch(JSON.stringify(m), ARABIC_INDIC);
     assert.equal(card(m, "max").schedule, "149.90 ريال لأول 4 أشهر، ثم 289.90 ريال شهرياً");
   });
@@ -330,7 +368,7 @@ describe("copy helpers", () => {
     const ids = introEligibleIds(
       {
         rayhan_pro_monthly: { status: 2 },
-        rayhan_pro_monthly_offer: { status: 0 },
+        rayhan_pro_plus_monthly: { status: 0 },
         rayhan_max_monthly: { status: 1 },
       },
       2,
@@ -340,12 +378,13 @@ describe("copy helpers", () => {
 
   test("product queries: Google subscriptions by `sub:base` and `sub`; Basic as one-time", () => {
     const r = response({
-      pro: offer({ product_id: "pro:monthly", purchase: "developer_offer", offer_ref: "pro-t1-a" }),
+      pro: offer({ product_id: "pro:monthly", purchase: "developer_offer", offer_ref: "pro-t2-a" }),
+      pro_plus: offer({ product_id: "pro_plus:monthly", purchase: "developer_offer", offer_ref: "pro-plus-t1-a" }),
       max: offer({ product_id: "max:monthly" }),
       basic: offer({ product_id: "basic_7d" }),
     });
     assert.deepEqual(productQueries("google", r), {
-      subscriptions: ["pro:monthly", "pro", "max:monthly", "max"],
+      subscriptions: ["pro:monthly", "pro", "pro_plus:monthly", "pro_plus", "max:monthly", "max"],
       oneTime: ["basic_7d"],
     });
     assert.deepEqual(productQueries("apple", response({ pro: offer() })), {

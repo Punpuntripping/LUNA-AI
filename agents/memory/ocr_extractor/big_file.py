@@ -21,8 +21,11 @@ over either limit, or has an unknown page count, this module:
 
 With ``overflow`` (owner, 2026-11-23) the pages the budget did NOT choose are
 read from the text layer too — free, alongside the Mistral cuts — up to
-``TEXT_LAYER_MAX_PAGES`` pages for the whole file. A file with no budget left
-comes here with no pages chosen and is read from its text layer alone.
+``TEXT_LAYER_MAX_PAGES`` pages for the whole file, or the plan's own per-file
+cap (``ceiling``: the free plan's 10 pages, owner 2026-12-01). The pages past
+the budget follow the budget's spread (``pick_pages``: first, middle, last), so
+a capped file keeps its closing pages. A file with no budget left comes here
+with no pages chosen and is read from its text layer alone.
 
 Memory stays bounded: cuts are made as their turn comes (``CONCURRENCY`` in
 flight), not all up front.
@@ -172,16 +175,14 @@ def overflow_pages(
     total: int, chosen: Sequence[int], ceiling: int | None = None,
 ) -> tuple[int, ...]:
     """The pages the budget did not choose, in page order, so that ``chosen``
-    plus these come to at most ``ceiling`` pages (``TEXT_LAYER_MAX_PAGES``)."""
-    room = max(0, (TEXT_LAYER_MAX_PAGES if ceiling is None else ceiling) - len(chosen))
+    plus these come to at most ``ceiling`` pages — the plan's per-file cap,
+    never more than ``TEXT_LAYER_MAX_PAGES``. When the file is longer than
+    that, the pages follow the budget's spread over the whole cap
+    (``pick_pages``: the opening 60 %, a middle run, the closing 20 %)."""
+    cap = TEXT_LAYER_MAX_PAGES if ceiling is None else min(ceiling, TEXT_LAYER_MAX_PAGES)
+    room = max(0, cap - len(chosen))
     taken = set(chosen)
-    out: list[int] = []
-    for p in range(1, total + 1):
-        if len(out) >= room:
-            break
-        if p not in taken:
-            out.append(p)
-    return tuple(out)
+    return tuple(p for p in pick_pages(total, cap) if p not in taken)[:room]
 
 
 async def ocr_big_pdf(
@@ -190,6 +191,7 @@ async def ocr_big_pdf(
     planned_total: int | None,
     *,
     overflow: bool = False,
+    ceiling: int | None = None,
 ) -> OcrDocumentResult:
     """OCR the chosen ``pages`` of the PDF at ``file_url`` by cutting them out.
 
@@ -197,10 +199,13 @@ async def ocr_big_pdf(
     = none — with ``overflow`` the file is then read from its text layer alone).
     ``planned_total``: the page count the plan was made against (None = unknown).
     ``overflow``: also read the pages the budget did not choose, from the text
-    layer (see :func:`overflow_pages`).
+    layer (see :func:`overflow_pages`). ``ceiling``: the plan's per-file cap on
+    the pages read in all (None = ``TEXT_LAYER_MAX_PAGES``).
     """
     async with _slots():
-        return await _ocr_big_pdf(file_url, pages, planned_total, overflow=overflow)
+        return await _ocr_big_pdf(
+            file_url, pages, planned_total, overflow=overflow, ceiling=ceiling,
+        )
 
 
 async def _ocr_big_pdf(
@@ -209,6 +214,7 @@ async def _ocr_big_pdf(
     planned_total: int | None,
     *,
     overflow: bool = False,
+    ceiling: int | None = None,
 ) -> OcrDocumentResult:
     from pypdf import PdfReader
 
@@ -220,7 +226,7 @@ async def _ocr_big_pdf(
             reader = await asyncio.to_thread(PdfReader, fh)
             total = await asyncio.to_thread(lambda: len(reader.pages))
             chosen = choose_pages(total, pages, planned_total)
-            extra = overflow_pages(total, chosen) if overflow else ()
+            extra = overflow_pages(total, chosen, ceiling) if overflow else ()
             groups = [chosen[i:i + CHUNK_MAX_PAGES] for i in range(0, len(chosen), CHUNK_MAX_PAGES)]
 
             sem = asyncio.Semaphore(CONCURRENCY)
@@ -303,13 +309,15 @@ async def text_layer_document(
     planned_total: int | None,
     *,
     overflow: bool = False,
+    ceiling: int | None = None,
 ) -> OcrDocumentResult:
     """The chosen ``pages`` of the PDF at ``file_url``, read from its own text
     layer only — the fallback when Mistral failed on the whole file (the URL
     path, files within Mistral's 50 MB). Free: nothing here is billed. Not
     queued behind the big-file slots, which a Mistral outage keeps busy.
     ``overflow``: also the pages the plan left out (the file turned out longer
-    than the client counted). Raises if the file cannot be opened."""
+    than the client counted), up to ``ceiling`` pages in all. Raises if the
+    file cannot be opened."""
     from pypdf import PdfReader
 
     fd, path = tempfile.mkstemp(suffix=".pdf")
@@ -320,7 +328,7 @@ async def text_layer_document(
             reader = await asyncio.to_thread(PdfReader, fh)
             total = await asyncio.to_thread(lambda: len(reader.pages))
             chosen = choose_pages(total, pages, planned_total)
-            extra = overflow_pages(total, chosen) if overflow else ()
+            extra = overflow_pages(total, chosen, ceiling) if overflow else ()
             flip = await asyncio.to_thread(
                 sample_digits_reversed, reader, tuple(sorted({*chosen, *extra})),
             )

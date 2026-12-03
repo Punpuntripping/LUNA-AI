@@ -104,6 +104,12 @@ describe("Android dispatch", () => {
     assert.equal((buyMax("apple", "pro") as { upgradeFrom: string | null }).upgradeFrom, null);
     assert.equal((buyMax("google", "basic") as { upgradeFrom: string | null }).upgradeFrom, null);
     assert.equal((buyMax(null, "free") as { upgradeFrom: string | null }).upgradeFrom, null);
+    // Pro Plus on Play → Max replaces `pro_plus`; Pro → Pro Plus replaces `pro`
+    assert.equal((buyMax("google", "pro_plus") as { upgradeFrom: string | null }).upgradeFrom, "pro_plus");
+    assert.equal((buyMax("google", "pro", "pro_plus") as { upgradeFrom: string | null }).upgradeFrom, "pro");
+    // never a downgrade / the same plan
+    assert.equal((buyMax("google", "max", "pro_plus") as { upgradeFrom: string | null }).upgradeFrom, null);
+    assert.equal((buyMax("google", "max") as { upgradeFrom: string | null }).upgradeFrom, null);
   });
 
   test("Basic (one-time) and Test Store products have no options → the product itself, regular only", () => {

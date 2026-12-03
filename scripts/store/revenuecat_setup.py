@@ -5,12 +5,12 @@ Idempotent (lists first, skips what exists, reports drift):
      com.rayhanai.app) and the Test Store; creating apps stays a dashboard step (runbook 09);
   2. optional credential upload (only when its flags are given): In-App Purchase key + ASC API key on
      the App Store app, service-account JSON on the Play app (POST /projects/{p}/apps/{a});
-  3. entitlements pro / max / basic;
+  3. entitlements pro / pro_plus / max / basic;
   4. products: store_identifier per app (Play subscriptions as 'pro:monthly'). Test Store products are
      made in the dashboard (their price is fixed at creation and v2 has no price field); this script
      attaches them, and creates them only with --create-test-store-products;
   5. attach products to entitlements;
-  6. offering 'default' (current) with packages pro / pro_offer / max / basic. The app buys by product
+  6. offering 'default' (current) with packages pro / pro_plus / max / basic. The app buys by product
      id, not by package; the offering exists because the Test Store requires products in an offering;
   7. webhook integration -> backend URL with the Authorization header value REVENUECAT_WEBHOOK_AUTH,
      both environments (production + sandbox), all event types (needs RevenueCat's Pro plan);
@@ -248,7 +248,8 @@ def ensure_offering(r: sc.Runner, api: RcApi | None, cat: sc.Catalog, products: 
                              placeholder=sc.placeholder("package", pk["lookup_key"]))
         have: set[str] = set()
         if api and not sc.is_placeholder(pkg_id):
-            have = {x["id"] for x in api.list_all(api.p(f"/packages/{pkg_id}/products"))}
+            # items are {"product": {...}, "eligibility_criteria": ...} (live API, 2026-12-02)
+            have = {(x.get("product") or x)["id"] for x in api.list_all(api.p(f"/packages/{pkg_id}/products"))}
         mine = [p for p in products if p["store_identifier"] in pk["products"] and p["rc_id"] not in have]
         if not mine:
             r.skip(f"package {pk['lookup_key']} products", "attached")

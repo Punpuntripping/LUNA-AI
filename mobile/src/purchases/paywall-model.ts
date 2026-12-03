@@ -43,11 +43,11 @@ export interface PlanCard {
   price: CardPrice | null;
   /** The muted line under the price (term, offer span, Basic's «بدون تجديد تلقائي»). */
   billingNote: string | null;
-  /** «المقاعد محدودة» — a seat batch backs a discounted price. */
+  /** «المقاعد محدودة» — only if the backend says so (never since plan 08 O7: app offers are uncapped). */
   limitedSeats: boolean;
   /** «59.90 ريال لأول شهرين، ثم 94.90 ريال شهرياً» while discounted. */
   schedule: string | null;
-  /** The auto-renew disclosure (pro / max). */
+  /** The auto-renew disclosure (pro / pro_plus / max). */
   renewal: string | null;
   /** Why an `unavailable` card cannot be bought. */
   unavailableNote: string | null;
@@ -167,7 +167,8 @@ function pricedCard(
 function buildCard(planId: PlanId, input: PaywallInput): PlanCard | null {
   const { response, products, store } = input;
   const copy = PLAN_COPY[planId];
-  const offer = response[planId];
+  // `pro_plus` is absent from a backend older than plan 08 O7 → no card.
+  const offer = response[planId] ?? null;
   // Nothing to buy: the running plan keeps its card («باقتك الحالية»), a plan
   // below it (or one the other store bills) is left out.
   if (!offer) return response.current_plan === planId ? emptyCard(copy, "current", null, null) : null;
@@ -187,8 +188,9 @@ export function buildPaywallModel(input: PaywallInput): PaywallModel {
     state: "ready",
     message: cards.length === 0 && !notice ? PAYWALL_COPY.noPlans : null,
     managedNotice: notice,
-    // Only a Pro/Max store purchase replaces the web plan (and refunds its unused
-    // value — backend B5); a Basic purchase stacks, so it never triggers the notice.
+    // Only a subscription (Pro / Pro Plus / Max) store purchase replaces the web plan
+    // (and refunds its unused value — backend B5); a Basic purchase stacks, so it
+    // never triggers the notice.
     endsWebPlan: response.ends_web_plan === true && cards.some((c) => c.status === "buy" && endsWebPlanFor(c.planId)),
     cards,
     campaignVisible: cards.some((c) => c.limitedSeats),
@@ -214,7 +216,7 @@ export function introEligibleIds(
  *  and returns one product per base plan); results are matched by identifier. */
 export function productQueries(store: AppStore, response: AppOffersResponse): { subscriptions: string[]; oneTime: string[] } {
   const subscriptions = new Set<string>();
-  for (const offer of [response.pro, response.max]) {
+  for (const offer of [response.pro, response.pro_plus ?? null, response.max]) {
     if (!offer) continue;
     subscriptions.add(offer.product_id);
     if (store === "google" && offer.product_id.includes(":")) subscriptions.add(offer.product_id.split(":")[0]);
@@ -222,7 +224,7 @@ export function productQueries(store: AppStore, response: AppOffersResponse): { 
   return { subscriptions: [...subscriptions], oneTime: response.basic ? [response.basic.product_id] : [] };
 }
 
-/** Does buying this plan end a running web plan? Pro/Max yes, Basic no. */
+/** Does buying this plan end a running web plan? Pro / Pro Plus / Max yes, Basic no. */
 export function endsWebPlanFor(planId: PlanId): boolean {
   return planId !== "basic";
 }

@@ -55,6 +55,19 @@ def test_overflow_pages_stop_at_the_ceiling():
     assert big_file.overflow_pages(2000, tuple(range(1, 1001))) == ()
 
 
+
+def test_overflow_pages_stop_at_the_plan_cap_and_keep_the_spread():
+    # Free plan (owner 2026-12-01): 10 pages in all, OCR included — the first,
+    # middle and last pages of pick_pages(160, 10), the OCR pages among them.
+    assert pick_pages(160, 10) == (1, 2, 3, 4, 5, 6, 82, 83, 159, 160)
+    assert big_file.overflow_pages(160, (1, 2), ceiling=10) == (3, 4, 5, 6, 82, 83, 159, 160)
+    assert big_file.overflow_pages(160, (), ceiling=10) == pick_pages(160, 10)
+    assert big_file.overflow_pages(8, (1, 2), ceiling=10) == (3, 4, 5, 6, 7, 8)
+    assert big_file.overflow_pages(160, tuple(range(1, 11)), ceiling=10) == ()
+    # A plan cap never lifts the reader's own ceiling.
+    assert len(big_file.overflow_pages(5000, (), ceiling=2000)) == big_file.TEXT_LAYER_MAX_PAGES
+
+
 # ── the cutting path ─────────────────────────────────────────────────────────
 
 def _blank_pdf(n):
@@ -228,7 +241,7 @@ def _overflow_result(chosen, total, blank=()):
 
 @pytest.fixture
 def env(monkeypatch):
-    calls = {"url": [], "big": [], "ledger": [], "blank": ()}
+    calls = {"url": [], "big": [], "ledger": [], "blank": (), "ceiling": []}
 
     async def fake_ocr(url, mime, pages=None, **_k):
         calls["url"].append(tuple(pages) if pages is not None else None)
@@ -237,8 +250,9 @@ def env(monkeypatch):
         return OcrDocumentResult(text=text, page_count=len(md), model="m",
                                  pages=[OcrPage(n, m, o) for n, m, o in zip(pages, md, offs)])
 
-    async def fake_big(url, pages, planned_total, *, overflow=False):
+    async def fake_big(url, pages, planned_total, *, overflow=False, ceiling=None):
         calls["big"].append((tuple(pages), planned_total, overflow))
+        calls["ceiling"].append(ceiling)
         return _overflow_result(pages, planned_total, calls["blank"])
 
     monkeypatch.setattr(ocr_runner, "ocr_document", fake_ocr)
@@ -415,6 +429,69 @@ def test_notice_for_pages_past_the_ceiling():
         "الملف الأصلي.",
         "لم تُستخرج الصفحات 1001–1183 من «ملف.pdf»: نستخرج من الملف الواحد 1000 صفحة على الأكثر.",
     ]
+
+
+
+def test_notice_for_pages_past_the_free_plan_cap():
+    ov = OverflowRead(
+        "x", "ملف.pdf", ocr_pages=(1, 2), text_layer_pages=(3, 4, 5, 6, 82, 83, 159, 160),
+        beyond_pages=(*range(7, 82), *range(84, 159)), total_pages=160, plan_cap=10,
+    )
+    assert ocr_runner.budget_notices(OcrExtractionStats(overflow=[ov])) == [
+        "استخرجنا 2 صفحة من «ملف.pdf» حسب رصيدك (1–2)، واستخرجنا الصفحات 3–6، 82–83، "
+        "159–160 من طبقة النص المخزّنة في الملف دون أن تُحسب من رصيدك. قد تكون الأرقام "
+        "والتواريخ فيها غير دقيقة، فراجعها في الملف الأصلي.",
+        "لم تُستخرج الصفحات 7–81، 84–158 من «ملف.pdf»: في الخطة المجانية نستخرج من الملف "
+        "الواحد 10 صفحات على الأكثر.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_passes_the_plan_cap_to_the_reader(monkeypatch, env):
+    _budget(monkeypatch, OcrBudget(total=3, used=0, per_file_cap=2, max_file_pages=10))
+    await ocr_runner.run_ocr_extraction(
+        FakeSupabase({"workspace_items": [_row("doc", 160)]}), "c1", USER,
+    )
+    assert env["big"] == [((1, 2), 160, True)] and env["ceiling"] == [10]
+
+
+@pytest.mark.asyncio
+async def test_free_plan_160_pages_yield_10_through_the_real_cutting_path(monkeypatch, tmp_path, env):
+    """Free plan, 2 OCR pages left: 2 by OCR + 8 from the text layer = 10 pages,
+    the other 150 never read."""
+    calls = _env(monkeypatch, tmp_path, 160)
+    monkeypatch.setattr(ocr_runner, "ocr_big_pdf", big_file.ocr_big_pdf)
+    _budget(monkeypatch, OcrBudget(total=3, used=0, per_file_cap=2, max_file_pages=10))
+    db = FakeSupabase({"workspace_items": [_row("doc", 160)]})
+    stats = await ocr_runner.run_ocr_extraction(db, "c1", USER)
+
+    row = db.tables["workspace_items"][0]
+    meta = row["metadata"]
+    assert env["ledger"] == [2] and calls["mistral"] == [2]
+    assert sum(len(c) for c in calls["layer"]) == 8  # never past the cap
+    assert meta["ocr_pages"] == 10 and meta["ocr_partial"] is True and meta["ocr_page_total"] == 160
+    assert meta["ocr_overflow_ranges"] == [[3, 6], [82, 83], [159, 160]]
+    assert row["content_md"].startswith("〔[نظام] استُخرجت 10 صفحة فقط من أصل 160 صفحة")
+    assert "〔[نظام] الصفحات 7–81 (75 صفحة) لم تُستخرج.〕" in row["content_md"]
+    assert _page_rows_fit(db, row) == 10
+    [ov] = stats.overflow
+    assert ov.ocr_pages == (1, 2) and ov.plan_cap == 10
+    assert ov.beyond_pages == (*range(7, 82), *range(84, 159))
+
+
+@pytest.mark.asyncio
+async def test_free_plan_with_no_pages_left_still_yields_10(monkeypatch, tmp_path, env):
+    calls = _env(monkeypatch, tmp_path, 160)
+    monkeypatch.setattr(ocr_runner, "ocr_big_pdf", big_file.ocr_big_pdf)
+    _budget(monkeypatch, OcrBudget(total=3, used=3, per_file_cap=2, max_file_pages=10))
+    db = FakeSupabase({"workspace_items": [_row("doc", 160)]})
+    stats = await ocr_runner.run_ocr_extraction(db, "c1", USER)
+
+    meta = db.tables["workspace_items"][0]["metadata"]
+    assert env["ledger"] == [] and calls["mistral"] == []
+    assert meta["ocr_pages"] == 10
+    assert meta["ocr_overflow_ranges"] == [[1, 6], [82, 83], [159, 160]]
+    assert stats.overflow[0].had_budget is False and len(stats.overflow[0].beyond_pages) == 150
 
 
 @pytest.mark.asyncio

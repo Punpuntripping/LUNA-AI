@@ -13,10 +13,26 @@ code comments.
 `mobile/src/purchases/availability.ts`.
 
 ## 0. Owner decisions (2026-10-28, "go with your recommendation")
-- **O1 ✅** New permanent Apple product `rayhan_pro_monthly_offer` (Pro Tier 1 intro). Product ids are permanent.
+- **O1 ✅ → superseded 2026-12-02** ~~New permanent Apple product `rayhan_pro_monthly_offer` (Pro Tier 1 intro).~~
+  Never created on Apple, so dropped. See O7.
+- **O7 ✅ (owner, 2026-12-02) — final app catalog:**
+  - Apple prices use the **.99** point (Apple has no SAR price ending in .90). `scripts/store/catalog.json`
+    `apple.price_points` maps each web price exactly; never `--allow-nearest`.
+  - `rayhan_basic_7d` non-renewing **39.99**.
+  - `rayhan_pro_monthly` **94.99**, intro PAY_AS_YOU_GO **59.99 × 2 months**.
+  - `rayhan_pro_plus_monthly` (new) **149.99**, intro **99.99 × 2**.
+  - `rayhan_max_monthly` **219.99**, intro **169.99 × 2**.
+  - Group levels: max 1, pro_plus 2, pro 3. Google mirrors this (`pro_plus` subscription, the same three
+    offers as developer offers).
+  - No Apple promotional offers and no profession (tier-1) offer in the app.
+  - **App intro offers are uncapped.** Every new subscriber gets them (Apple/Play decide eligibility). Store
+    purchases never claim, release or get blocked by web seats; the batch link is kept for records only.
+  - The web keeps its own prices. The store's actual price is what gets recorded (`amount_sar`); a .99
+    amount is never rejected or flagged.
 - **O3 ✅** Paywall entry points: quota notice, parallel-limit notice, Basic-ended prompt, settings «الاشتراك».
-- **O4 ✅** Store batch rollover is manual, done the same day as the `promo.batch_near_full` alert, with a
-  small overflow accepted. The DB side is one data change in `store_offer_batches` (§1.3). A script helps (§6).
+- **O4 ✅ (revised by O7)** Store offer changes are manual: one data change in `store_offer_batches` (§1.3)
+  plus the store side, via `scripts/store/rollover_batch.py` (§6). Since O7 they follow a change of the web
+  offer the app mirrors, never a seat count.
 - **O5 ✅** A web subscriber sees the plan and «اشتراكك مُدار من موقع ريحان» in the app, **with no link**.
 - **O6 ✅** Build against the RevenueCat **Test Store** first; real store testing waits for the accounts.
 
@@ -26,7 +42,8 @@ Idempotent and additive only. RLS on for every new table, with no client policie
 
 ### 1.1 `payment_transactions` (additive)
 - `livemode boolean NOT NULL DEFAULT true`: false for Apple/Google **sandbox** and the RevenueCat **Test
-  Store**. Finance and seat logic ignore non-live rows.
+  Store**. Finance ignores non-live rows. (Seat logic never sees a store row at all — O7; 194 no longer
+  touches `claim_early_adopter_seat`.)
 - `store_transaction_id text NULL`, `store_original_transaction_id text NULL`, `store_product_id text NULL`,
   `store_offer_ref text NULL`, `store_period_type text NULL` (RevenueCat `period_type` verbatim:
   NORMAL/INTRO/PROMOTIONAL/TRIAL/PREPAID), `store_currency text NULL`, `store_price_local numeric NULL`
@@ -53,22 +70,18 @@ NULL DEFAULT now()`, `valid_to timestamptz NULL`, `CHECK (valid_to IS NULL OR va
 - Partial unique index on `(store, product_id, offer_kind, offer_ref) WHERE valid_to IS NULL`.
 - Partial unique index on `(store, product_id) WHERE offer_kind = 'intro' AND valid_to IS NULL`: one intro
   per product.
-- **Seed** (naming is ours: Apple promotional offer ids = batch ids; Google offer ids = batch ids with
-  hyphens):
+- **Seed** (O7, 2026-12-02: one intro per subscription, no promotional rows; Google offer ids = batch ids
+  with hyphens). The batch says which web offer the store offer mirrors (price, months); it is a record,
+  never a seat:
 
   | store | product_id | offer_kind | offer_ref | batch |
   |---|---|---|---|---|
   | apple | rayhan_pro_monthly | intro | intro | pro_t2_a |
-  | apple | rayhan_pro_monthly | promotional | pro_t2_a | pro_t2_a |
-  | apple | rayhan_pro_monthly_offer | intro | intro | pro_t1_a |
-  | apple | rayhan_pro_monthly_offer | promotional | pro_t1_a | pro_t1_a |
-  | apple | rayhan_max_monthly | intro | intro | max_t1_a |
-  | apple | rayhan_max_monthly | promotional | max_t1_a | max_t1_a |
-  | apple | rayhan_max_monthly | promotional | max_t2_a | max_t2_a |
-  | google | pro:monthly | developer_offer | pro-t1-a | pro_t1_a |
+  | apple | rayhan_pro_plus_monthly | intro | intro | pro_plus_t1_a |
+  | apple | rayhan_max_monthly | intro | intro | max_t2_c |
   | google | pro:monthly | developer_offer | pro-t2-a | pro_t2_a |
-  | google | max:monthly | developer_offer | max-t1-a | max_t1_a |
-  | google | max:monthly | developer_offer | max-t2-a | max_t2_a |
+  | google | pro_plus:monthly | developer_offer | pro-plus-t1-a | pro_plus_t1_a |
+  | google | max:monthly | developer_offer | max-t2-c | max_t2_c |
 
   Google product id format = RevenueCat's `subscriptionId:basePlanId`; confirm per research.
 - **Rollover** = `UPDATE … SET valid_to = now()` on the filled batch's rows + `INSERT` the next batch's rows.
@@ -132,8 +145,9 @@ Mind the pydantic alias trap: the env var name = the alias.
 - **Store → provider/source:** APP_STORE → apple, PLAY_STORE → google, TEST_STORE → test_store. Test Store is
   processed only for `IAP_TEST_USER_IDS`; anything else gets outcome `ignored_store`.
   `livemode = environment == PRODUCTION and store != TEST_STORE`.
-- **Product → plan:** `rayhan_pro_monthly`, `rayhan_pro_monthly_offer`, `pro:monthly`, `pro` → pro;
-  `rayhan_max_monthly`, `max:monthly`, `max` → max; `rayhan_basic_7d`, `basic_7d` → basic. An unknown product
+- **Product → plan:** `rayhan_pro_monthly`, `pro:monthly`, `pro` → pro; `rayhan_pro_plus_monthly`,
+  `pro_plus:monthly`, `pro_plus` → pro_plus; `rayhan_max_monthly`, `max:monthly`, `max` → max;
+  `rayhan_basic_7d`, `basic_7d` → basic. An unknown product
   → outcome `unknown_product`, 200, plus a warning.
 - **Truth:** before any grant, re-read the customer from the RevenueCat REST API (per research: v1 vs v2) and
   take the expiry / refund state from there. If the API is down → 5xx (retry).
@@ -148,10 +162,13 @@ Mind the pydantic alias trap: the env var name = the alias.
     3. Grant: `grant_store_plan` for subscriptions, `grant_plan` for basic.
     4. Then the same post-grant steps the web's `_mark_paid_and_grant` does where they apply: prior snapshot
        and usage reset. **Never** receipts, VAT or a Moyasar call.
-    5. Seat: `claim_early_adopter_seat` only when livemode and the payment carries a batch.
-    6. **Ineligible offer guard:** the mapped batch's tier is already used by this user
-       (`promo_tier_used`, ignoring this payment) → still grant (the user paid), claim no seat, Logfire
-       warning `store.offer_ineligible`.
+    5. ~~Seat: `claim_early_adopter_seat`~~ **O7 (2026-12-02): store purchases never claim a web seat.**
+       The batch stamp stays (records/analytics). Seat release on cancel/refund finds no store seat, so it
+       is a no-op for store rows. Migration 194 therefore no longer replaces `claim_early_adopter_seat`
+       (its old revision A3 "livemode wall" was removed with §6b, check 7.10 and self-test [M]); the
+       function stays exactly as 226 left it, and only Moyasar rows ever reach it (`_mark_paid_and_grant`).
+    6. ~~Ineligible offer guard~~ dropped with the seat claim: the store decides intro eligibility; an app
+       intro does not use up a web tier and vice versa.
     7. **B5 crossover:** on INITIAL_PURCHASE, livemode, when the replaced subscription was a running
        `source='payment'` plan, compute the unused web value. Use the same ratio × cash basis as
        `_upgrade_credit` / `_funding_payment_cash` (import them, don't copy). Insert `store_crossover_refunds`
@@ -177,19 +194,19 @@ Mind the pydantic alias trap: the env var name = the alias.
    prompt:null, ends_web_plan:false}`.
 2. `managed_by` comes from the running row: source `payment` → moyasar; apple/google → that store; else null.
    Billed by the **other** store → every offer null.
-3. Per plan, apply the same purchasability rules as web checkout: no downgrade, nothing to buy when already on
-   it with this store. Then the quote is `promo_quote(user, plan)`, the existing RPC, never re-implemented.
-   - **Apple, quote has a batch:**
-     - intro mapping for the batch, and its product is in `intro_eligible` → `intro` on that product;
-     - else the promotional mapping → `promotional` + `offer_ref`;
-     - else `regular`.
-   - **Google, quote has a batch:** developer_offer mapping → `developer_offer` + `offer_ref`.
-   - **No quote:** `regular` on `rayhan_{plan}_monthly` / `{plan}:monthly`. `intro_eligibility_jws` stays null
-     (§2.4). When that Apple product is intro-eligible on the device, log `store.intro_leak_possible`.
-   - `offer_months` = batch months; `limited_seats` = true when a batch backs the offer.
+3. Plans: `pro`, `pro_plus`, `max`. Per plan, apply the same purchasability rules as web checkout: no
+   downgrade, nothing to buy when already on it with this store. **O7 (2026-12-02): no `promo_quote`, no
+   seats, no profession tier** — the offer is the live store mapping:
+   - **Apple:** a live intro mapping on `rayhan_{plan}_monthly` and the product is in `intro_eligible` →
+     `intro`; else `regular`. Never `promotional`.
+   - **Google:** a live developer_offer mapping on `{plan}:monthly` → `developer_offer` + `offer_ref` (Play
+     itself refuses it to a user who already had it); else `regular`.
+   - `offer_months` = the mapped batch's months; `limited_seats` is always false. `intro_eligibility_jws`
+     stays null (§2.4).
 4. `basic`: `rayhan_basic_7d` / `basic_7d`, `regular`, under the same purchasability rule the web uses for
    basic.
-5. `prompt = "basic_ended"` when the web's Basic-ended rule fires (`_basic_ended` + an open offer).
+5. `prompt = "basic_ended"` when the web's Basic-ended rule fires (`_basic_ended`) and the app has a
+   discounted offer (intro / developer_offer) for this user.
 6. `ends_web_plan = managed_by == "moyasar"`.
 7. **Never** a count, a batch id, a tier number or a price. `offer_ref` is an opaque store id.
 8. Rate-limit like the other authed payment GETs.
@@ -197,10 +214,8 @@ Mind the pydantic alias trap: the env var name = the alias.
 ### 2.4 Research-driven rules (2026-10-28, `agents_reports/phase4_iap_research_2026-10-28.md`)
 - **No Apple JWS signer in v1.** react-native-purchases 10.16.0 can't pass the intro-eligibility JWS: only
   native purchases-ios has `PurchaseParams.with(introductoryOfferEligibilityJWS:)`. `intro_eligibility_jws`
-  is always `null`. A user whose quote is regular, or a lower tier than the product's intro, may still get
-  Apple's intro: the **small leak accepted in plan 07 §2.0**. The §2.2 step-6 guard records it as
-  `store.offer_ineligible` (grant, no seat). A local Expo module around the purchases-ios builder can close it
-  later; the contract field is already there.
+  is always `null`. Since O7 (2026-12-02) this is no longer a leak: the app intro is meant for every new
+  subscriber, and Apple alone decides eligibility (once per Apple ID per subscription group).
 - **Promotional offers are signed by RevenueCat** (`getPromotionalOffer`). The backend controls eligibility
   only by choosing whether `app-offers` returns `promotional`. Nothing is signed by us.
 - **Google:** every discount offer is tagged `rc-ignore-offer`, and the app always buys an explicit

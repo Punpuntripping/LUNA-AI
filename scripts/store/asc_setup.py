@@ -2,10 +2,10 @@
 
 Creates, idempotently (lists first, skips what exists, reports drift):
   - subscription group «ريحان» + ar-SA / en-US group localizations;
-  - auto-renewable rayhan_pro_monthly, rayhan_pro_monthly_offer, rayhan_max_monthly (ONE_MONTH),
+  - auto-renewable rayhan_pro_monthly, rayhan_pro_plus_monthly, rayhan_max_monthly (ONE_MONTH),
     ar-SA + en-US localizations, availability in SAU, SAR price;
   - intro offers (PAY_AS_YOU_GO, ONE_MONTH x batch months) per the live intro rows (spec 08 section 1.3);
-  - promotional offers, offer code = batch id, per the live promotional rows;
+  - promotional offers, offer code = batch id, per the live promotional rows (none since 2026-12-02);
   - non-renewing rayhan_basic_7d (In-App Purchases v2, NON_RENEWING_SUBSCRIPTION), localizations,
     availability, SAR price schedule.
 
@@ -16,6 +16,9 @@ lifetime <= 20 min (Apple "Generating Tokens for API Requests").
   python scripts/store/asc_setup.py --check-prices          # first: which SAR points exist?
   python scripts/store/asc_setup.py --from-db               # dry-run plan (lists live state if creds set)
   python scripts/store/asc_setup.py --from-db --apply       # perform it
+
+Prices: every web SAR price goes through catalog.json apple.price_points (the owner's .99 rule,
+2026-12-02: Apple has no SAR point ending in .90), so 94.90 on the web is exactly 94.99 on Apple.
 
 Credentials (args or env): --key-id/ASC_KEY_ID, --issuer-id/ASC_ISSUER_ID,
 --p8/ASC_PRIVATE_KEY_PATH (path to AuthKey_XXXX.p8). Without them the script prints the full plan offline.
@@ -189,10 +192,11 @@ def included_price_points(included: list[dict]) -> dict[str, Decimal]:
 # ─────────────────────────────────────────────────────────────── check prices
 def check_prices(api: AscApi | None, cat: sc.Catalog, app_id: str, territory: str) -> int:
     targets = cat.target_prices()
-    sub_targets = sorted({b.price_sar for b in cat.batches.values() if b.enabled}
-                         | {cat.plan_prices[s["plan_id"]] for s in cat.apple["subscriptions"]})
-    basic_targets = sorted({cat.plan_prices[c["plan_id"]] for c in cat.apple["non_renewing"]})
-    print(f"\nTarget SAR prices ({cat.price_source}): " + ", ".join(sc.money_str(p) for p in targets))
+    sub_targets = sorted({cat.apple_price(b.price_sar) for b in cat.offered_batches()}
+                         | {cat.apple_price(cat.plan_prices[s["plan_id"]]) for s in cat.apple["subscriptions"]})
+    basic_targets = sorted({cat.apple_price(cat.plan_prices[c["plan_id"]]) for c in cat.apple["non_renewing"]})
+    print(f"\nTarget SAR prices ({cat.price_source}), web -> Apple: "
+          + ", ".join(f"{sc.money_str(p)} -> {sc.money_str(cat.apple_price(p))}" for p in targets))
     if api is None:
         print("\nOFFLINE: no ASC credentials. With them this mode makes only these GET calls:")
         print(f"  GET {ASC_BASE}/v1/apps?filter[bundleId]={cat.bundle_id}")
@@ -338,8 +342,9 @@ def ensure_subscription(r: sc.Runner, api: AscApi | None, cat: sc.Catalog, gid: 
                         cfg: dict, args) -> None:
     pid = cfg["product_id"]
     territory = cat.apple["territory"]
-    plan_price = cat.plan_prices[cfg["plan_id"]]
-    r.section(f"{pid} (plan {cfg['plan_id']}, regular {sc.money_str(plan_price)} SAR)")
+    plan_price = cat.apple_price(cat.plan_prices[cfg["plan_id"]])
+    r.section(f"{pid} (plan {cfg['plan_id']}, regular {sc.money_str(plan_price)} SAR on Apple, "
+              f"web {sc.money_str(cat.plan_prices[cfg['plan_id']])})")
     if pid in subs:
         sid = subs[pid]["id"]
         a = subs[pid]["attributes"]
@@ -401,10 +406,11 @@ def intro_body(sid: str, territory: str, months: int, ppid: str) -> dict:
                                        "subscriptionPricePoint": rel("subscriptionPricePoints", ppid)}}}
 
 
-def promo_body(sid: str, territory: str, batch: sc.Batch, ppid: str) -> dict:
+def promo_body(sid: str, territory: str, batch: sc.Batch, ppid: str, price: Decimal | None = None) -> dict:
     local_id = "${price-" + territory.lower() + "}"
+    shown = batch.price_sar if price is None else price
     return {"data": {"type": "subscriptionPromotionalOffers",
-                     "attributes": {"name": f"{batch.batch_id} {sc.money_str(batch.price_sar)} x{batch.months}",
+                     "attributes": {"name": f"{batch.batch_id} {sc.money_str(shown)} x{batch.months}",
                                     "offerCode": batch.batch_id, "duration": OFFER_DURATION, "offerMode": OFFER_MODE,
                                     "numberOfPeriods": batch.months},
                      "relationships": {"subscription": rel("subscriptions", sid),
@@ -424,10 +430,11 @@ def list_intros(api: AscApi | None, sid: str, territory: str) -> list[tuple[dict
             for o in data]
 
 
-def intro_matches(offer: dict, price: Decimal | None, batch: sc.Batch) -> bool:
+def intro_matches(offer: dict, price: Decimal | None, batch: sc.Batch, apple_price: Decimal | None = None) -> bool:
     a = offer.get("attributes") or {}
+    want = batch.price_sar if apple_price is None else apple_price
     return (a.get("offerMode") == OFFER_MODE and a.get("duration") == OFFER_DURATION
-            and a.get("numberOfPeriods") == batch.months and price == batch.price_sar)
+            and a.get("numberOfPeriods") == batch.months and price == want)
 
 
 def ensure_intro(r, api, cat, sid, pid, grid, args) -> None:
@@ -441,10 +448,12 @@ def ensure_intro(r, api, cat, sid, pid, grid, args) -> None:
             r.skip(f"{pid} intro offer", "none mapped, none on Apple")
         return
     batch = cat.batch(rows[0].batch_id)
-    want = f"{sc.money_str(batch.price_sar)} SAR x {batch.months} month(s) ({batch.batch_id})"
+    price_apple = cat.apple_price(batch.price_sar)
+    want = (f"{sc.money_str(price_apple)} SAR x {batch.months} month(s) "
+            f"({batch.batch_id}, web {sc.money_str(batch.price_sar)})")
     if existing:
         for offer, price in existing:
-            if intro_matches(offer, price, batch):
+            if intro_matches(offer, price, batch, price_apple):
                 r.skip(f"{pid} intro offer", want)
             else:
                 a = offer.get("attributes") or {}
@@ -452,7 +461,7 @@ def ensure_intro(r, api, cat, sid, pid, grid, args) -> None:
                         f"{a.get('numberOfPeriods')}, want {want}. Intro offers can't be edited: "
                         f"python scripts/store/rollover_batch.py <old batch> {batch.batch_id}")
         return
-    ppid = resolve_point(r, grid, batch.price_sar, sid, f"{pid} intro", args.allow_nearest)
+    ppid = resolve_point(r, grid, price_apple, sid, f"{pid} intro", args.allow_nearest)
     body = intro_body(sid, territory, batch.months, ppid)
     r.write(f"{pid} intro offer {want}", "POST", "/v1/subscriptionIntroductoryOffers", body,
             fn=lambda: api.post("/v1/subscriptionIntroductoryOffers", body))
@@ -484,21 +493,22 @@ def ensure_promotional(r, api, cat, sid, pid, grid, args) -> None:
         r.warn(f"{pid}: Apple allows at most 10 active promotional offers per subscription")
     for row in rows:
         batch = cat.batch(row.batch_id)
-        want = f"code {batch.batch_id}: {sc.money_str(batch.price_sar)} SAR x {batch.months}"
+        price_apple = cat.apple_price(batch.price_sar)
+        want = f"code {batch.batch_id}: {sc.money_str(price_apple)} SAR x {batch.months}"
         if row.offer_ref in existing:
             o = existing[row.offer_ref]
             a = o.get("attributes") or {}
             price = promo_price(api, o["id"], territory) if api else None
             if (a.get("offerMode"), a.get("duration"), a.get("numberOfPeriods"), price) == (
-                    OFFER_MODE, OFFER_DURATION, batch.months, batch.price_sar):
+                    OFFER_MODE, OFFER_DURATION, batch.months, price_apple):
                 r.skip(f"{pid} promotional", want)
             else:
                 r.drift(f"{pid} promotional {row.offer_ref}",
                         f"Apple has {a.get('offerMode')} x{a.get('numberOfPeriods')} at {sc.money_str(price) if price else '?'}; "
                         f"want {want}. Only the price can be edited (ASC → subscription → Promotional Offers).")
             continue
-        ppid = resolve_point(r, grid, batch.price_sar, sid, f"{pid} promotional {batch.batch_id}", args.allow_nearest)
-        body = promo_body(sid, territory, batch, ppid)
+        ppid = resolve_point(r, grid, price_apple, sid, f"{pid} promotional {batch.batch_id}", args.allow_nearest)
+        body = promo_body(sid, territory, batch, ppid, price_apple)
         r.write(f"{pid} promotional offer {want}", "POST", "/v1/subscriptionPromotionalOffers", body,
                 fn=lambda b=body: api.post("/v1/subscriptionPromotionalOffers", b))
     for code in existing:
@@ -510,8 +520,9 @@ def ensure_basic(r: sc.Runner, api: AscApi | None, cat: sc.Catalog, app_id: str,
     cfg = cat.apple["non_renewing"][0]
     pid = cfg["product_id"]
     territory = cat.apple["territory"]
-    price = cat.plan_prices[cfg["plan_id"]]
-    r.section(f"{pid} (non-renewing, {sc.money_str(price)} SAR)")
+    price = cat.apple_price(cat.plan_prices[cfg["plan_id"]])
+    r.section(f"{pid} (non-renewing, {sc.money_str(price)} SAR on Apple, "
+              f"web {sc.money_str(cat.plan_prices[cfg['plan_id']])})")
     iap = find_iap(api, app_id, pid)
     if iap:
         iid = iap["id"]

@@ -64,13 +64,13 @@ const STATE_STYLE: Record<ExtendedAngleState, { pill: string; bar: string }> = {
 const GROUP_STYLE = {
   mine: {
     Icon: ShieldCheck,
-    panel: "border-thread-mauve-line/30 bg-thread-mauve/45",
+    panel: "border-thread-mauve-line/30 bg-thread-mauve/45 dark:bg-thread-mauve/25",
     icon: "bg-thread-mauve-solid text-thread-mauve-solid-fg",
     title: "text-thread-mauve-ink",
   },
   theirs: {
     Icon: ShieldAlert,
-    panel: "border-thread-sky-line/35 bg-thread-sky/45",
+    panel: "border-thread-sky-line/35 bg-thread-sky/45 dark:bg-thread-sky/25",
     icon: "bg-thread-sky-solid text-thread-sky-solid-fg",
     title: "text-thread-sky-ink",
   },

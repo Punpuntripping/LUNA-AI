@@ -109,6 +109,7 @@ class AppOffersResponse(BaseModel):
     managed_by: Optional[Literal["moyasar", "apple", "google"]]
     current_plan: Optional[str]
     pro: Optional[AppStoreOffer]
+    pro_plus: Optional[AppStoreOffer]
     max: Optional[AppStoreOffer]
     basic: Optional[AppStoreOffer]
     prompt: Optional[Literal["basic_ended"]]
@@ -273,14 +274,16 @@ async def app_offers(
     Returns ``AppOffersResponse`` (frontend/lib/contracts/payments.ts)::
 
         {"enabled": true, "managed_by": null, "current_plan": null,
-         "pro": {"product_id": "rayhan_pro_monthly_offer", "purchase": "intro",
+         "pro": {"product_id": "rayhan_pro_monthly", "purchase": "intro",
                  "offer_ref": null, "intro_eligibility_jws": null,
-                 "offer_months": 2, "limited_seats": true},
-         "max": {…}, "basic": {"product_id": "rayhan_basic_7d", "purchase": "regular", …},
+                 "offer_months": 2, "limited_seats": false},
+         "pro_plus": {…}, "max": {…},
+         "basic": {"product_id": "rayhan_basic_7d", "purchase": "regular", …},
          "prompt": null, "ends_web_plan": false}
 
     Never a seat count, a batch id, a tier number or a price (spec §2.3-7);
-    ``offer_ref`` is an opaque store offer id. Rate-limited by the global
+    ``offer_ref`` is an opaque store offer id. App offers are uncapped
+    (``limited_seats`` always false, spec 08 O7). Rate-limited by the global
     middleware like the other authed payment GETs.
 
     Errors: 400 VALIDATION_ERROR («المتجر غير صالح») for any other ``store``.

@@ -17,7 +17,8 @@ and FastAPI's ``TestClient``):
 * ``grant_store_plan`` is modelled from 194 §6 (store expiry, chain columns,
   flags cleared, ``store_expiry_invalid`` / ``payment_mismatch``).
 * Seats / quotes / tiers are the SHARED model in ``promo_ladder_model.py``
-  (192), plus 194's "a non-live payment never takes a seat" claim guard.
+  (192). Since O7 (2026-12-02) the store code never calls them: the tests
+  assert no seat RPC runs and no seat row appears for a store sale.
 * RevenueCat REST is ``revenuecat_client.get_subscriber`` monkeypatched to a
   scripted subscriber; Moyasar is ``payment_service.refund_at_provider``.
 """
@@ -90,23 +91,21 @@ PLAN_ROWS = [
      "billing_cycle": "one_time", "promo_price_sar": None},
     {"plan_id": "pro", "name_ar": "الاحترافية", "price_sar": "94.90", "duration_days": 30,
      "billing_cycle": "recurring_30d", "promo_price_sar": "49.90"},
+    {"plan_id": "pro_plus", "name_ar": "الاحترافية بلس", "price_sar": "149.90", "duration_days": 30,
+     "billing_cycle": "recurring_30d", "promo_price_sar": None},
     {"plan_id": "max", "name_ar": "القصوى", "price_sar": "289.90", "duration_days": 30,
      "billing_cycle": "recurring_30d", "promo_price_sar": "99.90"},
 ]
 
-# 194 §1.3 seed — every row on sale since yesterday.
+# 194 §1.3 seed (owner O7, 2026-12-02: one intro per subscription, no Apple
+# promotional offers) — every row on sale since yesterday.
 OFFER_SEED = [
     ("apple", "rayhan_pro_monthly", "intro", "intro", "pro_t2_a"),
-    ("apple", "rayhan_pro_monthly", "promotional", "pro_t2_a", "pro_t2_a"),
-    ("apple", "rayhan_pro_monthly_offer", "intro", "intro", "pro_t1_a"),
-    ("apple", "rayhan_pro_monthly_offer", "promotional", "pro_t1_a", "pro_t1_a"),
-    ("apple", "rayhan_max_monthly", "intro", "intro", "max_t1_a"),
-    ("apple", "rayhan_max_monthly", "promotional", "max_t1_a", "max_t1_a"),
-    ("apple", "rayhan_max_monthly", "promotional", "max_t2_a", "max_t2_a"),
-    ("google", "pro:monthly", "developer_offer", "pro-t1-a", "pro_t1_a"),
+    ("apple", "rayhan_pro_plus_monthly", "intro", "intro", "pro_plus_t1_a"),
+    ("apple", "rayhan_max_monthly", "intro", "intro", "max_t2_c"),
     ("google", "pro:monthly", "developer_offer", "pro-t2-a", "pro_t2_a"),
-    ("google", "max:monthly", "developer_offer", "max-t1-a", "max_t1_a"),
-    ("google", "max:monthly", "developer_offer", "max-t2-a", "max_t2_a"),
+    ("google", "pro_plus:monthly", "developer_offer", "pro-plus-t1-a", "pro_plus_t1_a"),
+    ("google", "max:monthly", "developer_offer", "max-t2-c", "max_t2_c"),
 ]
 
 # Columns 132 / 194 add with a default, so an INSERT that omits them still
@@ -363,10 +362,6 @@ class FakeSupabase(PromoLadderModel):
         if name == "promo_tier_used":
             return _Rpc(self._tier_used(params.get("p_user_id"), params.get("p_plan_id"),
                                         int(params.get("p_tier"))))
-        if name == "claim_early_adopter_seat" and row is not None and row.get("livemode") is False:
-            # 194: a non-live payment never takes a seat.
-            return _Rpc([{"seat_id": None, "promo_ends_at": None, "over_capacity": False,
-                          "action": "plan_not_eligible"}])
         answer = self.promo_rpc(name, params, row)
         if answer is not NOT_MINE:
             return _Rpc(answer)
@@ -623,15 +618,16 @@ def make_client(db) -> TestClient:
 
 def apple_pro_offer_purchase(db, rest, *, txn="2000001", sandbox=False, env_name="PRODUCTION",
                              store="APP_STORE", rest_store="app_store"):
-    """An Apple Pro Tier 1 intro (19.90 × 2) bought on rayhan_pro_monthly_offer."""
+    """An Apple Pro intro (59.99 × 2, Apple's .99 point for the web's 59.90 —
+    O7) bought on rayhan_pro_monthly; the live mapping says pro_t2_a."""
     purchased = _now() - timedelta(minutes=2)
     expires = purchased + timedelta(days=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn=txn, purchased=purchased, expires=expires, period="intro", sandbox=sandbox,
         store=rest_store)})
-    body = rc_event("INITIAL_PURCHASE", txn=txn, otid=txn, product="rayhan_pro_monthly_offer",
+    body = rc_event("INITIAL_PURCHASE", txn=txn, otid=txn, product="rayhan_pro_monthly",
                     period="INTRO", env=env_name, store=store, purchased=purchased,
-                    expires=expires, price_local=19.9, price_usd=5.31)
+                    expires=expires, price_local=59.99, price_usd=16.0)
     return webhook(db, body), expires
 
 
@@ -996,7 +992,7 @@ def test_test_store_only_for_allowlisted_users(env, db, rest):
     assert row["provider"] == "test_store" and row["livemode"] is False
     sub = db.sub()
     assert sub["source"] == "test_store" and sub["plan_id"] == "pro"
-    assert db.live_seats() == []                   # never a seat for a Test Store sale
+    assert db.early_adopter_seats == []            # never a seat for a store sale (O7)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1004,20 +1000,23 @@ def test_test_store_only_for_allowlisted_users(env, db, rest):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def test_initial_purchase_intro_books_grants_and_seats_in_the_mapped_batch(env, db, rest, tel):
+def test_initial_purchase_intro_books_grants_and_stamps_the_mapped_batch_no_seat(env, db, rest, tel):
+    """O7 (2026-12-02): the store's actual price (59.99, Apple's .99 point) is
+    booked as is — never compared with the batch's web price (59.90) — the
+    batch is stamped for records, and no web seat is claimed."""
     out, expires = apple_pro_offer_purchase(db, rest)
-    assert "granted" in out["outcome"] and "seat_claimed" in out["outcome"]
+    assert "granted" in out["outcome"] and "seat_claimed" not in out["outcome"]
     (row,) = db.store_rows()
     assert row["provider"] == "apple" and row["status"] == "paid" and row["livemode"] is True
-    assert row["amount_sar"] == "19.90" and row["currency"] == "SAR"
+    assert row["amount_sar"] == "59.99" and row["currency"] == "SAR"
     assert row["store_transaction_id"] == "2000001"
     assert row["store_original_transaction_id"] == "2000001"
-    assert row["store_product_id"] == "rayhan_pro_monthly_offer"
+    assert row["store_product_id"] == "rayhan_pro_monthly"
     assert row["store_offer_ref"] == "intro" and row["store_period_type"] == "INTRO"
-    assert row["store_currency"] == "SAR" and Decimal(row["store_price_local"]) == Decimal("19.9")
+    assert row["store_currency"] == "SAR" and Decimal(row["store_price_local"]) == Decimal("59.99")
     assert row["initiated_by"] == "user" and row["period_start"] is None
-    assert row["promo_batch_id"] == "pro_t1_a"
-    assert row["intro_offer_terms"] == {"offer_sar": "19.90", "offer_months": 2, "store": True}
+    assert row["promo_batch_id"] == "pro_t2_a"
+    assert row["intro_offer_terms"] == {"offer_sar": "59.99", "offer_months": 2, "store": True}
     assert row["fulfilled_at"]
     # never a receipt, never a VAT split
     assert db.receipt_numbers_burnt == []
@@ -1031,53 +1030,88 @@ def test_initial_purchase_intro_books_grants_and_seats_in_the_mapped_batch(env, 
     sub = db.sub()
     assert sub["plan_id"] == "pro" and sub["source"] == "apple"
     assert abs(ps._parse_ts(sub["expires_at"]) - expires.replace(microsecond=0)) < timedelta(seconds=2)
-    assert sub["store_product_id"] == "rayhan_pro_monthly_offer"
+    assert sub["store_product_id"] == "rayhan_pro_monthly"
     assert sub["store_original_transaction_id"] == "2000001"
     assert sub["usage_reset_at"] == row["paid_at"]
-    # the seat, in the batch the store offer sells
-    (seat,) = db.live_seats()
-    assert seat["batch_id"] == "pro_t1_a" and seat["payment_id"] == row["payment_id"]
-    assert seat["price_sar"] == "19.90"
-    # call order: snapshot → grant → usage reset → claim
+    # O7: no seat, no seat RPC, no tier check
+    assert db.early_adopter_seats == []
+    assert not {"claim_early_adopter_seat", "promo_tier_used", "promo_quote",
+                "release_early_adopter_seat"} & set(db.calls)
+    # call order: snapshot → grant → usage reset
     order = [c for c in db.calls if c in ("stamp_payment_prior_snapshot", "grant_store_plan",
-                                          "stamp_usage_reset", "claim_early_adopter_seat")]
-    assert order == ["stamp_payment_prior_snapshot", "grant_store_plan", "stamp_usage_reset",
-                     "claim_early_adopter_seat"]
+                                          "stamp_usage_reset")]
+    assert order == ["stamp_payment_prior_snapshot", "grant_store_plan", "stamp_usage_reset"]
     (ev,) = db.tables["revenuecat_events"]
     assert ev["user_id"] == USER and ev["payment_id"] == row["payment_id"] and ev["processed_at"]
     assert "store.offer_ineligible" not in tel.names()
 
 
-def test_usd_price_is_booked_at_the_peg(env, db, rest):
+@pytest.mark.parametrize("product,plan,batch,price", [
+    ("rayhan_pro_plus_monthly", "pro_plus", "pro_plus_t1_a", 99.99),
+    ("rayhan_max_monthly", "max", "max_t2_c", 169.99),
+])
+def test_every_app_plan_intro_maps_to_its_batch_at_the_store_price(env, db, rest, product, plan,
+                                                                     batch, price):
     purchased = _now() - timedelta(minutes=1)
-    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
-        txn="1000001", purchased=purchased, expires=purchased + timedelta(days=30))})
-    webhook(db, rc_event("INITIAL_PURCHASE", purchased=purchased, price_local=24.99,
-                         currency="USD", price_usd=24.99))
+    expires = purchased + timedelta(days=30)
+    rest.body = rest_body({product: rest_sub(txn="5000001", purchased=purchased, expires=expires,
+                                             period="intro")})
+    out = webhook(db, rc_event("INITIAL_PURCHASE", txn="5000001", product=product, period="INTRO",
+                               purchased=purchased, expires=expires, price_local=price))
+    assert "granted" in out["outcome"]
     (row,) = db.store_rows()
-    assert row["amount_sar"] == "93.71"            # 24.99 × 3.75 = 93.7125 → half-up
-    assert row["store_currency"] == "USD"
+    assert row["plan_id"] == plan and row["promo_batch_id"] == batch
+    assert row["amount_sar"] == f"{price:.2f}"
+    assert row["intro_offer_terms"]["offer_sar"] == f"{price:.2f}"
+    assert db.sub()["plan_id"] == plan and db.sub()["store_product_id"] == product
+    assert db.early_adopter_seats == []
+
+
+def test_a_store_intro_never_takes_or_needs_a_web_seat(env, db, rest, tel):
+    """O7: the web batch is FULL and this user already used Pro Tier 2 on the
+    web — the store sold its intro anyway (Apple decides eligibility). The
+    purchase is booked and granted like any other; no seat, no warning."""
+    for b in db.promo_batches:
+        if b["batch_id"] == "pro_t2_a":
+            b["seat_limit"] = 0
+    web = {"payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "pro",
+           "amount_sar": "59.90", "status": "paid", "provider": "moyasar"}
+    db.tables["payment_transactions"].append(web)
+    db.early_adopter_seats.append({
+        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": web["payment_id"],
+        "claimed_at": _iso(_now() - timedelta(days=90)),
+        "promo_ends_at": _iso(_now() - timedelta(days=30)),
+        "released_at": _iso(_now() - timedelta(days=40)), "release_reason": "cancelled",
+        "over_capacity": False, "batch_id": "pro_t2_a", "plan_id": "pro",
+        "price_tier": 2, "price_sar": "59.90"})
+    seats_before = [dict(s) for s in db.early_adopter_seats]
+    out, _ = apple_pro_offer_purchase(db, rest)
+    assert "granted" in out["outcome"] and "offer_ineligible" not in out["outcome"]
+    row = db.store_rows()[0]
+    assert row["promo_batch_id"] == "pro_t2_a" and "offer_ineligible" not in row["intro_offer_terms"]
+    assert db.early_adopter_seats == seats_before
+    assert db.sub()["plan_id"] == "pro"
+    assert "store.offer_ineligible" not in tel.names()
 
 
 def test_renewal_books_a_new_row_moves_expiry_no_new_seat(env, db, rest):
     _, first_expiry = apple_pro_offer_purchase(db, rest)
-    seats_before = [dict(s) for s in db.early_adopter_seats]
     renewed_at = first_expiry - timedelta(hours=1)
     new_expiry = first_expiry + timedelta(days=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000002", purchased=renewed_at, expires=new_expiry, period="intro")})
     out = webhook(db, rc_event("RENEWAL", txn="2000002", otid="2000001",
-                               product="rayhan_pro_monthly_offer", period="INTRO",
-                               purchased=renewed_at, expires=new_expiry, price_local=19.9))
+                               product="rayhan_pro_monthly", period="INTRO",
+                               purchased=renewed_at, expires=new_expiry, price_local=59.99))
     assert "renewed" in out["outcome"]
     rows = sorted(db.store_rows(), key=lambda r: r["paid_at"])
     assert len(rows) == 2
     renewal = rows[1]
     assert renewal["initiated_by"] == "renewal"
     assert ps._parse_ts(renewal["period_start"]) == renewal_at_seconds(renewed_at)
-    assert renewal["promo_batch_id"] is None       # renewals never stamp / claim (web parity)
+    assert renewal["promo_batch_id"] is None       # renewals never stamp (web parity)
     assert abs(ps._parse_ts(db.sub()["expires_at"]) - new_expiry.replace(microsecond=0)) < timedelta(seconds=2)
-    assert db.early_adopter_seats == seats_before   # no new seat
+    assert db.early_adopter_seats == []
     assert db.receipt_numbers_burnt == []
 
 
@@ -1097,109 +1131,72 @@ def test_sandbox_purchase_is_ignored_outside_the_nonlive_allowlist(env, db, rest
     assert db.store_rows() == [] and db.sub() is None
 
 
-def test_sandbox_purchase_grants_without_a_seat_for_the_allowlist(env, db, rest):
+def test_sandbox_purchase_grants_for_the_allowlist(env, db, rest):
     _set_env(env, IAP_TEST_USER_IDS=USER)
     out, _ = apple_pro_offer_purchase(db, rest, sandbox=True, env_name="SANDBOX")
     assert "granted" in out["outcome"]
     (row,) = db.store_rows()
     assert row["livemode"] is False
-    assert row["promo_batch_id"] == "pro_t1_a"     # mapped for QA visibility…
-    assert db.live_seats() == []                   # …but a non-live sale never takes a seat
+    assert row["promo_batch_id"] == "pro_t2_a"     # mapped for QA visibility
+    assert db.early_adopter_seats == []
     assert db.sub()["plan_id"] == "pro"
-
-
-def test_ineligible_offer_grants_without_a_seat_and_alerts(env, db, rest, tel):
-    # This user already used Pro Tier 1 (a released pro_t1_a seat from a web purchase).
-    web = {"payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "pro",
-           "amount_sar": "19.90", "status": "paid", "provider": "moyasar"}
-    db.tables["payment_transactions"].append(web)
-    db.early_adopter_seats.append({
-        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": web["payment_id"],
-        "claimed_at": _iso(_now() - timedelta(days=90)),
-        "promo_ends_at": _iso(_now() - timedelta(days=30)),
-        "released_at": _iso(_now() - timedelta(days=40)), "release_reason": "cancelled",
-        "over_capacity": False, "batch_id": "pro_t1_a", "plan_id": "pro",
-        "price_tier": 1, "price_sar": "19.90"})
-    out, _ = apple_pro_offer_purchase(db, rest)
-    assert "granted" in out["outcome"] and "offer_ineligible" in out["outcome"]
-    row = db.store_rows()[0]
-    assert row["intro_offer_terms"]["offer_ineligible"] is True
-    assert db.live_seats() == [] and "claim_early_adopter_seat" not in db.calls
-    assert db.sub()["plan_id"] == "pro"            # they paid: the plan stands
-    warn = [f for lvl, name, f in tel.events if name == "store.offer_ineligible"]
-    # M3: ERROR, ids only — an alert keys on it
-    assert warn and warn[0]["payment_id"] == row["payment_id"]
-    assert lvl_of(tel, "store.offer_ineligible") == "error"
-    assert set(warn[0]) <= {"payment_id", "user_id", "batch_id", "provider"}
-    # a retry must not suddenly seat it
-    webhook(db, rc_event("INITIAL_PURCHASE", txn="2000001", product="rayhan_pro_monthly_offer",
-                         period="INTRO", price_local=19.9))
-    assert db.live_seats() == []
 
 
 def lvl_of(tel: _Recorder, name: str) -> Optional[str]:
     return next((lvl for lvl, n, _f in tel.events if n == name), None)
 
 
-def test_google_developer_offer_maps_by_offer_id(env, db, rest):
+@pytest.mark.parametrize("product,rest_key,offer,batch", [
+    ("pro:monthly", "pro", "pro-t2-a", "pro_t2_a"),
+    ("pro_plus:monthly", "pro_plus", "pro-plus-t1-a", "pro_plus_t1_a"),
+])
+def test_google_developer_offer_maps_by_offer_id(env, db, rest, product, rest_key, offer, batch):
     purchased = _now() - timedelta(minutes=1)
     expires = purchased + timedelta(days=30)
-    rest.body = rest_body({"pro": rest_sub(txn="GPA.1111-2222-3333-44444", store="play_store",
-                                           purchased=purchased, expires=expires, period="intro",
-                                           plan_identifier="monthly")})
+    rest.body = rest_body({rest_key: rest_sub(txn="GPA.1111-2222-3333-44444", store="play_store",
+                                              purchased=purchased, expires=expires, period="intro",
+                                              plan_identifier="monthly")})
     out = webhook(db, rc_event("INITIAL_PURCHASE", txn="GPA.1111-2222-3333-44444",
-                               otid="GPA.1111-2222-3333-44444", product="pro:monthly",
+                               otid="GPA.1111-2222-3333-44444", product=product,
                                store="PLAY_STORE", period="INTRO", purchased=purchased,
-                               expires=expires, price_local=19.9,
-                               offer_code="monthly:pro-t1-a"))
-    assert "seat_claimed" in out["outcome"]
+                               expires=expires, price_local=59.9,
+                               offer_code=f"monthly:{offer}"))
+    assert "granted" in out["outcome"] and "seat_claimed" not in out["outcome"]
     (row,) = db.store_rows()
-    assert row["store_product_id"] == "pro:monthly" and row["promo_batch_id"] == "pro_t1_a"
-    assert row["store_offer_ref"] == "pro-t1-a"
-    assert db.sub()["source"] == "google" and db.live_seats()[0]["batch_id"] == "pro_t1_a"
-
-
-def test_apple_promotional_without_an_offer_id_uses_the_quote(env, db, rest):
-    """Two live promotional offers on rayhan_max_monthly and no id in the event:
-    the batch the backend quoted this user (taken before the grant) wins."""
-    purchased = _now() - timedelta(minutes=1)
-    expires = purchased + timedelta(days=30)
-    # Max Tier 1 is used → the quote is max_t2_a.
-    db.early_adopter_seats.append({
-        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": None,
-        "claimed_at": _iso(_now() - timedelta(days=200)),
-        "promo_ends_at": _iso(_now() - timedelta(days=80)),
-        "released_at": _iso(_now() - timedelta(days=90)), "release_reason": "cancelled",
-        "over_capacity": False, "batch_id": "max_t1_a", "plan_id": "max",
-        "price_tier": 1, "price_sar": "149.90"})
-    rest.body = rest_body({"rayhan_max_monthly": rest_sub(
-        txn="3000001", purchased=purchased, expires=expires, period="promotional")})
-    webhook(db, rc_event("INITIAL_PURCHASE", txn="3000001", otid="3000001",
-                         product="rayhan_max_monthly", period="PROMOTIONAL",
-                         purchased=purchased, expires=expires, price_local=189.9))
-    (row,) = db.store_rows()
-    assert row["promo_batch_id"] == "max_t2_a" and row["store_offer_ref"] == "max_t2_a"
-    assert db.live_seats()[0]["batch_id"] == "max_t2_a"
+    assert row["store_product_id"] == product and row["promo_batch_id"] == batch
+    assert row["store_offer_ref"] == offer
+    assert db.sub()["source"] == "google" and db.early_adopter_seats == []
 
 
 def test_late_webhook_maps_to_the_batch_on_sale_at_purchase_time(env, db, rest):
-    """Rollover (O4): pro_t1_a's rows retired an hour ago, pro_t1_b live now. A
-    purchase made before the rollover still maps to pro_t1_a."""
+    """Rollover (O4/O7): the Max intro moved max_t2_c → max_t2_b an hour ago. A
+    purchase made before the change still maps to max_t2_c."""
     rollover = _now() - timedelta(hours=1)
     for r in db.tables["store_offer_batches"]:
-        if r["batch_id"] == "pro_t1_a" and r["store"] == "apple":
+        if r["batch_id"] == "max_t2_c" and r["store"] == "apple":
             r["valid_to"] = _iso(rollover)
     db.tables["store_offer_batches"].append(
-        {"id": 99, "store": "apple", "product_id": "rayhan_pro_monthly_offer",
-         "offer_kind": "intro", "offer_ref": "intro", "batch_id": "pro_t1_b",
+        {"id": 99, "store": "apple", "product_id": "rayhan_max_monthly",
+         "offer_kind": "intro", "offer_ref": "intro", "batch_id": "max_t2_b",
          "valid_from": _iso(rollover), "valid_to": None})
     purchased = _now() - timedelta(hours=2)
     expires = purchased + timedelta(days=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_max_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro")})
-    webhook(db, rc_event("INITIAL_PURCHASE", txn="2000001", product="rayhan_pro_monthly_offer",
-                         period="INTRO", purchased=purchased, expires=expires, price_local=19.9))
-    assert db.store_rows()[0]["promo_batch_id"] == "pro_t1_a"
+    webhook(db, rc_event("INITIAL_PURCHASE", txn="2000001", product="rayhan_max_monthly",
+                         period="INTRO", purchased=purchased, expires=expires, price_local=169.99))
+    assert db.store_rows()[0]["promo_batch_id"] == "max_t2_c"
+
+
+def test_usd_price_is_booked_at_the_peg(env, db, rest):
+    purchased = _now() - timedelta(minutes=1)
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
+        txn="1000001", purchased=purchased, expires=purchased + timedelta(days=30))})
+    webhook(db, rc_event("INITIAL_PURCHASE", purchased=purchased, price_local=24.99,
+                         currency="USD", price_usd=24.99))
+    (row,) = db.store_rows()
+    assert row["amount_sar"] == "93.71"            # 24.99 × 3.75 = 93.7125 → half-up
+    assert row["store_currency"] == "USD"
 
 
 def test_basic_non_renewing_purchase_uses_grant_plan_with_the_store_source(env, db, rest):
@@ -1219,7 +1216,7 @@ def test_basic_non_renewing_purchase_uses_grant_plan_with_the_store_source(env, 
     assert sub["plan_id"] == "basic" and sub["source"] == "apple"
     assert sub["store_product_id"] == "rayhan_basic_7d"
     assert ps._parse_ts(sub["expires_at"]) > _now() + timedelta(days=6)
-    assert db.live_seats() == []
+    assert db.early_adopter_seats == []
 
 
 def test_store_purchase_never_downgrades_a_running_higher_plan(env, db, rest, tel):
@@ -1245,31 +1242,34 @@ def test_store_purchase_never_downgrades_a_running_higher_plan(env, db, rest, te
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def test_refund_marks_refunded_ends_the_plan_and_releases_the_seat(env, db, rest):
+def test_refund_marks_refunded_and_ends_the_plan_touching_no_seat(env, db, rest):
     _, expires = apple_pro_offer_purchase(db, rest)
-    assert len(db.live_seats()) == 1
+    # a web seat the user still holds from before must survive the store refund (O7)
+    web_seat = {"seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": None,
+                "claimed_at": _iso(_now() - timedelta(days=10)),
+                "promo_ends_at": _iso(_now() + timedelta(days=50)),
+                "released_at": None, "release_reason": None, "over_capacity": False,
+                "batch_id": "pro_t2_a", "plan_id": "pro", "price_tier": 2, "price_sar": "59.90"}
+    db.early_adopter_seats.append(web_seat)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro",
         refunded=_now())})
-    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
                                period="INTRO", purchased=purchased, expires=expires,
-                               price_local=-19.9, price_usd=-5.31,
+                               price_local=-59.99, price_usd=-16.0,
                                cancel_reason="CUSTOMER_SUPPORT"))
-    assert "refunded" in out["outcome"]
+    assert "refunded" in out["outcome"] and "seat_released" not in out["outcome"]
     (row,) = db.store_rows()
-    assert row["status"] == "refunded" and row["refunded_amount_sar"] == "19.90" and row["revoked_at"]
+    assert row["status"] == "refunded" and row["refunded_amount_sar"] == "59.99" and row["revoked_at"]
     assert ps._parse_ts(db.sub()["expires_at"]) <= _now()
-    assert db.live_seats() == []
-    released = [s for s in db.early_adopter_seats if s["payment_id"] == row["payment_id"]]
-    assert released[0]["release_reason"] == "refund"
-    # pricing v2 §1.4-7: a refunded purchase never used its tier
-    assert db._tier_used(USER, "pro", 1) is False
+    assert db.early_adopter_seats == [web_seat] and web_seat["released_at"] is None
+    assert "release_early_adopter_seat" not in db.calls
     assert db.receipt_numbers_burnt == []
     # a redelivery changes nothing
-    webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
-                         price_local=-19.9, cancel_reason="CUSTOMER_SUPPORT"))
-    assert [s["release_reason"] for s in db.early_adopter_seats] == ["refund"]
+    webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
+                         price_local=-59.99, cancel_reason="CUSTOMER_SUPPORT"))
+    assert db.store_rows()[0]["status"] == "refunded" and web_seat["released_at"] is None
 
 
 def test_refund_without_rest_confirmation_changes_nothing(env, db, rest, tel):
@@ -1277,15 +1277,15 @@ def test_refund_without_rest_confirmation_changes_nothing(env, db, rest, tel):
     RevenueCat stops; the next reconcile applies it once REST shows it."""
     _, expires = apple_pro_offer_purchase(db, rest)
     before = (dict(db.store_rows()[0]), dict(db.sub()), [dict(x) for x in db.early_adopter_seats])
-    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
-                               price_local=-19.9, price_usd=-5.31,
+    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
+                               price_local=-59.99, price_usd=-16.0,
                                cancel_reason="CUSTOMER_SUPPORT"))
     assert out["status"] == "ok" and out["outcome"] == "refund_unconfirmed"
     assert (db.store_rows()[0], db.sub(), db.early_adopter_seats) == before
     assert lvl_of(tel, "store.refund_unconfirmed") == "warning"
     # REST catches up → the next reconcile (here app-sync's) applies it
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro", refunded=_now())})
     run(sps.reconcile(db, user_id=USER, subscriber=rest.body, via="app_sync"))
     assert db.store_rows()[0]["status"] == "refunded"
@@ -1297,16 +1297,16 @@ def test_refund_reversed_regrants_from_rest(env, db, rest, tel):
     the product active again, so the row is paid again and the plan re-granted."""
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro", refunded=_now())})
-    webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
-                         price_local=-19.9, cancel_reason="CUSTOMER_SUPPORT"))
+    webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
+                         price_local=-59.99, cancel_reason="CUSTOMER_SUPPORT"))
     assert db.store_rows()[0]["status"] == "refunded"
     assert ps._parse_ts(db.sub()["expires_at"]) <= _now()
 
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro")})
-    out = webhook(db, rc_event("REFUND_REVERSED", txn="2000001", product="rayhan_pro_monthly_offer"))
+    out = webhook(db, rc_event("REFUND_REVERSED", txn="2000001", product="rayhan_pro_monthly"))
     assert "refund_reversed" in out["outcome"] and "granted" in out["outcome"]
     (row,) = db.store_rows()
     assert row["status"] == "paid" and row["refunded_amount_sar"] is None and row["revoked_at"] is None
@@ -1346,60 +1346,59 @@ def test_basic_refund_needs_the_non_subscriptions_refunded_at(env, db, rest):
     assert ps._parse_ts(db.sub()["expires_at"]) <= _now()
 
 
-def test_auto_renew_off_releases_cancelled_and_uncancellation_restores(env, db, rest):
+def test_auto_renew_off_and_uncancellation_flip_the_flag_only(env, db, rest):
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
     off_at = _now() - timedelta(seconds=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro",
         unsubscribed=off_at)})
-    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
                                cancel_reason="UNSUBSCRIBE", purchased=purchased, expires=expires))
     assert "renewal_cancelled" in out["outcome"]
     sub = db.sub()
     assert sub["renewal_cancelled_at"] and ps._parse_ts(sub["expires_at"]) > _now()   # access stays
-    assert db.live_seats() == []
-    assert db.early_adopter_seats[0]["release_reason"] == "cancelled"
+    assert db.early_adopter_seats == []            # O7: no seat to release
     assert db.store_rows()[0]["status"] == "paid"
 
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro")})
-    out = webhook(db, rc_event("UNCANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("UNCANCELLATION", txn="2000001", product="rayhan_pro_monthly",
                                purchased=purchased, expires=expires))
     assert "renewal_restored" in out["outcome"]
     assert db.sub()["renewal_cancelled_at"] is None
-    (seat,) = db.live_seats()
-    assert seat["batch_id"] == "pro_t1_a"
+    assert db.early_adopter_seats == []
+    assert not {"release_early_adopter_seat", "restore_early_adopter_seat"} & set(db.calls)
 
 
 def test_out_of_order_cancellation_after_uncancellation_follows_rest(env, db, rest):
     """A stale CANCELLATION delivered after the UNCANCELLATION: REST says
     auto-renew is ON, so nothing is cancelled (research §D4: no order)."""
     _, expires = apple_pro_offer_purchase(db, rest)
-    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
                                cancel_reason="UNSUBSCRIBE"))
     assert "renewal_cancelled" not in out["outcome"]
-    assert db.sub()["renewal_cancelled_at"] is None and len(db.live_seats()) == 1
+    assert db.sub()["renewal_cancelled_at"] is None
 
 
 def test_billing_error_cancellation_is_not_an_opt_out(env, db, rest):
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro",
         unsubscribed=_now(), billing=_now())})
-    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("CANCELLATION", txn="2000001", product="rayhan_pro_monthly",
                                cancel_reason="BILLING_ERROR"))
     assert "renewal_cancelled" not in out["outcome"] and "billing_issue" in out["outcome"]
-    assert db.sub()["renewal_cancelled_at"] is None and len(db.live_seats()) == 1
+    assert db.sub()["renewal_cancelled_at"] is None
 
 
 def test_billing_issue_sets_the_flag_and_a_renewal_clears_it(env, db, rest):
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro", billing=_now())})
-    out = webhook(db, rc_event("BILLING_ISSUE", txn="2000001", product="rayhan_pro_monthly_offer"))
+    out = webhook(db, rc_event("BILLING_ISSUE", txn="2000001", product="rayhan_pro_monthly"))
     assert "billing_issue" in out["outcome"]
     assert db.sub()["store_billing_issue_at"]
     state = run(sps.subscription_service.get_subscription(db, USER))
@@ -1407,10 +1406,10 @@ def test_billing_issue_sets_the_flag_and_a_renewal_clears_it(env, db, rest):
 
     renewed_at = expires - timedelta(hours=1)
     new_expiry = expires + timedelta(days=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000002", purchased=renewed_at, expires=new_expiry)})
     webhook(db, rc_event("RENEWAL", txn="2000002", otid="2000001",
-                         product="rayhan_pro_monthly_offer", purchased=renewed_at,
+                         product="rayhan_pro_monthly", purchased=renewed_at,
                          expires=new_expiry))
     assert db.sub()["store_billing_issue_at"] is None
 
@@ -1419,9 +1418,9 @@ def test_expiration_shortens_only_the_matching_chain(env, db, rest):
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
     ended = _now() - timedelta(minutes=5)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=ended, period="intro")})
-    out = webhook(db, rc_event("EXPIRATION", txn="2000001", product="rayhan_pro_monthly_offer",
+    out = webhook(db, rc_event("EXPIRATION", txn="2000001", product="rayhan_pro_monthly",
                                expiration_reason="UNSUBSCRIBE"))
     assert "expired" in out["outcome"]
     assert ps._parse_ts(db.sub()["expires_at"]) <= _now()
@@ -1430,7 +1429,7 @@ def test_expiration_shortens_only_the_matching_chain(env, db, rest):
     # old store chain must not touch the web plan.
     web_expiry = _iso(_now() + timedelta(days=25))
     db.sub().update({"plan_id": "pro", "source": "payment", "expires_at": web_expiry})
-    webhook(db, rc_event("EXPIRATION", txn="2000001", product="rayhan_pro_monthly_offer"))
+    webhook(db, rc_event("EXPIRATION", txn="2000001", product="rayhan_pro_monthly"))
     assert db.sub()["expires_at"] == web_expiry
 
 
@@ -1440,13 +1439,13 @@ def test_state_event_for_another_chain_changes_nothing(env, db, rest):
     must not cancel the running chain."""
     _, expires = apple_pro_offer_purchase(db, rest)
     purchased = ps._parse_ts(db.store_rows()[0]["paid_at"])
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro",
         unsubscribed=_now())})
     out = webhook(db, rc_event("CANCELLATION", txn="2000001", otid="OTHER-CHAIN",
-                               product="rayhan_pro_monthly_offer", cancel_reason="UNSUBSCRIBE"))
+                               product="rayhan_pro_monthly", cancel_reason="UNSUBSCRIBE"))
     assert "renewal_cancelled" not in out["outcome"]
-    assert db.sub()["renewal_cancelled_at"] is None and len(db.live_seats()) == 1
+    assert db.sub()["renewal_cancelled_at"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1635,99 +1634,54 @@ def offers(db, monkeypatch, store="apple", intro_eligible: Optional[str] = None)
                                supabase=db))
     payload = json.loads(model.model_dump_json())
     assert not (_all_keys(payload) & FORBIDDEN_KEYS), _all_keys(payload) & FORBIDDEN_KEYS
-    assert set(payload) == {"enabled", "managed_by", "current_plan", "pro", "max", "basic",
-                            "prompt", "ends_web_plan"}
+    assert set(payload) == {"enabled", "managed_by", "current_plan", "pro", "pro_plus", "max",
+                            "basic", "prompt", "ends_web_plan"}
+    # O7: app offers are uncapped — never «المقاعد محدودة»
+    assert not any((payload.get(k) or {}).get("limited_seats") for k in ("pro", "pro_plus", "max", "basic"))
     return payload
 
 
-ALL_APPLE_SUBS = "rayhan_pro_monthly,rayhan_pro_monthly_offer,rayhan_max_monthly"
+ALL_APPLE_SUBS = "rayhan_pro_monthly,rayhan_pro_plus_monthly,rayhan_max_monthly"
 
 
-def test_offers_apple_intro_eligible_lawyer_gets_the_offer_product_intro(env, db, monkeypatch):
+def _intro(product, months=2):
+    return {"product_id": product, "purchase": "intro", "offer_ref": None,
+            "intro_eligibility_jws": None, "offer_months": months, "limited_seats": False}
+
+
+def _regular(product):
+    return {"product_id": product, "purchase": "regular", "offer_ref": None,
+            "intro_eligibility_jws": None, "offer_months": None, "limited_seats": False}
+
+
+def test_offers_apple_intro_eligible_gets_every_plan_intro(env, db, monkeypatch):
     out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
     assert out["enabled"] is True and out["managed_by"] is None and out["current_plan"] is None
-    assert out["pro"] == {"product_id": "rayhan_pro_monthly_offer", "purchase": "intro",
-                          "offer_ref": None, "intro_eligibility_jws": None, "offer_months": 2,
-                          "limited_seats": True}
-    # Max Tier 1 is rayhan_max_monthly's own intro
-    assert out["max"] == {"product_id": "rayhan_max_monthly", "purchase": "intro",
-                          "offer_ref": None, "intro_eligibility_jws": None,
-                          "offer_months": 4, "limited_seats": True}
-    assert out["basic"] == {"product_id": "rayhan_basic_7d", "purchase": "regular",
-                            "offer_ref": None, "intro_eligibility_jws": None,
-                            "offer_months": None, "limited_seats": False}
+    assert out["pro"] == _intro("rayhan_pro_monthly")
+    assert out["pro_plus"] == _intro("rayhan_pro_plus_monthly")
+    assert out["max"] == _intro("rayhan_max_monthly")
+    assert out["basic"] == _regular("rayhan_basic_7d")
     assert out["prompt"] is None and out["ends_web_plan"] is False
 
 
-def test_offers_apple_not_intro_eligible_gets_the_promotional_offer(env, db, monkeypatch):
+def test_offers_apple_not_intro_eligible_gets_regular_never_promotional(env, db, monkeypatch):
     out = offers(db, monkeypatch, "apple", None)
-    assert out["pro"]["purchase"] == "promotional"
-    assert out["pro"]["product_id"] == "rayhan_pro_monthly_offer"
-    assert out["pro"]["offer_ref"] == "pro_t1_a" and out["pro"]["limited_seats"] is True
-    assert out["max"] == {"product_id": "rayhan_max_monthly", "purchase": "promotional",
-                          "offer_ref": "max_t1_a", "intro_eligibility_jws": None,
-                          "offer_months": 4, "limited_seats": True}
+    assert out["pro"] == _regular("rayhan_pro_monthly")
+    assert out["pro_plus"] == _regular("rayhan_pro_plus_monthly")
+    assert out["max"] == _regular("rayhan_max_monthly")
+    # only the products the device reports as eligible get the intro
+    out = offers(db, monkeypatch, "apple", "rayhan_max_monthly")
+    assert out["pro"]["purchase"] == "regular" and out["max"] == _intro("rayhan_max_monthly")
 
 
-def _used_max_tier_1(db) -> None:
-    """Max Tier 1 already used (e.g. on the web) → promo_quote(max) = max_t2_a."""
-    db.early_adopter_seats.append({
-        "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": None,
-        "claimed_at": _iso(_now() - timedelta(days=200)),
-        "promo_ends_at": _iso(_now() - timedelta(days=80)),
-        "released_at": _iso(_now() - timedelta(days=90)), "release_reason": "cancelled",
-        "over_capacity": False, "batch_id": "max_t1_a", "plan_id": "max",
-        "price_tier": 1, "price_sar": "149.90"})
-
-
-def test_offers_apple_new_user_with_a_quote_lacking_an_intro_gets_the_product_intro(
-        env, db, monkeypatch, tel):
-    """New to the group + Max Tier 2 quote (no intro of its own): Apple would
-    refuse a promotional offer (no prior subscription), and a plain buy gets
-    rayhan_max_monthly's intro (Max Tier 1) anyway — say so, and log the leak."""
-    _used_max_tier_1(db)
-    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
-    assert out["max"] == {"product_id": "rayhan_max_monthly", "purchase": "intro",
-                          "offer_ref": None, "intro_eligibility_jws": None,
-                          "offer_months": 4, "limited_seats": True}
-    leak = [f for _lvl, name, f in tel.events if name == "store.intro_leak_possible"]
-    assert leak and leak[0]["plan_id"] == "max" and leak[0]["product_id"] == "rayhan_max_monthly"
-
-
-def test_offers_apple_returning_user_with_the_same_quote_gets_promotional(env, db, monkeypatch, tel):
-    _used_max_tier_1(db)
-    out = offers(db, monkeypatch, "apple", None)
-    assert out["max"] == {"product_id": "rayhan_max_monthly", "purchase": "promotional",
-                          "offer_ref": "max_t2_a", "intro_eligibility_jws": None,
-                          "offer_months": 3, "limited_seats": True}
-    assert "store.intro_leak_possible" not in tel.names()
-
-
-def test_offers_apple_new_user_intro_without_a_mapping_says_nothing_about_seats(env, db, monkeypatch):
-    """The main product has no live intro mapping (retired by a rollover):
-    still `intro` (Apple decides), but no months and no «المقاعد محدودة»."""
-    _used_max_tier_1(db)
-    for r in db.tables["store_offer_batches"]:
-        if r["store"] == "apple" and r["product_id"] == "rayhan_max_monthly" and r["offer_kind"] == "intro":
-            r["valid_to"] = _iso(_now() - timedelta(minutes=1))
-    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
-    assert out["max"] == {"product_id": "rayhan_max_monthly", "purchase": "intro",
-                          "offer_ref": None, "intro_eligibility_jws": None,
-                          "offer_months": None, "limited_seats": False}
-
-
-def test_offers_google_gets_the_developer_offer(env, db, monkeypatch):
-    out = offers(db, monkeypatch, "google", "rayhan_pro_monthly_offer")   # ignored on Android
-    assert out["pro"] == {"product_id": "pro:monthly", "purchase": "developer_offer",
-                          "offer_ref": "pro-t1-a", "intro_eligibility_jws": None,
-                          "offer_months": 2, "limited_seats": True}
-    assert out["max"]["offer_ref"] == "max-t1-a"
-    assert out["basic"]["product_id"] == "basic_7d"
-
-
-def _no_pro_quote(db) -> None:
-    """An individual who already used Pro Tier 2 → promo_quote(pro) is empty."""
+def test_offers_ignore_web_seats_tiers_and_profession(env, db, monkeypatch):
+    """O7: every web batch FULL or disabled, the user an individual who already
+    used Pro Tier 2 on the web — the app intro is offered all the same."""
     db.tables["users"][0]["profession_first_group"] = "individual"
+    db.tables["users"][0]["profession_group"] = "individual"
+    for b in db.promo_batches:
+        b["seat_limit"] = 0
+        b["enabled"] = False
     db.early_adopter_seats.append({
         "seat_id": str(uuid.uuid4()), "user_id": USER, "payment_id": None,
         "claimed_at": _iso(_now() - timedelta(days=200)),
@@ -1735,50 +1689,48 @@ def _no_pro_quote(db) -> None:
         "released_at": _iso(_now() - timedelta(days=150)), "release_reason": "cancelled",
         "over_capacity": False, "batch_id": "pro_t2_a", "plan_id": "pro",
         "price_tier": 2, "price_sar": "59.90"})
-
-
-def test_offers_no_quote_new_apple_user_gets_the_product_intro_and_logs_the_leak(
-        env, db, monkeypatch, tel):
-    """No quote, but the device is new to the group: Apple will charge
-    rayhan_pro_monthly's intro (Pro Tier 2, 2 months) on a plain buy — the
-    screen says so (the accepted leak, spec §2.4)."""
-    _no_pro_quote(db)
     out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
-    assert out["pro"] == {"product_id": "rayhan_pro_monthly", "purchase": "intro",
-                          "offer_ref": None, "intro_eligibility_jws": None, "offer_months": 2,
-                          "limited_seats": True}
-    leak = [f for _lvl, name, f in tel.events if name == "store.intro_leak_possible"]
-    assert leak and leak[0]["plan_id"] == "pro" and leak[0]["product_id"] == "rayhan_pro_monthly"
+    assert out["pro"] == _intro("rayhan_pro_monthly")
+    assert out["pro_plus"] == _intro("rayhan_pro_plus_monthly")
+    assert out["max"] == _intro("rayhan_max_monthly")
+    assert "promo_quote" not in db.calls and "promo_tier_used" not in db.calls
 
 
-def test_offers_no_quote_returning_apple_user_gets_regular(env, db, monkeypatch, tel):
-    _no_pro_quote(db)
-    out = offers(db, monkeypatch, "apple", None)
-    assert out["pro"] == {"product_id": "rayhan_pro_monthly", "purchase": "regular",
-                          "offer_ref": None, "intro_eligibility_jws": None, "offer_months": None,
-                          "limited_seats": False}
-    assert "store.intro_leak_possible" not in tel.names()
-
-
-def test_offers_no_quote_new_apple_user_without_a_live_intro_gets_regular(env, db, monkeypatch, tel):
-    _no_pro_quote(db)
+def test_offers_apple_intro_without_a_live_mapping_is_regular(env, db, monkeypatch):
     for r in db.tables["store_offer_batches"]:
-        if r["store"] == "apple" and r["product_id"] == "rayhan_pro_monthly" and r["offer_kind"] == "intro":
+        if r["store"] == "apple" and r["product_id"] == "rayhan_max_monthly":
             r["valid_to"] = _iso(_now() - timedelta(minutes=1))
     out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
-    assert out["pro"]["purchase"] == "regular" and out["pro"]["offer_months"] is None
-    assert out["pro"]["limited_seats"] is False
-    assert "store.intro_leak_possible" not in tel.names()
+    assert out["max"] == _regular("rayhan_max_monthly")
+    assert out["pro"] == _intro("rayhan_pro_monthly")
+
+
+def test_offers_google_gets_the_developer_offer_until_a_first_play_subscription(env, db, monkeypatch):
+    out = offers(db, monkeypatch, "google", "rayhan_pro_monthly")   # ignored on Android
+    assert out["pro"] == {"product_id": "pro:monthly", "purchase": "developer_offer",
+                          "offer_ref": "pro-t2-a", "intro_eligibility_jws": None,
+                          "offer_months": 2, "limited_seats": False}
+    assert out["pro_plus"]["offer_ref"] == "pro-plus-t1-a"
+    assert out["max"]["offer_ref"] == "max-t2-c"
+    assert out["basic"]["product_id"] == "basic_7d"
+    # one discounted start per user on Play (Apple's once-per-group rule): after
+    # any Play subscription, every plan is regular
+    db.tables["payment_transactions"].append({
+        "payment_id": str(uuid.uuid4()), "user_id": USER, "plan_id": "pro", "provider": "google",
+        "status": "paid", "amount_sar": "59.90", "store_transaction_id": "GPA.9"})
+    out = offers(db, monkeypatch, "google", None)
+    assert out["pro"] == _regular("pro:monthly")
+    assert out["pro_plus"] == _regular("pro_plus:monthly") and out["max"] == _regular("max:monthly")
 
 
 def test_offers_billed_by_the_other_store_are_all_null(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
         "user_id": USER, "plan_id": "pro", "source": "google",
         "expires_at": _iso(_now() + timedelta(days=10)), "renewal_cancelled_at": None})
-    out = offers(db, monkeypatch, "apple", "rayhan_pro_monthly_offer")
+    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
     assert out["enabled"] is True and out["managed_by"] == "google" and out["current_plan"] == "pro"
-    assert out["pro"] is None and out["max"] is None and out["basic"] is None
-    assert out["ends_web_plan"] is False
+    assert out["pro"] is None and out["pro_plus"] is None and out["max"] is None
+    assert out["basic"] is None and out["ends_web_plan"] is False
 
 
 def test_offers_disabled_flag(env, db, monkeypatch):
@@ -1786,19 +1738,20 @@ def test_offers_disabled_flag(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
         "user_id": USER, "plan_id": "pro", "source": "payment",
         "expires_at": _iso(_now() + timedelta(days=10)), "renewal_cancelled_at": None})
-    out = offers(db, monkeypatch, "apple", "rayhan_pro_monthly_offer")
+    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
     assert out == {"enabled": False, "managed_by": "moyasar", "current_plan": "pro",
-                   "pro": None, "max": None, "basic": None, "prompt": None,
+                   "pro": None, "pro_plus": None, "max": None, "basic": None, "prompt": None,
                    "ends_web_plan": False}
 
 
 def test_offers_same_store_plan_and_downgrades_are_not_offered(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
-        "user_id": USER, "plan_id": "pro", "source": "apple",
+        "user_id": USER, "plan_id": "pro_plus", "source": "apple",
         "expires_at": _iso(_now() + timedelta(days=10)), "renewal_cancelled_at": None})
     out = offers(db, monkeypatch, "apple", None)
     assert out["managed_by"] == "apple"
-    assert out["pro"] is None and out["basic"] is None     # on it / a downgrade
+    assert out["pro"] is None and out["basic"] is None          # downgrades
+    assert out["pro_plus"] is None                              # already on it with this store
     assert out["max"]["product_id"] == "rayhan_max_monthly"
 
 
@@ -1806,19 +1759,24 @@ def test_offers_web_subscriber_sees_ends_web_plan(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
         "user_id": USER, "plan_id": "pro", "source": "payment",
         "expires_at": _iso(_now() + timedelta(days=10)), "renewal_cancelled_at": None})
-    out = offers(db, monkeypatch, "apple", None)
+    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
     assert out["managed_by"] == "moyasar" and out["ends_web_plan"] is True
-    assert out["pro"]["purchase"] == "regular"     # promo_quote: already on pro → no quote
-    assert out["max"] is not None and out["basic"] is None
+    # web Pro → the app's Pro is offered (to move billing to the store), with
+    # Apple's intro when the device is new to the group
+    assert out["pro"] == _intro("rayhan_pro_monthly")
+    assert out["pro_plus"] is not None and out["max"] is not None and out["basic"] is None
 
 
 def test_offers_basic_ended_prompt(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
         "user_id": USER, "plan_id": "basic", "source": "payment",
         "expires_at": _iso(_now() - timedelta(hours=3)), "renewal_cancelled_at": None})
-    out = offers(db, monkeypatch, "apple", "rayhan_pro_monthly_offer")
+    out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
     assert out["prompt"] == "basic_ended" and out["current_plan"] is None
     assert out["pro"]["purchase"] == "intro"
+    # no discounted offer for this device → no prompt
+    out = offers(db, monkeypatch, "apple", None)
+    assert out["prompt"] is None
 
 
 def test_offers_reject_an_unknown_store(env, db, monkeypatch):
@@ -1921,7 +1879,7 @@ def test_redis_down_proceeds_unlocked(env, db, rest, caplog):
 def test_app_sync_books_and_grants_from_rest(env, db, rest, monkeypatch):
     purchased = _now() - timedelta(minutes=3)
     expires = purchased + timedelta(days=30)
-    rest.body = rest_body({"rayhan_pro_monthly_offer": rest_sub(
+    rest.body = rest_body({"rayhan_pro_monthly": rest_sub(
         txn="2000001", purchased=purchased, expires=expires, period="intro")})
     state = _sync(db, monkeypatch)
     assert rest.calls == [PURCHASES_ID]           # the caller's OWN opaque id (M1)
@@ -1930,18 +1888,19 @@ def test_app_sync_books_and_grants_from_rest(env, db, rest, monkeypatch):
     assert state["cancellable"] is False
     (row,) = db.store_rows()
     assert row["raw_payload"]["amount_source"] == "rest_estimate"
-    assert row["amount_sar"] == "19.90"            # the mapped batch's price (no REST price)
+    assert row["amount_sar"] == "59.90"            # estimate: the mapped batch's web price
     assert row["intro_offer_terms"]["amount_source"] == "rest_estimate"
-    assert row["promo_batch_id"] == "pro_t1_a" and len(db.live_seats()) == 1
+    assert row["promo_batch_id"] == "pro_t2_a" and db.early_adopter_seats == []
     # idempotent: a second sync books nothing more
     _sync(db, monkeypatch)
-    assert len(db.store_rows()) == 1 and len(db.live_seats()) == 1
-    # a later webhook for the SAME transaction corrects the amount
-    webhook(db, rc_event("INITIAL_PURCHASE", txn="2000001", product="rayhan_pro_monthly_offer",
+    assert len(db.store_rows()) == 1 and db.early_adopter_seats == []
+    # a later webhook for the SAME transaction corrects the amount to what
+    # Apple charged (59.99) — accepted as is (O7)
+    webhook(db, rc_event("INITIAL_PURCHASE", txn="2000001", product="rayhan_pro_monthly",
                          period="INTRO", purchased=purchased, expires=expires,
-                         price_local=19.9))
+                         price_local=59.99))
     (row,) = db.store_rows()
-    assert row["raw_payload"]["amount_source"] == "event" and row["amount_sar"] == "19.90"
+    assert row["raw_payload"]["amount_source"] == "event" and row["amount_sar"] == "59.99"
     assert "amount_source" not in row["intro_offer_terms"]
 
 

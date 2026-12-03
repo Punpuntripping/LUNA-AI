@@ -16,6 +16,9 @@ Owner rules, 2026-11-16 (``.claude/plans/ocr_page_budget.md`` §2):
       run of ⌊N/5⌋ pages centred in the pages between the first and last blocks
       (so it can never repeat either), and its last ⌊N/5⌋ pages. Small N
       degenerates to "the first N pages".
+* D7  (owner, 2026-12-01) On the free plan a file yields at most
+      ``FREE_MAX_FILE_PAGES`` pages IN ALL — OCR and the PDF's text layer
+      together (the reader enforces the text-layer side, ``big_file.py``).
 
 Pure — no I/O. The quota gate, the OCR runner and the composer preview
 (``frontend/lib/ocr-budget.ts``, a mirror) all follow this one rule. Change the
@@ -33,6 +36,10 @@ PER_FILE_NUM, PER_FILE_DEN = 2, 3
 EXPIRY_GRACE = timedelta(days=7)
 #: D6 — the middle and last blocks are each ⌊N / EDGE_DIVISOR⌋ pages (20%).
 EDGE_DIVISOR = 5
+#: D7 — the most pages one file yields on the free plan, OCR + text layer.
+FREE_MAX_FILE_PAGES = 10
+#: Plans that carry the D7 cap (the expired→free fallback resolves to "free").
+_CAPPED_PLANS = frozenset({"free"})
 
 
 @dataclass(frozen=True)
@@ -41,11 +48,15 @@ class OcrBudget:
 
     ``total`` None = unlimited (``dev``); 0 = OCR not in the plan.
     ``per_file_cap`` None = no per-file cap (unlimited plan, or D3).
+    ``max_file_pages`` D7 — pages one file may yield in all, OCR and text
+    layer together. None = no plan cap (the reader's own
+    ``TEXT_LAYER_MAX_PAGES`` still applies).
     """
 
     total: int | None
     used: int
     per_file_cap: int | None
+    max_file_pages: int | None = None
 
     @property
     def remaining(self) -> int | None:
@@ -122,7 +133,11 @@ def budget_from_state(state: Mapping[str, Any], *, now: datetime | None = None) 
         is_expired=bool(state.get("is_expired")),
         now=now,
     )
-    return OcrBudget(total=total, used=used, per_file_cap=cap)
+    plan = state.get("effective_plan_id") or state.get("plan_id")
+    return OcrBudget(
+        total=total, used=used, per_file_cap=cap,
+        max_file_pages=FREE_MAX_FILE_PAGES if plan in _CAPPED_PLANS else None,
+    )
 
 
 def pick_pages(total_pages: int | None, n: int) -> tuple[int, ...]:
@@ -159,7 +174,7 @@ def _clean_total(value: Any) -> int | None:
 
 
 def plan_files(files: Sequence[tuple[str, Any]], budget: OcrBudget) -> list[FilePlan]:
-    """D4 + D5 + D6 for one message's files, returned in input order.
+    """D4 + D5 + D6 + D7 for one message's files, returned in input order.
 
     ``files``: ``(item_id, page_count)``; page_count None/0 = unknown. Files are
     served smallest first; unknown-length files go last, since they may be large.
@@ -173,7 +188,9 @@ def plan_files(files: Sequence[tuple[str, Any]], budget: OcrBudget) -> list[File
     plans: list[FilePlan | None] = [None] * len(files)
     for i in order:
         item_id, total = files[i][0], totals[i]
-        limit = _min_or_none(budget.per_file_cap, remaining)
+        limit = _min_or_none(
+            _min_or_none(budget.per_file_cap, budget.max_file_pages), remaining,
+        )
         if limit is None and total is None:
             plans[i] = FilePlan(item_id, None, None)
             continue

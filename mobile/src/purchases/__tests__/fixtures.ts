@@ -23,6 +23,7 @@ export function response(over: Partial<AppOffersResponse> = {}): AppOffersRespon
     managed_by: null,
     current_plan: "free",
     pro: null,
+    pro_plus: null,
     max: null,
     basic: null,
     prompt: null,
