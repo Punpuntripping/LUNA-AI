@@ -1,17 +1,26 @@
-import { AR_DATE_LOCALE, AR_NUM_LOCALE, toLatinDigits } from "@contracts";
+import { AR_NUM_LOCALE, toLatinDigits } from "@contracts";
 
 // Every number/date the app formats goes through here: Arabic words, Latin
 // digits, Gregorian calendar. `toLatinDigits` is a belt-and-braces pass in case
 // a device's Hermes/ICU build ignores the `-u-nu-latn` extension.
 
-const dateFmt = new Intl.DateTimeFormat(AR_DATE_LOCALE, {
+/**
+ * Dates: NOT the shared `AR_DATE_LOCALE` (ar-SA). On iPhone, Hermes ignores
+ * the `calendar: "gregory"` option and ar-SA's default calendar is Umm al-Qura,
+ * so «آخر تحديث» read «19 جمادى الآخرة 1448 هـ» (owner screenshot 2026-12-03).
+ * ar-EG's default calendar IS Gregorian and its month names / «ص·م» are the
+ * same words, so the output matches the web even where the option is dropped.
+ */
+const APP_DATE_LOCALE = "ar-EG-u-ca-gregory-nu-latn";
+
+const dateFmt = new Intl.DateTimeFormat(APP_DATE_LOCALE, {
   day: "numeric",
   month: "long",
   year: "numeric",
   calendar: "gregory",
 });
 
-const dateTimeFmt = new Intl.DateTimeFormat(AR_DATE_LOCALE, {
+const dateTimeFmt = new Intl.DateTimeFormat(APP_DATE_LOCALE, {
   day: "numeric",
   month: "long",
   year: "numeric",

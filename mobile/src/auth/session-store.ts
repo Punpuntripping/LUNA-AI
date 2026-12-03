@@ -76,6 +76,10 @@ interface SessionState {
 
 const normaliseEmail = (email: string) => email.trim().toLowerCase();
 
+/** `resume()` re-reads /auth/me at most this often (foreground ↔ background flaps). */
+const FOREGROUND_ME_MIN_GAP_MS = 60_000;
+let lastForegroundMeAt = 0;
+
 export const useSession = create<SessionState>((set, get) => {
   /** The one post-login path for every grant (password, code, signup, reset). */
   async function establishSession(res: AuthResponse): Promise<void> {
@@ -255,6 +259,14 @@ export const useSession = create<SessionState>((set, get) => {
       if (status === "signedIn" && isAccessTokenStale(getAccessToken())) {
         // Outage keeps the session; expiry is routed by the handler.
         await refreshAccessToken().catch(() => undefined);
+      }
+      // Back in the foreground: the plan may have changed elsewhere (web
+      // checkout, store, an admin grant). /me carries `paid_features`, which
+      // keys the references cache — without this an upgrade showed «المراجع»
+      // locked until the app restarted (owner 2026-12-03). At most once a minute.
+      if (get().status === "signedIn" && Date.now() - lastForegroundMeAt >= FOREGROUND_ME_MIN_GAP_MS) {
+        lastForegroundMeAt = Date.now();
+        await get().refreshUser().catch(() => undefined);
       }
     },
 

@@ -676,6 +676,12 @@ function PreviewList({
     [content, refs, locked, extended, fileRefCount],
   );
   const rowCount = rows.length;
+  // The tail rows swap wholesale — «المراجع» locked ↔ the full list (a plan
+  // change), «من مستنداتك» appearing once its rows load. FlashList 2.0.x kept
+  // stale positions for them and drew them over the body (owner screenshot
+  // 2026-12-03), so a swap rebuilds the list instead of patching it.
+  const paidLockedTail = !!refs && !refs.pending && !refs.error && refs.list.length === 0 && refs.paidLockedCount > 0;
+  const listKey = `${paidLockedTail ? "refs-locked" : "refs"}:${fileRefCount > 0 ? "files" : "nofiles"}`;
 
   const ctx = useMemo<RowCtx>(
     () => ({
@@ -732,6 +738,7 @@ function PreviewList({
 
   return (
     <FlashList
+      key={listKey}
       ref={listRef}
       data={rows}
       initialScrollIndex={initialAnchor && initialAnchor.index < rows.length ? initialAnchor.index : undefined}

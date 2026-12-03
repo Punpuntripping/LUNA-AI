@@ -9,6 +9,7 @@ import { Screen } from "@/components/Screen";
 import { SubscriptionDetails } from "@/components/subscription/SubscriptionDetails";
 import { useSubscription } from "@/components/subscription/use-subscription";
 import { useTheme } from "@/theme/ThemeProvider";
+import { useSession } from "@/auth/session-store";
 
 // Settings «الاشتراك» (plan 07 P4, plan 08 §4.2): the running plan and who
 // bills it. Shown with in-app purchases off too — the plan info stands alone.
@@ -25,7 +26,12 @@ export default function SubscriptionScreen() {
   const mounted = useRef(false);
   useFocusEffect(
     useCallback(() => {
-      if (mounted.current) void refetch();
+      if (mounted.current) {
+        void refetch();
+        // The plans screen may have changed the plan: /me's paid flags follow
+        // (they key the references cache and the paid-only locks).
+        useSession.getState().refreshUser().catch(() => undefined);
+      }
       mounted.current = true;
     }, [refetch]),
   );
