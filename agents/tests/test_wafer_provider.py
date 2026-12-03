@@ -31,9 +31,11 @@ OPENROUTER = "or-deepseek-v4-flash"
 
 SYNTHESIS = ("aggregator", "agent_writer")
 WAFER_HEADED = (
-    "router", "reg_compliance_expander", "case_search_expander", "artifact_analyzer", *SYNTHESIS,
-    "extended_planner", "extended_merger", "extended_merger_many", "deep_planner",
+    "router", "artifact_analyzer", *SYNTHESIS, "extended_merger", "extended_merger_many",
 )
+# Back on Baseten V4.1 with Wafer as backup (owner, 2026-12-03): Wafer's serving
+# produced runaway case sub-queries and foreign-script leaks.
+BASETEN_HEADED = ("reg_compliance_expander", "case_search_expander", "extended_planner", "deep_planner")
 
 
 @pytest.mark.parametrize("slot", WAFER_HEADED)
@@ -42,10 +44,19 @@ def test_wafer_headed_slots_fall_back_to_baseten_v41(slot: str) -> None:
     assert primary_model_of_slot(slot) == WAFER
 
 
-def test_no_slot_heads_on_baseten_v41() -> None:
-    # Baseten V4.1 is a backup cell only (owner, 2026-11-18).
+@pytest.mark.parametrize("slot", BASETEN_HEADED)
+def test_expanders_and_planners_head_on_baseten_with_wafer_backup(slot: str) -> None:
+    assert resolve_chain(AGENT_MODELS[slot]) == [BASETEN, WAFER, ALIBABA, OPENROUTER]
+    assert primary_model_of_slot(slot) == BASETEN
+
+
+def test_only_the_expanders_and_planners_head_on_baseten_v41() -> None:
     heads = {slot: primary_model_of_slot(slot) for slot in AGENT_MODELS}
-    assert [slot for slot, head in heads.items() if head == BASETEN] == []
+    assert sorted(slot for slot, head in heads.items() if head == BASETEN) == sorted(BASETEN_HEADED)
+
+
+def test_expander_usage_bills_at_the_baseten_head() -> None:
+    assert model_of_subagent("expander") == BASETEN
 
 
 @pytest.mark.parametrize("slot", SYNTHESIS)
@@ -63,8 +74,7 @@ def test_aggregator_usage_bills_at_the_wafer_head() -> None:
 
 def test_extended_search_slots_follow_the_planner_and_aggregator_policies() -> None:
     # «بحث شامل»: the planner on V4.1 default (as tested 11-23), the merger = the aggregator's policy.
-    assert AGENT_MODELS["extended_planner"] == AGENT_MODELS["router"]
-    assert AGENT_MODELS["extended_planner"].reasoning == "default"
+    assert AGENT_MODELS["extended_planner"].reasoning == AGENT_MODELS["router"].reasoning == "default"
     assert AGENT_MODELS["extended_merger"] == AGENT_MODELS["aggregator"]
 
 
@@ -110,8 +120,8 @@ def test_wafer_calls_bill_at_wafer_prices(monkeypatch) -> None:
     monkeypatch.setitem(pricing_registry._CACHE, BASETEN, pricing_registry.ModelPrice(BASETEN, 0.30, 1.20, 0.007))
     cost = cost_usd("DeepSeek-V4.1-Flash-1017", 1_000_000, 1_000_000, cached_tokens=0)
     assert cost == pytest.approx(0.63)
-    # Expander usage entries carry no model name — priced by the role's head.
-    assert model_of_subagent("expander") == WAFER
+    # Expander usage entries carry no model name — priced by the role's head,
+    # Baseten since 2026-12-03 (test_expander_usage_bills_at_the_baseten_head).
 
 
 def _keys(monkeypatch, missing: str | None) -> None:

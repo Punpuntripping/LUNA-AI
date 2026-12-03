@@ -296,6 +296,17 @@ _WAFER_V41 = "wafer-deepseek-v4.1-flash-1017"
 _WAFER_V41_MAX = ModelPolicy("tier_2", primary="deepseek", reasoning="max", head=_WAFER_V41, backup=_V41)
 _WAFER_V41_MEDIUM = ModelPolicy("tier_2", primary="deepseek", reasoning="medium", head=_WAFER_V41, backup=_V41)
 _WAFER_V41_DEFAULT = ModelPolicy("tier_2", primary="deepseek", head=_WAFER_V41, backup=_V41)
+# Back on Baseten (owner, 2026-12-03): both expanders and the planners. Since
+# ~2026-11-28 Wafer's serving of V4.1 corrupts output: an offline replay of the
+# prod case expander gave runaway sub-queries (up to 185k chars, leaked
+# tool-call chatter) on 20/63 Wafer calls vs 0/64 on Baseten, same weights and
+# prompt. Two blind A/B rounds (12-03) put the planner at 6.4 (Wafer) vs 7.4
+# (Baseten), and foreign-script/markup leaks («Зна», «presso», «</final_result>»)
+# came from Wafer only (5/30 vs 0/30). Wafer stays the backup cell, so a Baseten
+# 429 falls over to it. Revert = point the slots back at _WAFER_V41_MEDIUM /
+# _WAFER_V41_DEFAULT.
+_BASETEN_V41_MEDIUM = ModelPolicy("tier_2", primary="deepseek", reasoning="medium", head=_V41, backup=_WAFER_V41)
+_BASETEN_V41_DEFAULT = ModelPolicy("tier_2", primary="deepseek", head=_V41, backup=_WAFER_V41)
 
 AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     "planner_decider":            _FLASH,
@@ -316,11 +327,12 @@ AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     # qwen enable_thinking+8k budget, openrouter reasoning.effort=medium). The
     # planner no longer varies expander effort. reg + case expanders head on
     # V4.1 (it writes more sub-queries → ~40% more reranker calls per turn),
-    # served by Wafer since 2026-11-11 with Baseten V4.1 as backup.
-    "reg_compliance_expander":        _WAFER_V41_MEDIUM,
+    # served by Wafer 2026-11-11 → 2026-12-03, back on Baseten V4.1 since (Wafer
+    # as backup — see _BASETEN_V41_MEDIUM).
+    "reg_compliance_expander":        _BASETEN_V41_MEDIUM,
     "reg_compliance_reranker":        _RERANKER,
     "reg_compliance_aggregator":      _FLASH,
-    "case_search_expander":       _WAFER_V41_MEDIUM,
+    "case_search_expander":       _BASETEN_V41_MEDIUM,
     # NOT on _RERANKER yet — deliberately still the tier's qwen3.5-flash cell.
     # The qwen3.7-flash swap was validated ONLY on the reg family: 3.7 under the
     # un-recalibrated prompt collapsed downstream recall (0.59 vs 0.89 of the
@@ -350,14 +362,14 @@ AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     "angle_mapper":               _WAFER_V41_DEFAULT,
     # «بحث شامل» (extended search, .claude/plans/extended_search.md). Layer-2
     # planner that reads the angle map and plans 1..N parallel searches inside a
-    # budget mode picked by code (D20–D23) — V4.1 on Wafer, the model every
-    # budget-planner run was tested on (D2, 2026-11-23). The merger (Layer-3)
+    # budget mode picked by code (D20–D23) — V4.1, the model every
+    # budget-planner run was tested on (D2, 2026-11-23); on Baseten since 12-03. The merger (Layer-3)
     # turns the N reports into one answer — the aggregator's policy (§4.6).
-    "extended_planner":           _WAFER_V41_DEFAULT,
+    "extended_planner":           _BASETEN_V41_DEFAULT,
     # The ONE deep-search planner (.claude/plans/one_planner.md, owner 2026-11-27):
     # the decider and the «بحث شامل» planner in one agent, on V4.1 — used instead of
     # ``planner_decider`` while ONE_PLANNER_ENABLED is on for the user.
-    "deep_planner":               _WAFER_V41_DEFAULT,
+    "deep_planner":               _BASETEN_V41_DEFAULT,
     "extended_merger":            _WAFER_V41_MAX,
     # The merger on three or more reports (owner 2026-11-28: "use high instead of
     # max"): Wafer reasoning_effort=high. A live 3-report merge took 246 s and 50k
@@ -566,7 +578,7 @@ def get_agent_model(
 
 # A deep_search sub-agent's role name (the ``agent`` field on inner_usage
 # entries) → its primary model on the happy path. Mirrors AGENT_MODELS:
-#   expander       → AGENT_MODELS["*_search_expander"]      = _WAFER_V41_MEDIUM (V4.1, Wafer)
+#   expander       → AGENT_MODELS["*_search_expander"]      = _BASETEN_V41_MEDIUM (V4.1, Baseten)
 #   reranker       → AGENT_MODELS["*_search_reranker"]      = _RERANKER (qwen3.7-flash)
 #   aggregator     → AGENT_MODELS["aggregator"]             = _WAFER_V41_MAX (V4.1, Wafer)
 #   sector_picker  → AGENT_MODELS["sector_picker"]          = _FLASH (0731, Baseten)
@@ -575,7 +587,7 @@ def get_agent_model(
 # than the primary fires, the inner_usage entry's ``model`` field (when set by the
 # caller) overrides this lookup.
 _SUBAGENT_MODEL: dict[str, str] = {
-    "expander":      _WAFER_V41,
+    "expander":      _V41,
     # Legacy fallback only: BOTH rerankers now set an explicit per-slot ``model``
     # on their usage entries (via primary_model_of_slot), which wins over this
     # role lookup. Kept for entries emitted before that change.
