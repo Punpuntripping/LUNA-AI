@@ -24,6 +24,7 @@ from backend.app.services.demo_service import demo_shared_with
 from backend.app.services import push_service
 from backend.app.services import quota_reset_notice_service
 from backend.app.services import question_service
+from backend.app.services.first_message_trial import maybe_start_first_message_trial
 from backend.app.services.masking_service import (
     build_turn_codec,
     decode_text,
@@ -859,6 +860,16 @@ async def send_message_stream(
     # reservation (see _user_inflight_runs for why that ordering matters).
     _inflight_others = _user_inflight_runs(user_id, conversation_id)
 
+    # 0b-bis. Automatic free trial (migration 253, owner 2026-12-16): any
+    # account that may take the free trial gets it at its first message, on
+    # any surface (3 days; 7 for legal / specialist / entrepreneur) — claimed
+    # HERE, before the gate, so the trial's limits already apply to this
+    # message. Never raises (the slot above is reserved); the
+    # `free_trial_started` event goes out right after `message_start`.
+    trial_started = await maybe_start_first_message_trial(
+        getattr(request.app.state, "redis", None), supabase, user_id,
+    )
+
     # 0c. Quota gate — fires once per message, BEFORE anything is persisted.
     #
     # Ordering matters and is deliberate: a blocked send writes NOTHING THE
@@ -1166,6 +1177,9 @@ async def send_message_stream(
         "assistant_message_id": assistant_msg_id,
         "conversation_id": conversation_id,
     })
+    if trial_started is not None:
+        # Additive: older clients drop the unknown event name.
+        yield _sse_event("free_trial_started", trial_started)
     # 3b. (240) the composer notice «رسائلك الآن من الاستخدام الإضافي» — right
     # after message_start, so a client always knows the turn first. Additive:
     # a client that does not know the event ignores it.

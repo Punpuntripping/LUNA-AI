@@ -172,6 +172,24 @@ export interface SSEExtraUsage {
   resets_at: string | null;
 }
 
+/**
+ * SSE `free_trial_started` — the account's free trial started automatically at
+ * this message (migration 253, owner 2026-12-16): any account that may take the
+ * trial gets it at its first message, web or app — 3 days, or 7 for legal /
+ * specialist / entrepreneur. Sent once, right after `message_start`; the send
+ * itself is unaffected. The app shows the Arabic line; the web ignores it (no
+ * case in use-chat). Older app builds drop the unknown name.
+ */
+export interface SSEFreeTrialStarted {
+  /** The trial plan (`marketing_lawyer_3` or `marketing_lawyer_7`). */
+  plan_id: string | null;
+  /** ISO-8601 UTC — when the trial ends (back to free). */
+  expires_at: string | null;
+  days: number;
+  /** Arabic banner line, shown verbatim. */
+  message_ar: string;
+}
+
 export interface SSEDone {
   message_id: string;
   usage: {
@@ -415,6 +433,7 @@ export interface SSEEventMap {
   parallel_limit: SSEParallelLimit;
   deep_search_gated: SSEDeepSearchGated;
   paid_feature_gated: SSEPaidFeatureGated;
+  free_trial_started: SSEFreeTrialStarted;
   done: SSEDone;
   error: SSEError;
   heartbeat: SSEHeartbeat;
@@ -440,7 +459,7 @@ export interface SSEEventMap {
 
 export type SSEEventName = keyof SSEEventMap;
 
-/** Runtime list of {@link SSEEventName} (28 names) — for name guards. */
+/** Runtime list of {@link SSEEventName} (29 names) — for name guards. */
 export const SSE_EVENT_NAMES = [
   "message_start",
   "token",
@@ -449,6 +468,7 @@ export const SSE_EVENT_NAMES = [
   "parallel_limit",
   "deep_search_gated",
   "paid_feature_gated",
+  "free_trial_started",
   "done",
   "error",
   "heartbeat",

@@ -18,7 +18,7 @@ export interface NoticeUpgrade {
  * - `quota` with `reason: "parallel_reserve"`: not out of points — no pitch.
  * - `parallel_limit`: «عرض باقة «القصوى»» only when Max would lift the cap.
  * - `paid_feature_gated`: always «عرض الباقات».
- * - `duplicate`: nothing to sell.
+ * - `duplicate`, `free_trial_started`: nothing to sell.
  */
 export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
   switch (notice.kind) {
@@ -41,6 +41,7 @@ export function noticeUpgrade(notice: ChatNotice): NoticeUpgrade | null {
       // nothing was spent; the plans are the only way to the feature.
       return { label: "عرض الباقات", reason: "paid_feature" };
     case "duplicate":
+    case "free_trial_started":
       return null;
   }
 }

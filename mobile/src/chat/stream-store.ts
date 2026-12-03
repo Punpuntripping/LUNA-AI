@@ -5,6 +5,7 @@ import type {
   AgentFamily,
   SSEAgentProgress,
   SSEDeepSearchGated,
+  SSEFreeTrialStarted,
   SSEOcrProgress,
   SSEPaidFeatureGated,
   SSEParallelLimit,
@@ -72,14 +73,16 @@ export interface ParkedRun {
 /** `deep_search_gated` (web parity, migration 197) and `paid_feature_gated`
  *  (a paid-only feature — the writer / sources / PDF-Word — refused this turn,
  *  owner 2026-11-25) are set on a turn that was ANSWERED: the refusal is the
- *  saved reply; the banner just repeats why and carries the plans offer. The
- *  rest are refused sends. */
+ *  saved reply; the banner just repeats why and carries the plans offer.
+ *  `free_trial_started` (migration 253) is good news on an answered turn: the
+ *  account's free trial began at this message. The rest are refused sends. */
 export type ChatNotice =
   | { kind: "quota"; info: SSEQuotaExceeded }
   | { kind: "parallel_limit"; info: SSEParallelLimit }
   | { kind: "duplicate"; detail: string }
   | { kind: "deep_search_gated"; info: SSEDeepSearchGated }
-  | { kind: "paid_feature_gated"; info: SSEPaidFeatureGated };
+  | { kind: "paid_feature_gated"; info: SSEPaidFeatureGated }
+  | { kind: "free_trial_started"; info: SSEFreeTrialStarted };
 
 export type AutoOpenKind = "agent_search" | "agent_writing";
 

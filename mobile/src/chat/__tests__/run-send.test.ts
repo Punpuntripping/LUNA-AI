@@ -373,6 +373,32 @@ describe("send — paid_feature_gated (paid-only features, owner 2026-11-25)", (
   });
 });
 
+describe("send — free_trial_started (first-message trial, migration 253)", () => {
+  const info = {
+    plan_id: "marketing_lawyer_3",
+    expires_at: "2026-12-06T10:00:00+00:00",
+    days: 3,
+    message_ar: "بدأت تجربتك المجانية — 3 أيام",
+  };
+
+  test("the answer streams as usual and the banner shows the good news", async () => {
+    const h = harness();
+    const { promise, committed } = await startSend(h, "سؤالي الأول");
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("free_trial_started", info));
+    s.push(frame("token", { text: "الجواب." }));
+    s.push(frame("done", DONE));
+    const result = await promise;
+
+    assert.deepEqual(result, { status: "done", assistantMessageId: "a1" });
+    assert.equal(committed(), 1);
+    assert.equal(h.cache.rows(C1)[0].content, "الجواب.");
+    assert.deepEqual(h.store.getState().notices[C1], { kind: "free_trial_started", info });
+    assert.equal(h.posts.length, 1, "never re-sent");
+  });
+});
+
 describe("send — ocr_progress («تجهيز المستندات»)", () => {
   test("steps advance monotonically, each timed from when it was first seen; done clears", async () => {
     const h = harness();

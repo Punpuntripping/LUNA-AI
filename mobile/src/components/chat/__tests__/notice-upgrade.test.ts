@@ -57,6 +57,11 @@ describe("noticeUpgrade", () => {
     assert.equal(noticeUpgrade({ kind: "duplicate", detail: "أُرسلت" }), null);
   });
 
+  test("a started free trial sells nothing (migration 253)", () => {
+    const info = { plan_id: "marketing_lawyer_3", expires_at: "2026-12-06T10:00:00Z", days: 3, message_ar: "بدأت تجربتك المجانية — 3 أيام" };
+    assert.equal(noticeUpgrade({ kind: "free_trial_started", info }), null);
+  });
+
   test("the deep-search plan gate offers a plan only when one clears it (web QuotaBanner)", () => {
     const gate = (over: Partial<SSEDeepSearchGated> = {}): SSEDeepSearchGated => ({
       reason: "free_limit",

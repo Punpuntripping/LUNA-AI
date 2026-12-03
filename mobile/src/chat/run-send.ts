@@ -496,6 +496,12 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         // streams in as tokens — keep reading; only the plans offer rides here.
         store.setNotice(conv, { kind: "paid_feature_gated", info: ev.data });
         return false;
+      case "free_trial_started":
+        // The account's free trial began at this message (migration 253).
+        // Sent right after `message_start`; the answer follows as usual —
+        // keep reading, just show the line.
+        store.setNotice(conv, { kind: "free_trial_started", info: ev.data });
+        return false;
       case "ocr_progress":
         // «تجهيز المستندات»: a step on this turn's files before the answer
         // (web use-chat → setExtractingDocuments). The notices are persisted

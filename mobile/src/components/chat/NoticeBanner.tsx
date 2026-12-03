@@ -35,6 +35,9 @@ const ARABIC = /[؀-ۿ]/;
 const FALLBACK = "تعذّر إرسال رسالتك الآن — حاول مجدداً بعد قليل";
 // Only if the server's `message_ar` is missing. Copy owner-approved 2026-10-30 (migration 197).
 const DEEP_SEARCH_GATED_FALLBACK = "البحث العميق غير متاح في باقتك الآن.";
+// Only if the server's `message_ar` is missing (migration 253). No length: the
+// server's line carries it (3 days, or a week for the three professions).
+const FREE_TRIAL_STARTED_FALLBACK = "بدأت تجربتك المجانية";
 
 function arabic(value: string | null | undefined): string | null {
   const v = value?.trim();
@@ -60,6 +63,8 @@ export function noticeText(notice: ChatNotice): string {
     case "paid_feature_gated":
       // Answered too — the server's line (`PAID_FEATURE_MESSAGE_AR`), shown verbatim.
       return arabic(notice.info.message_ar) ?? MSG_PAID_PLAN_REQUIRED;
+    case "free_trial_started":
+      return arabic(notice.info.message_ar) ?? FREE_TRIAL_STARTED_FALLBACK;
   }
 }
 
@@ -87,9 +92,11 @@ export const NoticeBanner = memo(function NoticeBanner({ conversationId }: { con
   if (!notice && !error) return null;
 
   const isError = !notice;
+  // Good news (the trial began) reads as success, not as a warning.
+  const isGood = notice?.kind === "free_trial_started";
   const text = notice ? noticeText(notice) : (error as string);
-  const bg = isError ? colours.errorBg : colours.warningBg;
-  const fg = isError ? colours.errorFg : colours.warningFg;
+  const bg = isError ? colours.errorBg : isGood ? colours.successBg : colours.warningBg;
+  const fg = isError ? colours.errorFg : isGood ? colours.successFg : colours.warningFg;
   const upgrade = notice && entryVisible ? noticeUpgrade(notice) : null;
   const openUpgrade = () => {
     if (!upgrade) return;
