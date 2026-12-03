@@ -1,10 +1,11 @@
 import type { SubscriptionState } from "@contracts";
-import { Linking, StyleSheet, View } from "react-native";
+import { Linking, Platform, StyleSheet, View } from "react-native";
 
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { useIapEntryVisible } from "@/purchases/entry";
 import { openPaywall } from "@/purchases/open-paywall";
+import { openManageSubscriptions } from "@/purchases/purchase";
 import { useTheme } from "@/theme/ThemeProvider";
 
 import { subscriptionView } from "./subscription-model";
@@ -12,15 +13,17 @@ import { subscriptionView } from "./subscription-model";
 /**
  * The running plan as settings «الاشتراك» shows it: plan + end / renewal date
  * (or the cancelled note), the store billing warning, who bills it, and one
- * action — «إدارة الاشتراك» (App Store / Google Play), or «ترقية الباقة» → the
- * paywall when nobody bills a plan and purchase entry points are visible. A web
+ * actions — «إدارة الاشتراك» (App Store / Google Play); «ترقية الباقة» → the
+ * paywall when there is a plan above and purchase entry points are visible (a
+ * store subscriber only on the store that bills them); on iPhone «تغيير الباقة»
+ * → Apple's subscriptions sheet, which handles a downgrade at renewal. A web
  * subscriber gets the line and nothing to tap (O5). The app never cancels,
  * reactivates or refunds: the store or the web owns that.
  */
 export function SubscriptionDetails({ subscription }: { subscription: SubscriptionState }) {
   const { colours, radius } = useTheme();
   const entryVisible = useIapEntryVisible();
-  const view = subscriptionView(subscription);
+  const view = subscriptionView(subscription, undefined, Platform.OS === "ios" ? "apple" : "google");
   const manageUrl = view.manageUrl;
 
   return (
@@ -74,6 +77,15 @@ export function SubscriptionDetails({ subscription }: { subscription: Subscripti
           variant="secondary"
           onPress={() => openPaywall("settings")}
           testID="subscription-upgrade-open"
+        />
+      ) : null}
+
+      {view.canChangePlanInStore ? (
+        <Button
+          label="تغيير الباقة"
+          variant="secondary"
+          onPress={() => void openManageSubscriptions()}
+          testID="subscription-change-plan"
         />
       ) : null}
     </View>

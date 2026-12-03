@@ -1,4 +1,4 @@
-import type { ManagedBy, SubscriptionState } from "@contracts";
+import type { AppStore, ManagedBy, SubscriptionState } from "@contracts";
 
 import { formatDate } from "@/lib/format";
 
@@ -43,6 +43,15 @@ export function hasPlanAbove(planId: string | null | undefined): boolean {
   return rank !== undefined && rank < TOP_RANK;
 }
 
+/** Rank of the lowest plan that renews (pro) — a downgrade never lands on Basic. */
+const LOWEST_RENEWING_RANK = 2;
+
+/** Is there a renewing plan below `planId` (Pro Plus → Pro, Max → Pro Plus / Pro)? */
+export function hasRenewingPlanBelow(planId: string | null | undefined): boolean {
+  const rank = planId ? PLAN_RANK.get(planId) : undefined;
+  return rank !== undefined && RENEWING_PLAN_IDS.has(planId ?? "") && rank > LOWEST_RENEWING_RANK;
+}
+
 export const FREE_PLAN_LABEL = "الباقة المجانية";
 export const BILLING_ISSUE_LINE = "تعذّر تجديد اشتراكك — حدّث طريقة الدفع من إعدادات المتجر";
 
@@ -68,6 +77,11 @@ export interface SubscriptionView {
   manageUrl: string | null;
   /** «ترقية الباقة» may show (the screen also needs the purchase entry points). */
   canUpgrade: boolean;
+  /** «تغيير الباقة» → Apple's own subscriptions sheet, where the App Store lists
+   *  the group's levels and moves a downgrade to the next renewal. iPhone + an
+   *  App Store plan with a renewing plan below it only (owner 2026-12-03:
+   *  app-only — Android has no in-app downgrade, the backend offers none). */
+  canChangePlanInStore: boolean;
 }
 
 /** `managed_by` as sent; an older backend omits it → read it off `source`
@@ -80,7 +94,17 @@ function managedBy(sub: SubscriptionState, running: boolean): ManagedBy {
   return null;
 }
 
-export function subscriptionView(sub: SubscriptionState, nowMs: number = Date.now()): SubscriptionView {
+/**
+ * `deviceStore` = the store this install buys from (iOS → apple, Android →
+ * google), null when unknown. A store subscriber can only upgrade through the
+ * store that bills them: the other store's paywall has nothing to sell (the
+ * backend's /app/offers answers empty for it).
+ */
+export function subscriptionView(
+  sub: SubscriptionState,
+  nowMs: number = Date.now(),
+  deviceStore: AppStore | null = null,
+): SubscriptionView {
   const planId = sub.plan_id;
   const endsAt = sub.expires_at ? Date.parse(sub.expires_at) : Number.NaN;
   // The row keeps the last plan after its term ends (the server folds it to
@@ -108,6 +132,13 @@ export function subscriptionView(sub: SubscriptionState, nowMs: number = Date.no
       planId === "basic" ? null : managed === "apple" ? APPLE_MANAGE_URL : managed === "google" ? GOOGLE_MANAGE_URL : null,
     // A running plan: only with a plan above it (web `pricingPlansAbove` — none
     // for Max or an unranked grant; Max for Pro Plus). No plan: the paywall.
-    canUpgrade: managed === null && (!running || hasPlanAbove(planId)),
+    // A store subscriber: a plan above it, bought in the store that bills it —
+    // Apple (same subscription group) and Google (prorated replacement) treat
+    // that purchase as an upgrade. A web subscriber: nothing to tap (O5).
+    canUpgrade:
+      managed === null
+        ? !running || hasPlanAbove(planId)
+        : (managed === "apple" || managed === "google") && managed === deviceStore && running && hasPlanAbove(planId),
+    canChangePlanInStore: managed === "apple" && deviceStore === "apple" && running && hasRenewingPlanBelow(planId),
   };
 }

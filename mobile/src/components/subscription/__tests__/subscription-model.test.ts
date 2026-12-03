@@ -11,6 +11,7 @@ import {
   FREE_PLAN_LABEL,
   GOOGLE_MANAGE_URL,
   hasPlanAbove,
+  hasRenewingPlanBelow,
   subscriptionView,
 } from "../subscription-model";
 
@@ -156,5 +157,46 @@ describe("subscriptionView", () => {
     const ended = subscriptionView(sub({ managed_by: undefined, expires_at: EARLIER }), NOW);
     assert.equal(ended.managedLine, null);
     assert.equal(ended.canUpgrade, true);
+  });
+});
+
+describe("store subscribers: «ترقية الباقة» / «تغيير الباقة» (owner 2026-12-03, app-only)", () => {
+  const apple = (planId: string, name = "x") =>
+    sub({ plan_id: planId, plan_name_ar: name, source: "apple", managed_by: "apple", cancellable: false });
+  const google = (planId: string) => sub({ plan_id: planId, plan_name_ar: "x", source: "google", managed_by: "google" });
+
+  test("upgrade shows on the store that bills the plan, with a plan above it", () => {
+    assert.equal(subscriptionView(apple("pro"), NOW, "apple").canUpgrade, true);
+    assert.equal(subscriptionView(apple("pro_plus"), NOW, "apple").canUpgrade, true);
+    assert.equal(subscriptionView(apple("max"), NOW, "apple").canUpgrade, false);
+    assert.equal(subscriptionView(google("pro"), NOW, "google").canUpgrade, true);
+    assert.equal(subscriptionView(google("max"), NOW, "google").canUpgrade, false);
+  });
+
+  test("never on the other store, nor for a web plan, nor without knowing the device", () => {
+    assert.equal(subscriptionView(apple("pro"), NOW, "google").canUpgrade, false);
+    assert.equal(subscriptionView(google("pro"), NOW, "apple").canUpgrade, false);
+    assert.equal(subscriptionView(apple("pro"), NOW).canUpgrade, false);
+    assert.equal(subscriptionView(sub(), NOW, "apple").canUpgrade, false);
+  });
+
+  test("«تغيير الباقة»: iPhone + App Store plan with a renewing plan below", () => {
+    assert.equal(subscriptionView(apple("max"), NOW, "apple").canChangePlanInStore, true);
+    assert.equal(subscriptionView(apple("pro_plus"), NOW, "apple").canChangePlanInStore, true);
+    assert.equal(subscriptionView(apple("pro"), NOW, "apple").canChangePlanInStore, false);
+    assert.equal(subscriptionView(apple("basic"), NOW, "apple").canChangePlanInStore, false);
+    assert.equal(subscriptionView(apple("max"), NOW, "google").canChangePlanInStore, false);
+    assert.equal(subscriptionView(google("max"), NOW, "google").canChangePlanInStore, false);
+    assert.equal(subscriptionView(sub({ plan_id: "max" }), NOW, "apple").canChangePlanInStore, false);
+    assert.equal(subscriptionView(apple("max", "x"), Date.parse("2027-01-01T00:00:00Z"), "apple").canChangePlanInStore, false);
+  });
+
+  test("hasRenewingPlanBelow", () => {
+    assert.equal(hasRenewingPlanBelow("max"), true);
+    assert.equal(hasRenewingPlanBelow("pro_plus"), true);
+    assert.equal(hasRenewingPlanBelow("pro"), false);
+    assert.equal(hasRenewingPlanBelow("basic"), false);
+    assert.equal(hasRenewingPlanBelow("dev"), false);
+    assert.equal(hasRenewingPlanBelow(null), false);
   });
 });
