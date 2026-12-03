@@ -20,6 +20,8 @@ import type { ConversationSummary } from "@contracts";
 
 import { errorMessage } from "@/api/errors";
 import { useSession } from "@/auth/session-store";
+import { BLOGS_COPY } from "@/blogs/copy";
+import { blogsHref } from "@/blogs/hrefs";
 import { useConversationsIndex, useSearchConversations } from "@/chat/use-conversations";
 import { AppText } from "@/components/AppText";
 import { BrandLockup } from "@/components/BrandLockup";
@@ -27,13 +29,15 @@ import { Button } from "@/components/Button";
 import { ConversationMenu } from "@/components/chat/ConversationMenu";
 import { ConversationRow } from "@/components/chat/ConversationRow";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { Icon } from "@/components/Icon";
+import { Icon, type IconName } from "@/components/Icon";
 import { IconButton } from "@/components/IconButton";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { FILES_COPY } from "@/files/copy";
 import { filesHref } from "@/files/hrefs";
 import { useFilesEnabled } from "@/files/use-files";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { TEMPLATES_COPY } from "@/templates/copy";
+import { templatesHref } from "@/templates/hrefs";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { typeVariants } from "@/theme/typography";
@@ -48,11 +52,12 @@ import { typeVariants } from "@/theme/typography";
 //
 // The list keeps what the old home screen had: search (300 ms debounce →
 // server search over titles + message text), «الكل / المميّزة», infinite
-// scroll, pull-to-refresh, long-press menu. The web's «قوالبي / مدوناتي /
-// مكتبتي» rows are left out — the app has no such screens. «الملفات» (web
-// Sidebar NavItem, my_files.md) is the one nav row, under «محادثة جديدة», only
-// while the feature is on for this user (`useFilesEnabled`); the web's
-// «المحادثات» row (/chats) has no app screen — the list below is it.
+// scroll, pull-to-refresh, long-press menu. The nav rows under «محادثة جديدة»
+// follow the web Sidebar NavItems in order: «الملفات» (my_files.md, only while
+// the feature is on for this user — `useFilesEnabled`), then «قوالبي» and
+// «مدوناتي» (always; relabelled «القوالب» / «المدونات» while «الملفات» is on,
+// as on the web). The web's «المحادثات» row (/chats) has no app screen — the
+// list below is it — and «مكتبتي» is not in the app yet.
 
 const SEARCH_DEBOUNCE_MS = 300;
 const SLIDE_MS = 220;
@@ -217,20 +222,23 @@ function SidebarBody({ onClose, activeConversationId }: Omit<SidebarProps, "open
           </AppText>
         </Pressable>
 
-        {filesOn ? (
-          <Pressable
-            testID="sidebar-nav-files"
-            accessibilityRole="button"
-            accessibilityLabel={FILES_COPY.sidebarFiles}
-            onPress={() => router.push(filesHref())}
-            style={({ pressed }) => [styles.navRow, { borderRadius: radius.default, backgroundColor: pressed ? colours.surface2 : "transparent" }]}
-          >
-            <Icon name="files" size={18} colour={colours.textMuted} />
-            <AppText variant="base" tone="muted" numberOfLines={1} style={styles.navLabel}>
-              {FILES_COPY.sidebarFiles}
-            </AppText>
-          </Pressable>
-        ) : null}
+        <View>
+          {filesOn ? (
+            <NavRow icon="files" label={FILES_COPY.sidebarFiles} onPress={() => router.push(filesHref())} testID="sidebar-nav-files" />
+          ) : null}
+          <NavRow
+            icon="template"
+            label={filesOn ? TEMPLATES_COPY.sidebarFilesOn : TEMPLATES_COPY.sidebar}
+            onPress={() => router.push(templatesHref())}
+            testID="sidebar-nav-templates"
+          />
+          <NavRow
+            icon="blog"
+            label={filesOn ? BLOGS_COPY.sidebarFilesOn : BLOGS_COPY.sidebar}
+            onPress={() => router.push(blogsHref())}
+            testID="sidebar-nav-blogs"
+          />
+        </View>
 
         <AppText variant="sm" weight={600} tone="muted" style={styles.sectionTitle}>
           المحادثات
@@ -338,6 +346,25 @@ function SidebarBody({ onClose, activeConversationId }: Omit<SidebarProps, "open
         testID="sidebar-conversation-menu"
       />
     </View>
+  );
+}
+
+/** One web Sidebar NavItem: icon + label, a quiet row (44 pt target). */
+function NavRow({ icon, label, onPress, testID }: { icon: IconName; label: string; onPress: () => void; testID: string }) {
+  const { colours, radius } = useTheme();
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [styles.navRow, { borderRadius: radius.default, backgroundColor: pressed ? colours.surface2 : "transparent" }]}
+    >
+      <Icon name={icon} size={18} colour={colours.textMuted} />
+      <AppText variant="base" tone="muted" numberOfLines={1} style={styles.navLabel}>
+        {label}
+      </AppText>
+    </Pressable>
   );
 }
 

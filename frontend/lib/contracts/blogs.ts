@@ -6,6 +6,7 @@
 // `components/chat/ComposerPlusMenu.tsx`. Identical shapes / regexes.
 
 import type { WorkspaceItem } from "./agents";
+import type { Reference } from "./references";
 
 /** One row of `GET /api/v1/blogs/mine` (مدوناتي). */
 export interface MyBlogItem {
@@ -24,6 +25,28 @@ export interface MyBlogItem {
 
 export interface MyBlogsResponse {
   posts: MyBlogItem[];
+}
+
+/** `POST /api/v1/blogs/import` with `{ token }` (a share URL or bare token) —
+ *  snapshot-copies a published post into مدوناتي. `already_saved` = the caller
+ *  already held a live post for the same root (`post` is that row). */
+export interface ImportBlogResponse {
+  post: MyBlogItem;
+  already_saved: boolean;
+}
+
+/** `GET /api/v1/public/blog/{token}` — the frozen snapshot behind a share
+ *  token (anonymous read; 404 Arabic when revoked / unknown). */
+export interface BlogPostPublic {
+  /** السؤال shown on the page; may be "" (a title-mode «حفظ كمدونة»). */
+  question_text: string;
+  /** Page heading; may be null (fall back to `question_text`). */
+  title: string | null;
+  content_md: string;
+  references: Reference[];
+  subtype: string | null;
+  created_at: string;
+  display_mode: "question" | "title";
 }
 
 /**

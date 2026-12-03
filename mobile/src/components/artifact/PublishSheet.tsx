@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
+import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Share, StyleSheet, TextInput, View } from "react-native";
 
@@ -8,11 +9,15 @@ import type { ShareDisplayMode } from "@contracts";
 
 import { errorMessage, isWiPreviewLockedError } from "@/api/errors";
 import { getShareDraft, shareArtifact } from "@/api/workspace";
+import { BLOGS_COPY } from "@/blogs/copy";
+import { blogsHref } from "@/blogs/hrefs";
+import { myBlogsKeys } from "@/blogs/keys";
 import { workspaceKeys } from "@/chat/keys";
 import { Sheet } from "@/components/ActionSheet";
 import { AppText } from "@/components/AppText";
 import { Button } from "@/components/Button";
 import { Icon, type IconName } from "@/components/Icon";
+import { modalCoordinator } from "@/lib/modal-coordinator";
 import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { typeVariants } from "@/theme/typography";
@@ -32,11 +37,20 @@ export interface PublishSheetProps {
   /** `null` = closed. */
   flow: PublishFlow | null;
   onClose: () => void;
+  /** «عرض مدوناتي» leaves for another screen: runs once this sheet has closed
+   *  and settled. A host inside the ArtifactSheet passes its own, to save the
+   *  list's scroll first (as SourceSheet's `onNavigate`). Default: go. */
+  onNavigate?: (go: () => void) => void;
+}
+
+function go(next: () => void) {
+  next();
 }
 
 /**
  * «مشاركة» and «حفظ كمدونة» — the web's ShareArtifactDialog and
- * SaveAsBlogDialog as one bottom sheet (one Modal per flow). Both pre-fill
+ * SaveAsBlogDialog as one bottom sheet (one Modal per flow). Both add a post
+ * to مدوناتي; «حفظ كمدونة»'s success offers «عرض مدوناتي» (web: link to /blogs). Both pre-fill
  * from `GET share-draft` and publish with `POST share`; the content is mounted
  * fresh per opening, so every open starts from a clean draft (web: reset on
  * open).
@@ -46,7 +60,7 @@ export interface PublishSheetProps {
  * `WI_PREVIEW_LOCKED` Arabic message shows in the sheet and the item is
  * refetched, so the bar behind it turns read-only.
  */
-export function PublishSheet({ itemId, flow, onClose }: PublishSheetProps) {
+export function PublishSheet({ itemId, flow, onClose, onNavigate = go }: PublishSheetProps) {
   // Keep the last flow while the sheet slides away (no blank panel), and
   // remount the content on every opening (state adjusted during render).
   const [prev, setPrev] = useState<PublishFlow | null>(flow);
@@ -63,7 +77,7 @@ export function PublishSheet({ itemId, flow, onClose }: PublishSheetProps) {
   return (
     <Sheet visible={flow !== null} onClose={onClose} testID="wi-publish-sheet">
       {shown === "saveBlog" ? (
-        <SaveBlogContent key={`b${seq}`} itemId={itemId} onClose={onClose} />
+        <SaveBlogContent key={`b${seq}`} itemId={itemId} onClose={onClose} onNavigate={onNavigate} />
       ) : shown === "share" ? (
         <ShareContent key={`s${seq}`} itemId={itemId} onClose={onClose} />
       ) : null}
@@ -104,6 +118,12 @@ function shareLink(url: string): void {
 }
 
 /** A refused publish: 402 `WI_PREVIEW_LOCKED` → refetch the item (wall + read-only bar). */
+/** Both flows add a post to مدوناتي — its lists refetch on next view. */
+function useRefreshMyBlogs(): () => void {
+  const qc = useQueryClient();
+  return () => void qc.invalidateQueries({ queryKey: myBlogsKeys.all });
+}
+
 function useOnPublishRefused(itemId: string): (err: unknown) => void {
   const qc = useQueryClient();
   return (err: unknown) => {
@@ -121,6 +141,7 @@ function ShareContent({ itemId, onClose }: { itemId: string; onClose: () => void
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onRefused = useOnPublishRefused(itemId);
+  const refreshMyBlogs = useRefreshMyBlogs();
   useEffect(
     () => () => {
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
@@ -159,6 +180,7 @@ function ShareContent({ itemId, onClose }: { itemId: string; onClose: () => void
     setPublishing(true);
     try {
       const res = await shareArtifact(itemId, built.body);
+      refreshMyBlogs();
       setPublicUrl(res.public_url);
       await copyUrl(res.public_url);
       // The phone's equivalent of «فتح»/paste: straight into the share sheet.
@@ -281,11 +303,26 @@ function ShareContent({ itemId, onClose }: { itemId: string; onClose: () => void
   );
 }
 
-function SaveBlogContent({ itemId, onClose }: { itemId: string; onClose: () => void }) {
+function SaveBlogContent({
+  itemId,
+  onClose,
+  onNavigate,
+}: {
+  itemId: string;
+  onClose: () => void;
+  onNavigate: (go: () => void) => void;
+}) {
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const onRefused = useOnPublishRefused(itemId);
+  const refreshMyBlogs = useRefreshMyBlogs();
+  // «عرض مدوناتي» (web SaveAsBlogDialog's link to /blogs): iOS refuses to push
+  // while a modal is still dismissing, so the push waits for it to settle.
+  const viewMine = () => {
+    onClose();
+    modalCoordinator.whenSettled(() => onNavigate(() => router.push(blogsHref())));
+  };
   const draft = useShareDraft(
     itemId,
     (q, t) => setTitle(saveBlogDefaultTitle({ default_question: q, default_title: t })),
@@ -302,6 +339,7 @@ function SaveBlogContent({ itemId, onClose }: { itemId: string; onClose: () => v
     setSaving(true);
     try {
       await shareArtifact(itemId, built.body);
+      refreshMyBlogs();
       setSaved(true);
     } catch (err) {
       draft.setError(errorMessage(err, SAVE_BLOG_ERRORS.save));
@@ -321,6 +359,7 @@ function SaveBlogContent({ itemId, onClose }: { itemId: string; onClose: () => v
         <>
           <Done text="تم الحفظ في مدوناتك" />
           <View style={styles.buttons}>
+            <Button label={BLOGS_COPY.viewMine} variant="secondary" onPress={viewMine} testID="wi-save-blog-view-mine" />
             <Button label="إغلاق" variant="ghost" onPress={onClose} />
           </View>
         </>

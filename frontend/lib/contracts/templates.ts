@@ -43,6 +43,19 @@ export interface PendingTemplate {
   title: string;
 }
 
+/** `POST /api/v1/templates` — «قالب جديد» (title only) and «انسخ إلى قوالبي». */
+export interface CreateTemplateRequest {
+  title: string;
+  content_md?: string;
+}
+
+/** `PATCH /api/v1/templates/{id}` — the editor's autosave (changed fields only).
+ *  A قالب عام answers 403 `TEMPLATE_READ_ONLY`. */
+export interface UpdateTemplateRequest {
+  title?: string;
+  content_md?: string;
+}
+
 /** `GET /templates?q=` answers a shorter term with a 400 — never send one. */
 export const TEMPLATE_SEARCH_MIN_CHARS = 3;
 

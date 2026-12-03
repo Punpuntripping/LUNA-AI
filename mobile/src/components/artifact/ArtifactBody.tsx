@@ -258,7 +258,7 @@ function useAgentOutput(
   // arrives (the server's 402) stays until closed, to show its Arabic message.
   const publishSheet =
     spec.publish || publish !== null ? (
-      <PublishSheet itemId={item.item_id} flow={publish} onClose={() => setPublish(null)} />
+      <PublishSheet itemId={item.item_id} flow={publish} onClose={() => setPublish(null)} onNavigate={leaveFromSource} />
     ) : null;
   return { refsState, references, openSource, openItem, barProps, publishSheet, sourceSheet, previewLocked: access.locked };
 }

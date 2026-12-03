@@ -43,7 +43,7 @@ function BlogContent({ onClose, onAddTokens }: Omit<BlogLinkSheetProps, "visible
   const [link, setLink] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const blogs = useQuery({ queryKey: myBlogsKeys.list(), queryFn: listMyBlogs });
+  const blogs = useQuery({ queryKey: myBlogsKeys.list(), queryFn: () => listMyBlogs() });
 
   const add = async (tokens: string[]) => {
     if (busy) return;

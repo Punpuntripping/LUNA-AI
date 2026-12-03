@@ -2,6 +2,7 @@ import { Stack } from "expo-router";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import { useSession } from "@/auth/session-store";
+import { BLOGS_COPY } from "@/blogs/copy";
 import { useChatResumeOnForeground } from "@/chat/use-messages";
 import { AnnouncementPopupHost } from "@/components/announcements/AnnouncementPopupHost";
 import { ProfessionPromptHost } from "@/components/profession/ProfessionPromptHost";
@@ -10,6 +11,7 @@ import { ToastHost } from "@/components/ToastHost";
 import { ANGLES_COPY, FILES_COPY } from "@/files/copy";
 import { BasicEndedPromptHost } from "@/purchases/use-basic-ended-prompt";
 import { PushRuntime } from "@/push/PushRuntime";
+import { TEMPLATES_COPY } from "@/templates/copy";
 import { useTheme } from "@/theme/ThemeProvider";
 
 export const unstable_settings = { anchor: "index" };
@@ -59,6 +61,11 @@ export default function AppLayout() {
           <Stack.Screen name="files/index" options={{ headerShown: true, title: FILES_COPY.pageTitle }} />
           <Stack.Screen name="files/[itemId]" options={{ headerShown: true, title: FILES_COPY.pageTitle }} />
           <Stack.Screen name="files/angles/[mapId]" options={{ headerShown: true, title: ANGLES_COPY.viewAngles }} />
+          {/* «قوالبي» / «مدوناتي» (web /templates/mine · /templates/{id} · /blogs/mine · /blogs/{token}). */}
+          <Stack.Screen name="templates/index" options={{ headerShown: true, title: TEMPLATES_COPY.pageTitle }} />
+          <Stack.Screen name="templates/[id]" options={{ headerShown: true, title: TEMPLATES_COPY.pageTitle }} />
+          <Stack.Screen name="blogs/index" options={{ headerShown: true, title: BLOGS_COPY.pageTitle }} />
+          <Stack.Screen name="blogs/[token]" options={{ headerShown: true, title: BLOGS_COPY.pageTitle }} />
           {/* Source reader (citation `[n]` taps) — owned by the source module; it sets its own title. */}
           <Stack.Screen name="source/[itemId]/[n]" options={{ headerShown: true, title: "المصدر" }} />
           <Stack.Screen name="settings" options={{ headerShown: true, title: "الإعدادات" }} />
