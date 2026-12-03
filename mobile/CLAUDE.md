@@ -24,7 +24,7 @@ app/                     expo-router routes ONLY (every file is a screen; defaul
   _layout.tsx            fonts/splash, QueryClient, Theme, Stack.Protected guards (update → unavailable → (app) | (auth))
   update-required.tsx    blocking «حدّث التطبيق» (min version / any 426)
   session-unavailable.tsx saved session but server unreachable — retry, session kept
-  (auth)/                login · otp · signup · verify-email · forgot-password · reset-password
+  (auth)/                login (email code — the landing, stack anchor) · login-password · signup · verify-email · forgot-password · reset-password
   (app)/                 index (home placeholder) · settings · account-restore (deletion grace)
 src/                     everything else — imported as `@/…`
   config/env.ts          EXPO_PUBLIC_* read once

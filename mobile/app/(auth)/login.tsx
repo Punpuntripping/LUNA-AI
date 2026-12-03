@@ -1,122 +1,190 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useRef, useState } from "react";
-import { StyleSheet, View, type TextInput } from "react-native";
+import { useCallback, useState } from "react";
+import { StyleSheet, View } from "react-native";
 
+import { requestOtp } from "@/api/auth";
 import { errorMessage } from "@/api/errors";
+import { isOtpUnavailable, MSG_OTP_PASSWORD_FALLBACK, otpRequestOutcome, passwordLoginHref } from "@/auth/login-routes";
 import { useSession } from "@/auth/session-store";
 import { AppText } from "@/components/AppText";
 import { AuthHeader } from "@/components/AuthHeader";
 import { Button } from "@/components/Button";
+import { CODE_LENGTH, CodeInput } from "@/components/CodeInput";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { LinkText } from "@/components/LinkText";
 import { Screen } from "@/components/Screen";
 import { TextField } from "@/components/TextField";
+import { useCooldown } from "@/hooks/use-cooldown";
 import { validateEmail } from "@/lib/validation";
 
+const RESEND_COOLDOWN_S = 60;
+const LABEL_PASSWORD_LOGIN = "تسجيل الدخول باستخدام كلمة المرور";
+
+// The signed-out landing: «تسجيل الدخول» by an emailed 6-digit code (POST
+// /auth/otp/request → /auth/otp/verify). The password form is one tap away
+// (/login-password) and takes over whenever codes cannot be sent.
 export default function LoginScreen() {
-  const params = useLocalSearchParams<{ email?: string; notice?: string }>();
-  const login = useSession((s) => s.login);
+  const params = useLocalSearchParams<{ email?: string }>();
+  const loginWithOtp = useSession((s) => s.loginWithOtp);
 
+  const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState(params.email ?? "");
-  const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<{ email?: string | null; password?: string | null }>({});
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const [serverError, setServerError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const passwordRef = useRef<TextInput>(null);
+  const [busy, setBusy] = useState(false);
+  const cooldown = useCooldown(RESEND_COOLDOWN_S);
 
-  // Leaving the screen (to otp / signup / forgot-password) drops errors and the password, so
-  // coming back shows a clean form; the typed email is kept.
+  // Back from the password form with a different email: take it and ask for
+  // a code for THAT address (adjust-state-on-param-change, no effect).
+  const [syncedEmailParam, setSyncedEmailParam] = useState(params.email);
+  if (params.email !== syncedEmailParam) {
+    setSyncedEmailParam(params.email);
+    if (params.email && params.email !== email.trim()) {
+      setEmail(params.email);
+      setStep("email");
+    }
+  }
+
+  // No stale error banner or half-typed code when the screen is left.
   useFocusEffect(
     useCallback(
       () => () => {
-        setErrors({});
+        setEmailError(null);
         setServerError(null);
-        setPassword("");
+        setCode("");
       },
       [],
     ),
   );
 
-  const submit = async () => {
-    const next = { email: validateEmail(email), password: password ? null : "كلمة المرور مطلوبة" };
-    setErrors(next);
+  const goToPassword = (notice?: string) => router.push(passwordLoginHref(email, notice));
+
+  /** POST /auth/otp/request. True = a code may be on its way. */
+  const request = async (): Promise<boolean> => {
     setServerError(null);
-    if (next.email || next.password) return;
-    setSubmitting(true);
+    setBusy(true);
     try {
-      await login(email, password);
-      // The root guard swaps to (app) — nothing to navigate here.
-    } catch (err) {
-      setServerError(errorMessage(err));
+      if (otpRequestOutcome(await requestOtp(email.trim())) === "fallback") {
+        goToPassword(MSG_OTP_PASSWORD_FALLBACK);
+        return false;
+      }
+      cooldown.start();
+      return true;
+    } catch (e) {
+      if (isOtpUnavailable(e)) goToPassword(MSG_OTP_PASSWORD_FALLBACK);
+      else setServerError(errorMessage(e));
+      return false;
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   };
 
+  const send = async () => {
+    const err = validateEmail(email);
+    setEmailError(err);
+    setServerError(null);
+    if (err) return;
+    if (await request()) {
+      setCode("");
+      setStep("code");
+    }
+  };
+
+  const resend = async () => {
+    setCode("");
+    await request();
+  };
+
+  const verify = async (value: string = code) => {
+    if (value.length !== CODE_LENGTH || busy) return;
+    setServerError(null);
+    setBusy(true);
+    try {
+      await loginWithOtp(email.trim(), value);
+      // The root guard swaps to (app) — nothing to navigate here.
+    } catch (e) {
+      // Switched off between the request and the verify: no code can work now.
+      if (isOtpUnavailable(e)) goToPassword(MSG_OTP_PASSWORD_FALLBACK);
+      else setServerError(errorMessage(e));
+      setCode("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (step === "email") {
+    return (
+      <Screen centred>
+        <AuthHeader title="تسجيل الدخول" subtitle="أدخل بريدك الإلكتروني وسنرسل إليه رمز دخول صالحاً لمدة قصيرة" />
+        <ErrorBanner message={serverError} />
+        <TextField
+          label="البريد الإلكتروني"
+          value={email}
+          onChangeText={setEmail}
+          error={emailError}
+          ltr
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          keyboardType="email-address"
+          textContentType="emailAddress"
+          returnKeyType="send"
+          onSubmitEditing={send}
+          testID="otp-email"
+        />
+        <Button label="إرسال الرمز" onPress={send} loading={busy} testID="otp-send" />
+        <Button
+          label={LABEL_PASSWORD_LOGIN}
+          variant="secondary"
+          onPress={() => goToPassword()}
+          disabled={busy}
+          testID="login-use-password"
+        />
+        <View style={styles.links}>
+          <View style={styles.row}>
+            <AppText variant="sm" tone="muted">
+              ليس لديك حساب؟
+            </AppText>
+            <LinkText label="إنشاء حساب" onPress={() => router.push("/signup")} />
+          </View>
+        </View>
+      </Screen>
+    );
+  }
+
   return (
     <Screen centred>
-      <AuthHeader title="تسجيل الدخول" />
-      <ErrorBanner message={params.notice ?? null} tone="info" />
+      {/* Non-committal like the web: the same 200 comes back for an address
+          that will never get an email (unknown account). */}
+      <AuthHeader title="أدخل الرمز" subtitle="إذا كان البريد مسجّلاً لدينا، أرسلنا إليه رمز الدخول" />
+      <AppText variant="sm" weight={600} align="center">
+        {email.trim()}
+      </AppText>
       <ErrorBanner message={serverError} />
-      <TextField
-        label="البريد الإلكتروني"
-        value={email}
-        onChangeText={setEmail}
-        error={errors.email}
-        ltr
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoComplete="email"
-        keyboardType="email-address"
-        textContentType="emailAddress"
-        returnKeyType="next"
-        onSubmitEditing={() => passwordRef.current?.focus()}
-        testID="login-email"
-      />
-      <TextField
-        ref={passwordRef}
-        label="كلمة المرور"
-        value={password}
-        onChangeText={setPassword}
-        error={errors.password}
-        ltr
-        secureTextEntry
-        autoCapitalize="none"
-        autoComplete="current-password"
-        textContentType="password"
-        returnKeyType="go"
-        onSubmitEditing={submit}
-        testID="login-password"
-      />
-      <View style={styles.forgot}>
-        <LinkText
-          label="نسيت كلمة المرور؟"
-          onPress={() =>
-            router.push({ pathname: "/forgot-password", params: email.trim() ? { email: email.trim() } : {} })
-          }
-          testID="login-forgot"
-        />
-      </View>
-      <Button label="تسجيل الدخول" onPress={submit} loading={submitting} testID="login-submit" />
+      <CodeInput value={code} onChange={setCode} onComplete={verify} error={!!serverError} editable={!busy} testID="otp-code" />
+      <Button label="تأكيد" onPress={() => verify()} loading={busy} disabled={code.length !== CODE_LENGTH} testID="otp-verify" />
       <View style={styles.links}>
-        <LinkText
-          label="الدخول برمز عبر البريد"
-          onPress={() => router.push({ pathname: "/otp", params: email.trim() ? { email: email.trim() } : {} })}
-        />
-        <View style={styles.row}>
+        {cooldown.active ? (
           <AppText variant="sm" tone="muted">
-            ليس لديك حساب؟
+            {`إعادة الإرسال بعد ${cooldown.secondsLeft} ثانية`}
           </AppText>
-          <LinkText label="إنشاء حساب" onPress={() => router.push("/signup")} />
-        </View>
+        ) : (
+          <LinkText label="إعادة إرسال الرمز" onPress={resend} disabled={busy} />
+        )}
+        <LinkText label="تغيير البريد الإلكتروني" onPress={() => setStep("email")} disabled={busy} />
+        <LinkText
+          label={LABEL_PASSWORD_LOGIN}
+          onPress={() => goToPassword()}
+          disabled={busy}
+          testID="login-code-use-password"
+        />
       </View>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  // Hugs the start edge (right in RTL) under the password field.
-  forgot: { alignItems: "flex-start", marginTop: -8 },
   links: { alignItems: "center", marginTop: 4 },
   row: { flexDirection: "row", alignItems: "center", gap: 6 },
 });
