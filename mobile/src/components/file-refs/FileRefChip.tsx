@@ -1,11 +1,13 @@
 import { memo } from "react";
-import { PixelRatio, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { PixelRatio, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 import { FILE_REFS_AR, type FileRefRow } from "@contracts";
 
 import { AppText } from "@/components/AppText";
 import { Icon } from "@/components/Icon";
+import { LRI, PDI } from "@/components/markdown/links";
 import { useReadingTextStyle } from "@/components/reading/ReadingText";
+import { fontFamilyFor } from "@/theme/fonts";
 import { useTheme } from "@/theme/ThemeProvider";
 import { MAX_FONT_SCALE, typeVariants } from "@/theme/typography";
 
@@ -84,6 +86,42 @@ export const FileRefChip = memo(function FileRefChip({
   row: FileRefRow;
   onOpen: (ref: string) => void;
 }) {
+  if (Platform.OS === "ios") return <FileRefTextChip row={row} onOpen={onOpen} />;
+  return <FileRefViewChip row={row} onOpen={onOpen} />;
+});
+
+/**
+ * iPhone: the chip as a NESTED Text span (like the `[n]` CitationPill), not an
+ * inline view. iOS (Fabric) mis-places inline views inside right-to-left
+ * paragraphs: the paragraph keeps the gap at the right spot but draws the
+ * square elsewhere, over other words (owner screenshot 2026-12-03, WI-7). A
+ * span flows with the text, so it can't drift; it loses only the rounded
+ * corners and shadow. A whole-document ref (`[F2]`) reads «الملف».
+ */
+function FileRefTextChip({ row, onOpen }: { row: FileRefRow; onOpen: (ref: string) => void }) {
+  const { colours } = useTheme();
+  const label = isWholeDocument(row) ? "الملف" : `${row.section_seq}`;
+  return (
+    <Text
+      testID={`file-ref-chip-${row.ref_id}`}
+      accessibilityRole="link"
+      accessibilityLabel={FILE_REFS_AR.chipLabel(row)}
+      onPress={() => onOpen(row.ref_id)}
+      suppressHighlighting={false}
+      style={{
+        fontFamily: fontFamilyFor[600],
+        fontSize: 13,
+        color: colours.fileRefFg,
+        backgroundColor: colours.fileRefBg,
+      }}
+    >
+      {`${LRI} ${label} ${PDI}`}
+    </Text>
+  );
+}
+
+/** Android: the rounded square as an inline view (placed correctly there). */
+function FileRefViewChip({ row, onOpen }: { row: FileRefRow; onOpen: (ref: string) => void }) {
   const reading = useReadingTextStyle();
   const { lineHeight, height, drop } = fileRefChipMetrics(
     reading?.scale ?? 1,
@@ -103,7 +141,7 @@ export const FileRefChip = memo(function FileRefChip({
       {({ pressed }) => <FileRefSquare row={row} pressed={pressed} lineHeight={lineHeight} minHeight={height} />}
     </Pressable>
   );
-});
+}
 
 const styles = StyleSheet.create({
   // Web: min-w-7 px-1.5 border rounded-md bg-card text-xs font-semibold.
