@@ -1187,3 +1187,57 @@ test("reset aborts in-flight sends and clears state", async () => {
   assert.deepEqual(h.store.getState().streams, {});
   assert.equal(h.engine.isSending(C1), false);
 });
+
+describe("onQueued — a new chat moves to its conversation once the bubble is there", () => {
+  test("fires once, after the optimistic row is cached and before the POST", async () => {
+    const h = harness();
+    h.cache.seed(C1, []); // a just-created conversation (useCreateConversation seeds it empty)
+    const seen: { rows: number; optimistic: boolean; posts: number }[] = [];
+    const promise = h.engine.send({
+      conversationId: C1,
+      content: "سؤالي الأول",
+      onQueued: () => {
+        const rows = h.cache.rows(C1);
+        seen.push({ rows: rows.length, optimistic: rows[0]?.isOptimistic === true, posts: h.posts.length });
+      },
+    });
+    await tick();
+    assert.deepEqual(seen, [{ rows: 1, optimistic: true, posts: 0 }]);
+
+    h.streams[0].push(frame("message_start", START));
+    h.streams[0].push(frame("done", DONE));
+    assert.equal((await promise).status, "done");
+    assert.equal(seen.length, 1, "never again");
+  });
+
+  test("a refusal still reports queued first (the screen moves back on the result)", async () => {
+    const h = harness();
+    h.cache.seed(C1, []);
+    let queued = 0;
+    const promise = h.engine.send({ conversationId: C1, content: "نص", onQueued: () => (queued += 1) });
+    await tick();
+    assert.equal(queued, 1);
+    h.streams[0].push(
+      frame("quota_exceeded", { meter: "ord", period: "daily", used: 1, limit: 1, resets_at: "", message_ar: "حد" }),
+    );
+    const result = await promise;
+    assert.equal(result.status, "refused");
+    assert.equal(h.cache.rows(C1).length, 0, "the bubble is gone again");
+  });
+
+  test("a throwing callback never stops the send", async () => {
+    const h = harness();
+    const promise = h.engine.send({
+      conversationId: C1,
+      content: "نص",
+      onQueued: () => {
+        throw new Error("boom");
+      },
+    });
+    await tick();
+    assert.equal(h.posts.length, 1);
+    h.streams[0].push(frame("message_start", START));
+    h.streams[0].push(frame("done", DONE));
+    assert.equal((await promise).status, "done");
+  });
+});

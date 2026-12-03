@@ -88,6 +88,10 @@ export interface SendParams {
   attachmentIds?: string[];
   /** What the optimistic bubble shows for those attachments. */
   optimisticAttachments?: Attachment[];
+  /** The optimistic user bubble is in the cache (before the POST) — a new
+   *  chat shows its conversation from here on (chat-route.ts). Not called for
+   *  a send cancelled before it got that far. */
+  onQueued?: () => void;
   /** `message_start` (or an adopted send): the server took the send — release
    *  the composer chips now, never earlier. */
   onCommitted?: () => void;
@@ -552,6 +556,11 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     cache.setMessages(conv, (d) => addOptimistic(d, optimistic));
     ctx.sentAt = now();
     ctx.lastByteAt = ctx.sentAt;
+    try {
+      ctx.params.onQueued?.();
+    } catch {
+      // Display only — never in the way of the send.
+    }
 
     let body: ReadableStream<Uint8Array>;
     try {

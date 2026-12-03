@@ -21,7 +21,8 @@ export const unstable_settings = { anchor: "index" };
 // Screens that show a header use StackHeader (RTL in Expo Go and in builds)
 // instead of the native one, which lays out LTR when I18nManager isn't RTL.
 // The chat screens draw their own header («☰» sidebar, «…» menu, the «المخرجات» leaf).
-// `index` only redirects to `c/new`: the app opens on a new conversation.
+// `index` only redirects to `c/new` (the `c/[id]` route, id «new»): the app
+// opens on a new conversation.
 //
 // KeyboardProvider (react-native-keyboard-controller — native module, needs a
 // dev build) drives the chat composer + list; useChatResumeOnForeground
@@ -51,7 +52,7 @@ export default function AppLayout() {
       >
         <Stack.Protected guard={!deletionPending}>
           <Stack.Screen name="index" />
-          <Stack.Screen name="c/new" />
+          {/* The chat — `c/new` AND `c/{id}` (one route: the first send moves the address in place). */}
           <Stack.Screen name="c/[id]" />
           {/* «مساحة العمل» + one item (2b) — they draw their own header (WI-n badge). */}
           <Stack.Screen name="workspace/[conversationId]" />

@@ -43,7 +43,8 @@ export interface WorkspaceItemRef {
   title: string;
 }
 
-const emptyData = (): MessagesData => ({ pages: [{ messages: [], has_more: false }], pageParams: [undefined] });
+/** A conversation with no messages (also: a just-created one, see useCreateConversation). */
+export const emptyData = (): MessagesData => ({ pages: [{ messages: [], has_more: false }], pageParams: [undefined] });
 
 function mapMessages(data: MessagesData, fn: (m: Message) => Message | null): MessagesData {
   return {

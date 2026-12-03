@@ -66,15 +66,17 @@ import { OutputsButton } from "./OutputsButton";
 import { ScrollToBottom } from "./ScrollToBottom";
 
 // M1 — the chat. `conversationId === null` is `c/new`: the first send creates
-// the conversation (POST), sends there, and replaces the route with `c/{id}`
-// once the server took the send (`message_start`) — the send engine is
-// app-wide, so the stream survives the route swap. A first send REFUSED by the
-// gate (quota / parallel — nothing persisted) deletes that just-created, empty
-// conversation and stays on `c/new` with the text and the banner (QA F6), so
-// no empty «محادثة جديدة» is left in the list.
+// the conversation (POST), sends there, and — as soon as the user's bubble is
+// in the cache (`onQueued`) — moves THIS screen to it (`onMoveTo`: the route's
+// address becomes `c/{id}` in place, chat/chat-route.ts). No navigation, no
+// remount: the bubble, «ريحان يفكّر» and the answer appear where the user is,
+// like the web. A first send REFUSED by the gate (quota / parallel — nothing
+// persisted) deletes that just-created, empty conversation and moves the
+// screen back to `c/new` with the text, the template and the banner (QA F6),
+// so no empty «محادثة جديدة» is left in the list.
 //
 // The «+» sheet (attachments, قالب, مدونة, مستوى التفصيل): on `c/new` adding a
-// file or a blog first creates the conversation and switches to it
+// file or a blog first creates the conversation and moves the screen to it
 // (`requireConversation`, web create-on-attach) — the typed draft and a picked
 // template ride along. Chips (attachments, template, blogs) leave the composer
 // only when the server took the send (`onCommitted`); a refusal keeps them and
@@ -88,9 +90,6 @@ const SCROLL_PILL_DISTANCE = 400;
 /** Opening a conversation keeps it pinned to the newest message until its
  *  content stops growing for this long (or the user drags) — QA N7. */
 const OPEN_PIN_SETTLE_MS = 1_200;
-/** `c/new` waits this long for `message_start` before showing `c/{id}` anyway
- *  (a gate refusal comes back well before; this only bounds a slow start). */
-const FIRST_SEND_WAIT_MS = 4_000;
 /** A keyboard dismissed for a modal that does not report hidden by then is
  *  frozen over anyway. */
 const KEYBOARD_DISMISS_WAIT_MS = 1_000;
@@ -119,7 +118,14 @@ const keyExtractor = (item: ChatItem) => item.key;
 const getItemType = (item: ChatItem) => item.kind;
 const renderItem = ({ item }: { item: ChatItem }) => <MessageRow item={item} />;
 
-export function ChatScreen({ conversationId }: { conversationId: string | null }) {
+export interface ChatScreenProps {
+  conversationId: string | null;
+  /** Show another conversation in THIS screen (`null` = back to a new chat):
+   *  the route moves its address without a navigation (chat/chat-route.ts). */
+  onMoveTo: (conversationId: string | null) => void;
+}
+
+export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
   const { colours } = useTheme();
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlashListRef<ChatItem>>(null);
@@ -171,8 +177,6 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
   const create = useCreateConversation();
   const removeConversation = useDeleteConversation();
   const [createError, setCreateError] = useState<string | null>(null);
-  // c/new: created + sent, waiting for the server to take it (see top note).
-  const [firstSending, setFirstSending] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -286,8 +290,8 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
 
   // ---- create-on-attach (c/new) ----
   // Adding a file or a blog on c/new needs a conversation to own it: create
-  // it, carry the draft + template over, switch the route, and hand back the
-  // id (null = failed, the banner says why). One creation at a time.
+  // it, carry the draft + template over, move this screen to it, and hand back
+  // the id (null = failed, the banner says why). One creation at a time.
   const pendingCreate = useRef<Promise<string | null> | null>(null);
   const requireConversation = useCallback((): Promise<string | null> => {
     if (conversationId) return Promise.resolve(conversationId);
@@ -303,7 +307,7 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
           setDraft(NEW_CHAT_DRAFT, "");
         }
         useComposerExtrasStore.getState().carryTemplate(NEW_CHAT_DRAFT, id);
-        if (mounted.current) router.replace({ pathname: "/c/[id]", params: { id } });
+        if (mounted.current) onMoveTo(id);
         return id;
       } catch (err) {
         if (mounted.current) setCreateError(errorMessage(err));
@@ -314,7 +318,7 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     })();
     pendingCreate.current = pending;
     return pending;
-  }, [conversationId, create, setDraft]);
+  }, [conversationId, create, setDraft, onMoveTo]);
 
   const extras = useComposerExtraActions({
     conversationId,
@@ -368,15 +372,14 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
       return;
     }
     setDraft(NEW_CHAT_DRAFT, "");
-    setFirstSending(true);
-    let settled = false;
-    const open = () => {
-      if (settled) return;
-      settled = true;
-      setFirstSending(false);
-      if (mounted.current) router.replace({ pathname: "/c/[id]", params: { id } });
+    // The screen moves to the conversation once the bubble is there (never
+    // empty in between); any outcome but a clean refusal ends up there too.
+    let shown = false;
+    const show = () => {
+      if (shown || !mounted.current) return;
+      shown = true;
+      onMoveTo(id);
     };
-    const timer = setTimeout(open, FIRST_SEND_WAIT_MS);
     chatEngine
       .send({
         conversationId: id,
@@ -385,44 +388,35 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
         // conversation first) — only a template, already in `content`.
         attachmentIds: attachmentIds.length ? attachmentIds : undefined,
         optimisticAttachments,
-        onCommitted: () => {
-          release();
-          clearTimeout(timer);
-          open();
-        },
+        onQueued: show,
+        onCommitted: release,
       })
       .then((result) => {
-        clearTimeout(timer);
         if (result.status === "refused") {
           const restore = result.restoreText && typed.trim() ? typed : null;
-          // Already shown as c/{id} (slow refusal after the fallback) but the
-          // conversation still has no message: same clean-up, back to c/new.
-          const navigated = settled;
           const persisted = chronological(qc.getQueryData<MessagesData>(messageKeys.list(id))).some(
             (m) => !m.isOptimistic && !m.isFailed,
           );
           // Files / blogs the user added there meanwhile keep it alive.
           const userAdded =
             attachmentUploads.list(id).length > 0 || (useComposerExtrasStore.getState().blogs[id]?.length ?? 0) > 0;
-          if ((!navigated || !persisted) && !userAdded) {
-            // Nothing was persisted: drop the empty conversation, keep the user
-            // on c/new with their text, their template and the server's banner.
-            settled = true;
-            setFirstSending(false);
+          if (!persisted && !userAdded) {
+            // Nothing was persisted: drop the empty conversation, back to c/new
+            // (same screen) with the text, the template and the server's banner.
             streamStore.setNotice(id, null);
             streamStore.setNotice(NEW_CHAT_DRAFT, result.notice);
             if (restore) restoreDraft(NEW_CHAT_DRAFT, restore);
             removeConversation.mutate(id);
-            if (navigated) router.replace("/c/new");
+            if (shown && mounted.current) onMoveTo(null);
             return;
           }
           // The conversation stays: the composer (text + template) moves to it.
           if (restore) restoreDraft(id, restore);
           useComposerExtrasStore.getState().carryTemplate(NEW_CHAT_DRAFT, id);
         }
-        open();
+        show();
       })
-      .catch(() => open());
+      .catch(() => show());
   }, [
     draft,
     conversationId,
@@ -436,6 +430,7 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
     restoreDraft,
     removeConversation,
     qc,
+    onMoveTo,
   ]);
 
   // ---- banner lifetime (QA N3) ----
@@ -729,7 +724,7 @@ export function ChatScreen({ conversationId }: { conversationId: string | null }
           running={running}
           atParallelCap={parallel.atCap}
           parallelCap={parallel.cap}
-          busy={create.isPending || firstSending}
+          busy={create.isPending}
           demo={isDemo}
           onStartNewChat={() => router.replace("/c/new")}
           conversationId={conversationId}

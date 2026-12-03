@@ -19,6 +19,7 @@ import {
 } from "@/api/conversations";
 
 import { conversationKeys, messageKeys } from "./keys";
+import { emptyData, type MessagesData } from "./message-cache";
 
 // Conversation list (L1–L4) — mirrors frontend/hooks/use-conversations.ts:
 // offset pages of 30, server order starred-first then most recent. Star /
@@ -66,13 +67,18 @@ export function useConversationDetail(conversationId: string | undefined) {
   });
 }
 
-/** Lazy creation on the first send (`c/new` → POST → replace route → send). */
+/** Lazy creation on the first send (or file / blog) of a new chat — the
+ *  screen then moves its address to `c/{id}` in place (chat-route.ts). A new
+ *  conversation has no messages: seeding that spares the moved screen a
+ *  loading spinner and a fetch racing the optimistic bubble. */
 export function useCreateConversation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => createConversation(),
     onSuccess: (conversation) => {
       qc.setQueryData(conversationKeys.detail(conversation.conversation_id), conversation);
+      const messages = messageKeys.list(conversation.conversation_id);
+      if (!qc.getQueryData<MessagesData>(messages)) qc.setQueryData<MessagesData>(messages, emptyData());
       void qc.invalidateQueries({ queryKey: conversationKeys.lists() });
     },
   });
