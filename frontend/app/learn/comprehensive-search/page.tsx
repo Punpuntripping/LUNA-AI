@@ -6,7 +6,7 @@ import { ogImageUrl } from "@/lib/seo/og";
 
 const TITLE = "البحث الشامل في ريحان — من مستندات قضيتك إلى تقرير واحد";
 const DESCRIPTION =
-  "كيف يعمل ريحان على مستندات قضيتك: يقسّم كل مستند إلى أقسام، ويربطها بخيوط تبيّن ما يقوّي موقفك وما يضعفه وأين يتعارض كلام خصمك، ثم يجري «البحث الشامل» — عدة أبحاث عميقة في الأنظمة والأحكام والقرارات تجتمع في تقرير واحد يحيلك إلى أقسام مستندك وإلى مصادرها الرسمية.";
+  "كيف يعمل «البحث الشامل» في ريحان: يستخرج من مستندات قضيتك «الخيوط» — الحجج التي تقوم عليها قضيتك، لك وعليك — ثم يجري لكل خيط بحثاً عميقاً في الأنظمة والأحكام والقرارات، ويجمع تقارير تلك الأبحاث في تقرير واحد متكامل، بمثال حقيقي من قرار لجنة ضريبية.";
 const URL = "https://rayhanai.com/learn/comprehensive-search";
 const OG_IMAGE = ogImageUrl("البحث الشامل في ريحان");
 
@@ -30,8 +30,8 @@ export const metadata: Metadata = {
   },
 };
 
-// «البحث الشامل» — the document-workflow explainer (الأقسام → الخيوط → البحث
-// العميق → البحث الشامل), listed under «عن ريحان» › «تعرّف على ريحان» in
+// «البحث الشامل» — the document-workflow explainer (الخيوط → البحث العميق →
+// البحث الشامل, with the demo's real example), listed under «عن ريحان» › «تعرّف على ريحان» in
 // site-nav.ts. Full content, indexable, listed in the sitemap's `static`
 // section. Public via the /learn AuthGuard prefix — no PUBLIC_PREFIXES entry
 // needed.
@@ -42,6 +42,7 @@ export default function ComprehensiveSearchLessonPage() {
     description: DESCRIPTION,
     url: URL,
     datePublished: "2026-11-28",
+    dateModified: "2026-12-06",
   });
 
   return (
