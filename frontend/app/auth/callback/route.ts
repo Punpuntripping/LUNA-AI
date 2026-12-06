@@ -8,6 +8,7 @@ import {
   nextForIdentity,
   safeNext,
 } from "@/lib/safe-next";
+import { carryLanding } from "@/lib/library/carry";
 
 /**
  * Auth callback handler — BOTH round trips land here.
@@ -132,11 +133,15 @@ export async function GET(request: Request) {
   // rather than onto a page belonging to whoever was signed in before.
   // Unscoped values are untouched: this returns `next` whenever no `u` rode
   // along, which is every anonymous conversion and every email confirmation.
-  const landing = nextForIdentity(
+  const resolved = nextForIdentity(
     rawNext,
     rawIdentity,
     data.session?.user?.id ?? null,
   );
+  // A library DOCUMENT `next` with no `u` is a signup/sign-in from that page:
+  // land in a new conversation carrying it instead (lib/library/carry). A
+  // scoped `next` is a session-expiry return and goes back to the page.
+  const landing = isIdentityTag(rawIdentity) ? resolved : carryLanding(resolved);
 
   return NextResponse.redirect(`${base}${landing}`);
 }

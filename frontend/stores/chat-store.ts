@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   DeepSearchStage,
   LibraryFilePick,
+  LibraryGreeting,
   LibraryItemRef,
   NextStep,
   NextStepKind,
@@ -409,6 +410,10 @@ interface ChatState {
   // ``pendingBlogTokens`` twin); attached by the destination ChatInput. The
   // live chips are ordinary ``pendingFiles`` entries with ``fromLibrary``.
   pendingLibraryFilePicks: LibraryFilePick[];
+  // Screen-only «اش بتسأل عن هذا الحكم: …» line for the conversation a library
+  // signup landed in (lib/library/carry.ts). Rendered by MessageList's empty
+  // state for THAT conversation only; never sent, never saved.
+  libraryGreeting: LibraryGreeting | null;
   // قالب chip picked from the composer's «+» menu. Single-slot — the planner
   // drafts from ONE template, so picking another replaces it. Cleared on
   // conversation switch (same discipline as files/blogs); ``pendingTemplateCarry``
@@ -550,6 +555,7 @@ interface ChatState {
   ) => void;
   setPendingLibraryRefs: (refs: LibraryItemRef[]) => void;
   clearPendingLibraryRefs: () => void;
+  setLibraryGreeting: (greeting: LibraryGreeting | null) => void;
   setPendingTemplate: (template: PendingTemplate | null) => void;
   setPendingTemplateCarry: (template: PendingTemplate | null) => void;
   openWorkspaceItem: (conversationId: string, itemId: string) => void;
@@ -719,6 +725,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   pendingLibraryItems: [],
   pendingLibraryRefs: [],
   pendingLibraryFilePicks: [],
+  libraryGreeting: null,
   pendingTemplate: null,
   pendingTemplateCarry: null,
   errorByConversation: {},
@@ -982,6 +989,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingLibraryRefs: (refs) => set({ pendingLibraryRefs: refs }),
 
   clearPendingLibraryRefs: () => set({ pendingLibraryRefs: [] }),
+  setLibraryGreeting: (greeting) => set({ libraryGreeting: greeting }),
 
   setPendingTemplate: (template) => set({ pendingTemplate: template }),
 
@@ -1416,6 +1424,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       pendingLibraryItems: [],
       pendingLibraryRefs: [],
       pendingLibraryFilePicks: [],
+      libraryGreeting: null,
       pendingTemplate: null,
       pendingTemplateCarry: null,
       errorByConversation: {},

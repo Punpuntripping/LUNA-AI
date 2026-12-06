@@ -19,6 +19,7 @@ import {
 // The "G" mark moved to the shared quick-signup module so the gate surfaces
 // and this form render the identical logo.
 import { GoogleIcon } from "@/components/auth/GoogleQuickSignup";
+import { carryLanding } from "@/lib/library/carry";
 import { PasswordInput } from "@/components/ui/password-input";
 import { EmailOtpLogin } from "@/components/auth/EmailOtpLogin";
 import { flushAnalytics, track } from "@/lib/analytics/client";
@@ -177,7 +178,9 @@ export function LoginForm() {
    * and no behaviour change for the anonymous funnel.
    */
   const resolveLanding = async (): Promise<string> => {
-    if (!identityParam) return nextTarget;
+    // Unscoped = an anonymous CTA. From a library document that now means a
+    // new conversation carrying the page, not the page (lib/library/carry).
+    if (!identityParam) return carryLanding(nextTarget);
     const { data } = await supabase.auth.getSession();
     return nextForIdentity(
       nextParam,

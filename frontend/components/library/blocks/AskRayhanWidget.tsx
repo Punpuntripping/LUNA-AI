@@ -8,6 +8,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { useAuthStore } from "@/stores/auth-store";
 import { setPendingIntent } from "@/lib/post-login-intent";
+import { stashLibraryCarryContext } from "@/lib/library/carry-context";
 import {
   postAnonAsk,
   getAnonTeaser,
@@ -64,6 +65,7 @@ export function AskRayhanWidget({
   pageType,
   pageId,
   pageTitle,
+  pageSource,
 }: AskRayhanWidgetProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -89,6 +91,20 @@ export function AskRayhanWidget({
   const handleTurnstileState = useCallback((state: TurnstileState) => {
     turnstileState.current = state;
   }, []);
+
+  // Anonymous reader on a carryable page: leave its title (and a judgment's
+  // court) for the post-signup greeting — a signup from here lands in a new
+  // conversation, not back on this page (lib/library/carry.ts).
+  useEffect(() => {
+    if (isAuthenticated || !isCarryablePageType(pageType)) return;
+    stashLibraryCarryContext({
+      path: pathname,
+      pageType,
+      pageId,
+      title: pageTitle || null,
+      source: pageSource ?? null,
+    });
+  }, [isAuthenticated, pathname, pageType, pageId, pageTitle, pageSource]);
 
   // On mount: reveal a just-claimed answer for this page (auto-open once), else
   // re-hydrate a prior teaser from localStorage (refresh continuity).

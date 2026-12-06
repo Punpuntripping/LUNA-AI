@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
 import { useChatStore } from "@/stores/chat-store";
@@ -10,6 +10,9 @@ import { consumePendingIntent } from "@/lib/post-login-intent";
 import { loginHref } from "@/lib/safe-next";
 import { getLastAuthIdentity } from "@/lib/auth-identity";
 import { storeClaimedAnswer } from "@/lib/library/ask";
+import { readCarryFrom } from "@/lib/library/carry";
+import { readLibraryCarryContext } from "@/lib/library/carry-context";
+import type { LibraryItemRef } from "@/types";
 import { AccountDeletionPendingScreen } from "@/components/auth/AccountDeletionPendingScreen";
 
 interface Props {
@@ -135,6 +138,9 @@ export function AuthGuard({ children }: Props) {
     useAuthStore();
 
   const isPublic = isPublicPath(pathname);
+  // True once a stored intent or a `/chat?from=` carry has claimed this signed-
+  // in session's landing — see the intent consumer below.
+  const postLoginHandledRef = useRef(false);
 
   useEffect(() => {
     loadUser();
@@ -196,10 +202,76 @@ export function AuthGuard({ children }: Props) {
   //                         drain effect so the page arrives as a composer CHIP —
   //                         which is what makes it ride `attachment_ids` on the
   //                         first message (simple_search_family §8).
+  //   /chat?from=<library page>
+  //                       → the same carry, for EVERY signup from a library
+  //                         document (lib/library/carry.ts): LoginForm and
+  //                         /auth/callback turn the page's `?next=` into this
+  //                         landing. A stored intent wins — it may carry the
+  //                         reader's own question or a claim — so the first one
+  //                         to run in a signed-in session owns the landing
+  //                         (`postLoginHandledRef`); the email path consumes
+  //                         the intent on /login a moment BEFORE LoginForm's
+  //                         push reaches /chat?from=…, and must not carry twice.
+  //
+  // Both library branches also set the screen-only greeting
+  // («اش بتسأل عن هذا الحكم: …») for the new conversation.
+  useEffect(() => {
+    if (!isAuthenticated) postLoginHandledRef.current = false;
+  }, [isAuthenticated]);
+
   useEffect(() => {
     if (isLoading || !isAuthenticated) return;
+
+    async function startLibraryChat(
+      ref: LibraryItemRef,
+      question: string | null,
+    ): Promise<void> {
+      const created = await conversationsApi.create({ case_id: null });
+      const newId = created.conversation.conversation_id;
+      const chat = useChatStore.getState();
+      chat.setPendingLibraryRefs([ref]);
+      // The question they had already typed into «اسأل ريحان» before the
+      // signup wall, drained by the destination ChatInput on mount. Set only
+      // when there is one — the slot is otherwise the new-chat handoff's.
+      const draft = (question ?? "").trim();
+      if (draft) chat.setPendingComposerDraft(draft);
+      // Title + court come from the page the reader was on, when it left them.
+      const ctx = readLibraryCarryContext({ pageType: ref.pageType, pageId: ref.pageId });
+      chat.setLibraryGreeting({
+        conversationId: newId,
+        pageType: ref.pageType,
+        pageId: ref.pageId,
+        title: ref.title ?? ctx?.title ?? null,
+        source: ctx?.source ?? null,
+      });
+      useSidebarStore.getState().setSelectedConversation(newId);
+      router.replace(`/chat/${newId}`);
+    }
+
     const intent = consumePendingIntent();
-    if (!intent) return;
+    if (!intent) {
+      if (pathname !== "/chat" || postLoginHandledRef.current) return;
+      const carry = readCarryFrom(window.location.search);
+      if (!carry) return;
+      postLoginHandledRef.current = true;
+      // The page's own context, matched on its path — a blog page's id may be
+      // a share token the path alone cannot give.
+      const ctx = readLibraryCarryContext({ path: carry.path });
+      void startLibraryChat(
+        {
+          pageType: ctx?.pageType ?? carry.pageType,
+          pageId: ctx?.pageId ?? carry.pageId,
+          title: ctx?.title ?? null,
+        },
+        null,
+      ).catch(() => {
+        // No conversation — put the reader back on the page they came from
+        // rather than an empty /chat.
+        router.replace(carry.path);
+      });
+      return;
+    }
+    postLoginHandledRef.current = true;
     void (async () => {
       try {
         if (intent.type === "chat_with_blog") {
@@ -219,30 +291,22 @@ export function AuthGuard({ children }: Props) {
           const template = await formsApi.openInWriter(intent.slug);
           router.replace(`/templates/${template.template_id}`);
         } else if (intent.type === "chat_with_library_item") {
-          const created = await conversationsApi.create({ case_id: null });
-          const newId = created.conversation.conversation_id;
-          useChatStore.getState().setPendingLibraryRefs([
+          await startLibraryChat(
             {
               pageType: intent.page_type,
               pageId: intent.page_id,
               title: intent.title,
             },
-          ]);
-          // The question they had already typed into «اسأل ريحان» before the
-          // signup wall, drained by the destination ChatInput on mount. Set only
-          // when there is one — the slot is otherwise the new-chat handoff's.
-          const draft = (intent.question ?? "").trim();
-          if (draft) {
-            useChatStore.getState().setPendingComposerDraft(draft);
-          }
-          useSidebarStore.getState().setSelectedConversation(newId);
-          router.replace(`/chat/${newId}`);
+            intent.question ?? null,
+          );
         }
       } catch {
         // Dropped silently — the default post-login landing takes over.
       }
     })();
-  }, [isLoading, isAuthenticated, router]);
+    // `pathname` re-runs this on the /login → /chat?from=… hop of the email
+    // path; a run with nothing stored and no `from` is two storage reads.
+  }, [isLoading, isAuthenticated, router, pathname]);
 
   useEffect(() => {
     if (isLoading) return;

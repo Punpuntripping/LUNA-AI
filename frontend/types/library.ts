@@ -537,6 +537,11 @@ export interface AskRayhanWidgetProps {
   pageType: LibraryPageType;
   pageId: string;
   pageTitle: string;
+  /**
+   * Judgments only: the raw `court`. Kept for the post-signup greeting
+   * «اش بتسأل عن هذا الحكم: … من الدائرة التجارية بديوان المظالم».
+   */
+  pageSource?: string | null;
 }
 
 export interface CalculatorBlockProps {

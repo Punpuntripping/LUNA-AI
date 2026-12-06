@@ -438,6 +438,7 @@ export default async function JudgmentDocPage({ params }: PageProps) {
         pageType="judgment"
         pageId={doc.slug}
         pageTitle={doc.subject}
+        pageSource={doc.court || null}
       />
     </LibraryPageShell>
   );

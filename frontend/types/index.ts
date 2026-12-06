@@ -285,6 +285,17 @@ export interface LibraryItemRef {
 }
 
 /**
+ * The screen-only greeting a conversation opens with after a signup from a
+ * library page («اش بتسأل عن هذا الحكم: …», `lib/library/carry.ts`). Shown by
+ * the empty state of THAT conversation only; never saved as a message.
+ */
+export interface LibraryGreeting extends LibraryItemRef {
+  conversationId: string;
+  /** Judgments only: the raw `court` string, phrased at render time. */
+  source: string | null;
+}
+
+/**
  * A library object attached to the composer, rendered as a chip beside file
  * attachments — the `PendingBlog` twin for «تحدّث مع ريحان عن هذه الصفحة»
  * (`.claude/plans/simple_search_family.md` §8).

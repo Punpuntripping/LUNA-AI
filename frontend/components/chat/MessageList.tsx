@@ -27,6 +27,7 @@ import { FilesProgress } from "@/components/chat/FilesProgress";
 import { DeepSearchSummaryChip } from "@/components/chat/DeepSearchSummaryChip";
 import { FailedResponseBubble } from "@/components/chat/FailedResponseBubble";
 import { ScrollToBottom } from "@/components/chat/ScrollToBottom";
+import { LibraryGreeting } from "@/components/chat/LibraryGreeting";
 import type { PlanChoiceHandler } from "@/components/chat/PlanCard";
 import type { Message, TemplateUsed } from "@/types";
 
@@ -90,6 +91,7 @@ export function MessageList({
     (s) => (s.streams[conversationId]?.content.length ?? 0) > 0,
   );
   const isStreaming = useIsStreaming(conversationId);
+  const libraryGreeting = useChatStore((s) => s.libraryGreeting);
 
   // Window C: artifact lookup keyed by workspace_item.item_id → {kind, title}.
   // Re-uses the workspace list query the WorkspacePane already loads so this
@@ -415,6 +417,10 @@ export function MessageList({
 
   // Empty state
   if (messages.length === 0 && !isStreaming) {
+    // A library signup landed here: Rayhan's question about the carried page.
+    if (libraryGreeting?.conversationId === conversationId) {
+      return <LibraryGreeting greeting={libraryGreeting} className={className} />;
+    }
     return (
       <div
         dir="rtl"
