@@ -120,6 +120,16 @@ export const SITE_NAV: NavGroup[] = [
         section: "تعرّف على ريحان",
         enabled: true,
       },
+      // The deep-search explainer (replay → five sources → a real result →
+      // time + cost). Sits right before «البحث الشامل»; the two pages link to
+      // each other. Public via the /learn prefix, not on the /learn hub.
+      {
+        label: "البحث العميق",
+        href: "/learn/deep-search",
+        description: "يخطّط، يبحث، يفلتر، يكتب — في خمسة مصادر رسمية",
+        section: "تعرّف على ريحان",
+        enabled: true,
+      },
       // The document-workflow explainer (الأقسام → الخيوط → البحث العميق →
       // البحث الشامل). Lives at /learn/… (public via the /learn prefix) but is
       // listed here, where the owner asked for it — so the /learn hub, which

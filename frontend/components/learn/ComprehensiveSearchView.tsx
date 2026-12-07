@@ -20,6 +20,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
+import { SearchReplay, type ReplayScript } from "@/components/learn/SearchReplay";
 import { ANGLE_KIND_STYLE } from "@/components/files/angles/angle-style";
 import {
   ANGLE_KIND_HINTS,
@@ -50,7 +51,9 @@ import { cn } from "@/lib/utils";
  * Never a customer's file or case here.
  *
  * Reader-facing words only — no model or vendor names, no internal component
- * names, no thresholds or timings.
+ * names, no thresholds. The only timings are the hero replay's (owner
+ * 2026-12-07: "add it to the extended search" — the /learn/deep-search
+ * replay), and those are the demo run's own (see `SHAMIL_REPLAY`).
  *
  * COSTS (owner, 2026-11-28): each step shows what it costs, and EVERY figure
  * is measured, not estimated — production cost ledger, points = ledger cost,
@@ -184,6 +187,61 @@ const FEATURED_THREAD = {
     "ما مدى كفاية الاستدلال بإشعار سداد ضريبة، دون مستند يبيّن قيمة التوريد ذاته، لإثبات بلوغ التوريدات حد التسجيل الإلزامي؟",
   places: [19, 13, 10, 18, 15],
 } as const;
+
+// ---------------------------------------------------------------------------
+// The hero replay — the demo's «بحث شامل» run (run e83dda9c), timed from the
+// «نفّذ الخطة» message (2026-11-28 13:59:09 UTC). No screen recording exists,
+// so ONLY milestones the database proves are timed:
+//   reports posted (workspace_items.created_at): search 3 (64929c4d) 01:55 ·
+//     search 1 (06e502a6) 02:18 · search 2 (57afacb3) 02:40 → «اكتمل n من 3»
+//   merger: right after the last report → merged item c5575468 at 06:49
+//     (ledger: merger ran 246 s)
+//   writing the chat answer: 06:49 → end of turn ≈ 07:11 (ledger flush 431.9 s)
+// The plan was made BEFORE the clock (the plan card the user approved), so
+// «يخطّط» is done from 00:00. Header details are the app card's own rotating
+// labels (DeepSearchProgress EXTENDED_PHRASES) — cosmetic there too, not
+// logged stage times; «تلخيص الإجابة للمحادثة» is the backend's writing label.
+// ---------------------------------------------------------------------------
+
+const SHAMIL_REPLAY: ReplayScript = {
+  title: "بحث شامل",
+  question:
+    "هذا قرار صدر ضد موكلي. أريد دليلاً تفصيلياً لكيف أعترض عليه: ما نقاط الاعتراض، وما قوة كل نقطة، وما نقاط ضعفنا ونقاط ضعف الخصم؟",
+  attachment: "قرار ضريبي VD-2020-91.pdf",
+  marks: [
+    [0, 0],
+    [115, 3600],
+    [138, 4400],
+    [160, 5200],
+    [409, 10400],
+    [431, 11800],
+  ],
+  details: [
+    [0, "تجهيز البحوث المتوازية…"],
+    [8, "البحث في المصادر…"],
+    [45, "مطابقة النتائج بالأسئلة…"],
+    [85, "كتابة تقارير البحوث…"],
+    [160, "دمج التقارير في جواب واحد…"],
+    [250, "التوفيق بين التقارير…"],
+    [330, "توثيق المراجع…"],
+    [409, "تلخيص الإجابة للمحادثة"],
+  ],
+  extras: [
+    [0, "اكتمل 0 من 3"],
+    [115, "اكتمل 1 من 3"],
+    [138, "اكتمل 2 من 3"],
+    [160, "اكتمل 3 من 3"],
+  ],
+  rows: [
+    { label: "يخطّط: 3 أبحاث لخيوط قضيتك", from: 0, to: 0 },
+    { label: "يبحث: 3 أبحاث عميقة معاً", from: 0, to: 160 },
+    { label: "يدمج التقارير في تقرير واحد", from: 160, to: 409 },
+    { label: "يكتب", from: 409, to: 431 },
+  ],
+  srText:
+    "إعادة لبحث شامل حقيقي: خطة من 3 أبحاث عميقة تعمل معاً واكتملت خلال دقيقتين وأربعين ثانية، ثم دمج تقاريرها في تقرير واحد، واكتمل كله في نحو سبع دقائق.",
+  caption: "إعادة مُسرَّعة لبحث شامل حقيقي — الأوقات على البطاقة من سجلّه الفعلي.",
+};
 
 const SEARCHES = [
   {
@@ -435,7 +493,7 @@ export function ComprehensiveSearchView() {
             ريحان، ومستوى جديد من البحث
           </h1>
           <p className="mx-auto mt-4 max-w-2xl text-lg font-semibold leading-relaxed text-foreground">
-            نقدّم لكم «البحث الشامل» — أقوى بثلاثة أضعاف من البحث العادي.
+            نقدّم لكم «البحث الشامل» — أقوى بثلاثة أضعاف من البحث العميق.
           </p>
           <p className="mx-auto mt-3 max-w-2xl text-base leading-relaxed text-muted-foreground">
             ترفع مستندات قضيتك، فيستخرج منها ريحان «الخيوط»: الحجج التي تقوم
@@ -443,6 +501,9 @@ export function ComprehensiveSearchView() {
             والأحكام والقرارات، ويجمع «البحث الشامل» تقارير تلك الأبحاث في
             تقرير واحد متكامل.
           </p>
+          <div className="mt-10">
+            <SearchReplay script={SHAMIL_REPLAY} />
+          </div>
         </div>
       </section>
 
@@ -692,6 +753,15 @@ export function ComprehensiveSearchView() {
           <p className="mt-6 flex items-center justify-center gap-2 text-center text-sm leading-relaxed text-muted-foreground">
             <LibraryCitation n={3} />
             <span>رقم المرجع يفتح لك نص المادة أو الحكم من مصدره.</span>
+          </p>
+          <p className="mt-3 text-center text-sm">
+            <Link
+              href="/learn/deep-search"
+              className="inline-flex items-center gap-1 font-semibold text-primary underline-offset-4 hover:underline"
+            >
+              كيف يعمل البحث العميق؟
+              <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+            </Link>
           </p>
         </div>
       </section>
