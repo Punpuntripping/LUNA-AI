@@ -126,6 +126,8 @@ agents/deep_search_v4/tests/*
 !agents/deep_search_v4/tests/test_segmented_delivery_wiring.py
 # aggregator file refs (aggregator_file_refs.md §7): numbering, flagged prompt, tag resolution
 !agents/deep_search_v4/tests/test_aggregator_file_refs.py
+# sector_picker: the documents' summaries + «الخيوط» it sees, and its 2–7 bound
+!agents/deep_search_v4/tests/test_sector_picker_file_context.py
 # access-tiers / library-gating suites are durable — they pin revenue and
 # entitlement invariants (unlock idempotency, the frozen-library predicate, the
 # شرح exclusion, the ISR cache-leak guard). Losing them loses the contract.

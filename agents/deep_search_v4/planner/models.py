@@ -16,7 +16,7 @@ The planner is a **two-phase** agent:
   confirmation on a situation told at length.
   Sectors moved out in Wave B (2026-05-24): the dedicated
   :mod:`~agents.deep_search_v4.sector_picker` agent runs in parallel with the
-  executors and emits a 2–5 sector AND-filter. The picker has visibility
+  executors and emits a 2–7 sector AND-filter. The picker has visibility
   into per-sector example regulations (see ``sector_picker/prompts.py``)
   which the decider's flat 38-name list never did — diagnosed in conv
   ``faa3b71e``.

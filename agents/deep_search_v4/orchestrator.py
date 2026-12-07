@@ -78,6 +78,7 @@ from agents.deep_search_v4.ura.reg_adapter import reg_compliance_to_rqr
 from agents.deep_search_v4.ura.schema import UnifiedRetrievalArtifact
 from agents.deep_search_v4.planner import PlannerDeps, RetrievalConfig
 from agents.deep_search_v4.sector_picker import run_sector_picker
+from agents.deep_search_v4.sector_picker.file_context import load_file_threads
 from agents.utils.agent_models import usage_by_model
 from agents.utils.conversation_memory import CONVERSATION_MEMORY_LABEL
 from agents.utils.prior_coverage import PRIOR_COVERAGE_LABEL, render_prior_coverage
@@ -1040,10 +1041,13 @@ def _spawn_sector_picker_task(
     future at its sector-filter join point (post-RPC, before the reranker). The
     picker reads the assembled ``ContextBlock`` list the aggregator + expanders
     will see, so its view of the question matches what the rest of the pipeline
-    gets — minus the ``case_document`` blocks, which only the two expanders and
-    the aggregator receive (case_documents_forwarding.md D11).
+    gets — minus the documents' text, which only the two expanders and the
+    aggregator receive (case_documents_forwarding.md D11). Of the documents the
+    picker gets each one's heading + summary and the files' «الخيوط» (owner
+    2026-12-07, ``sector_picker.file_context``): without them «حلّل العقد المرفق»
+    reached it with no subject at all.
 
-    Resolves to ``list[str]`` (2-5 canonical sector names) when the picker
+    Resolves to ``list[str]`` (2-7 canonical sector names) when the picker
     emits a valid filter, or ``None`` for every failure mode (timeout, error,
     null output, under-min / over-max). The loops treat ``None`` as
     "no filter" and run unfiltered.
@@ -1065,18 +1069,50 @@ def _spawn_sector_picker_task(
         else (getattr(decision, "mode", None) or "reg_compliance_led")
     )
 
-    coro = run_sector_picker(
-        query=query,
-        mode=mode,
-        planner_brief=planner_brief,
-        context_blocks=blocks,
-        model_override=deps.model_override,
-        query_id=getattr(deps, "query_id", 0) or 0,
-        conversation_id=getattr(deps, "conversation_id", "") or "",
-    )
+    # The documents the expanders get, as heading + summary only — never their
+    # text. Under «بحث شامل» that is every file the runner attached.
+    items = getattr(deps, "attached_items", None) or []
+    whole_file = _whole_file_caps(deps) is not None
+    docs = _whole_file_documents(items) if whole_file else forwardable_documents(items)
+    try:
+        document_blocks = build_case_document_blocks(docs, []) if docs else []
+    except Exception:  # noqa: BLE001 - the picker runs without them
+        logger.warning("sector_picker: document summaries failed", exc_info=True)
+        document_blocks = []
+    # Their «الخيوط», read inside the task so no executor waits on the read.
+    # «بحث شامل» skips it: each search's planner_brief carries its own threads.
+    thread_item_ids = [] if whole_file else [str(d.item_id) for d in docs]
+    user_id = str(getattr(deps, "user_id", "") or "")
+
+    async def _pick() -> list[str] | None:
+        threads: list[str] = []
+        if thread_item_ids:
+            t0 = _time.perf_counter()
+            try:
+                threads = await load_file_threads(
+                    deps.supabase, thread_item_ids, user_id=user_id
+                )
+            except Exception:  # noqa: BLE001 - no threads; the picker still runs
+                logger.warning("sector_picker: file threads failed", exc_info=True)
+            logger.info(
+                "sector_picker: %d file thread line(s) for %d document(s) in %.2fs",
+                len(threads), len(thread_item_ids), _time.perf_counter() - t0,
+            )
+        return await run_sector_picker(
+            query=query,
+            mode=mode,
+            planner_brief=planner_brief,
+            context_blocks=blocks,
+            case_documents=document_blocks,
+            file_threads=threads,
+            model_override=deps.model_override,
+            query_id=getattr(deps, "query_id", 0) or 0,
+            conversation_id=getattr(deps, "conversation_id", "") or "",
+        )
+
     # asyncio.create_task wraps the coroutine into a Task (which is an
     # awaitable Future). Multiple awaiters share the resolved value.
-    return asyncio.create_task(coro, name="deep_search.sector_picker")
+    return asyncio.create_task(_pick(), name="deep_search.sector_picker")
 
 
 def _build_candidate_context_blocks(
@@ -1568,7 +1604,7 @@ async def run_retrieval(
         )
 
     # Spawn the sector_picker in parallel with the executors. The picker reads
-    # the query + planner_brief + assembled context_blocks and emits a 2-5
+    # the query + planner_brief + assembled context_blocks and emits a 2-7
     # sector AND-filter (or null → unfiltered). Each executor awaits this
     # future at its sector-filter join point:
     #   - reg_search / case_search: post-RPC, before the reranker.

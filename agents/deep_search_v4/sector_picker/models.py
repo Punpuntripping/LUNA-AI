@@ -1,7 +1,7 @@
 """Pydantic schemas for the sector_picker agent.
 
 A small Layer 3 Task agent: it reads the user query + planner_brief +
-context_blocks and emits a 2-5 sector AND-filter (or ``None`` if the question
+context_blocks and emits a 2-7 sector AND-filter (or ``None`` if the question
 is too broad to filter sensibly). Replaces the planner_decider's old ``sectors``
 output — moved out because the decider's flat 38-name list gave the model no
 way to distinguish e.g. ``المعاملات التجارية`` from ``حوكمة الشركات والاستثمار``
@@ -46,7 +46,7 @@ from agents.deep_search_v4.shared.sector_vocab.regulations import (
 # Lower / upper bounds on the picker's sector list. Re-exported so the runner
 # and tests share one source of truth.
 MIN_SECTORS = 2
-MAX_SECTORS = 5
+MAX_SECTORS = 7
 
 # Dynamic Literal over the canonical vocabulary. Built from VALID_SECTORS so the
 # enum can never drift from the single source of truth. ``list[SectorName]``

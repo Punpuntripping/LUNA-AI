@@ -27,6 +27,10 @@ class SectorPickerDeps:
     mode: Mode
     planner_brief: str = ""
     context_blocks: list[ContextBlock] = field(default_factory=list)
+    # The turn's documents, summary only, and their «الخيوط» lines
+    # (``sector_picker.file_context``) — the picker never reads a file's text.
+    case_documents: list[ContextBlock] = field(default_factory=list)
+    file_threads: list[str] = field(default_factory=list)
     # Optional override token / ModelPolicy threaded from the CLI / monitor.
     # Kept the same shape as the other Pydantic AI agents in this codebase.
     model_override: str | None = None

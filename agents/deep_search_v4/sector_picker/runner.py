@@ -65,6 +65,8 @@ async def run_sector_picker(
     *,
     planner_brief: str = "",
     context_blocks: "list[ContextBlock] | None" = None,
+    case_documents: "list[ContextBlock] | None" = None,
+    file_threads: list[str] | None = None,
     model_override: ModelPolicy | str | None = None,
     query_id: int = 0,
     conversation_id: str = "",
@@ -73,7 +75,7 @@ async def run_sector_picker(
     """Run the sector_picker once and return the canonical sector list (or None).
 
     Returns:
-        - ``list[str]`` of 2-5 canonical sector names when the picker emits a
+        - ``list[str]`` of 2-7 canonical sector names when the picker emits a
           valid filter.
         - ``None`` in all other cases: picker timed out, picker raised, picker
           returned ``sectors=None``, the canonicalized list fell below
@@ -85,6 +87,10 @@ async def run_sector_picker(
         planner_brief: ``decision.planner_brief`` when non-empty.
         context_blocks: the same filtered ``ContextBlock`` list the executor
             expanders receive (case_brief / planner_brief / prior_search_lessons).
+        case_documents: the turn's documents as summary-only ``case_document``
+            blocks (heading + summary, never the full text).
+        file_threads: the files' «الخيوط», one ready line per angle
+            (``sector_picker.file_context``), already encoded.
         model_override: optional tier override token / ModelPolicy for the
             ``sector_picker`` slot.
         query_id / conversation_id: telemetry only.
@@ -94,6 +100,8 @@ async def run_sector_picker(
             applies an :func:`asyncio.wait_for` cap for standalone callers.
     """
     blocks = list(context_blocks or [])
+    documents = list(case_documents or [])
+    threads = list(file_threads or [])
 
     with track_stage(
         "deep_search.sector_picker",
@@ -101,6 +109,8 @@ async def run_sector_picker(
         agent_family="deep_search",
         query_id=query_id,
         mode=mode,
+        case_documents=len(documents),
+        file_threads=len(threads),
     ) as span:
         t0 = time.perf_counter()
         deps = SectorPickerDeps(
@@ -108,6 +118,8 @@ async def run_sector_picker(
             mode=mode,
             planner_brief=planner_brief or "",
             context_blocks=blocks,
+            case_documents=documents,
+            file_threads=threads,
             model_override=(
                 model_override if isinstance(model_override, str) else None
             ),
@@ -117,6 +129,8 @@ async def run_sector_picker(
             mode=mode,
             planner_brief=planner_brief,
             context_blocks=blocks,
+            case_documents=documents,
+            file_threads=threads,
         )
 
         try:

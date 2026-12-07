@@ -424,7 +424,13 @@ def retrieval_capture(monkeypatch):
 
     async def _picker(**kwargs):
         captured["picker_blocks"] = list(kwargs.get("context_blocks") or [])
+        captured["picker_documents"] = list(kwargs.get("case_documents") or [])
+        captured["picker_threads"] = list(kwargs.get("file_threads") or [])
         return None
+
+    async def _threads(_supabase, item_ids, *, user_id):
+        captured["thread_ids"] = list(item_ids)
+        return []
 
     async def _full_loop(query, query_id, deps, prompt_key="prompt_1"):
         # Let the picker task run before the loop "finishes".
@@ -433,6 +439,7 @@ def retrieval_capture(monkeypatch):
         return SimpleNamespace(references=[], confidence="medium")
 
     monkeypatch.setattr(orch, "run_sector_picker", _picker)
+    monkeypatch.setattr(orch, "load_file_threads", _threads)
     monkeypatch.setattr(orch, "run_full_loop", _full_loop)
     return captured
 
@@ -455,9 +462,16 @@ async def test_run_retrieval_threads_case_documents_but_not_to_the_picker(retrie
     # The shared bundle is untouched — documents are spliced per recipient.
     assert "case_document" not in _labels(full_deps.context_blocks)
     assert full_deps._case_docs_telemetry["case_docs.count"] == 3
-    # The sector_picker sees the bundle without any case document.
+    # The sector_picker sees the bundle without any case document; of the
+    # documents it gets each one's heading + summary only (owner 2026-12-07),
+    # and their threads are read for the same three documents.
     assert "case_brief" in _labels(retrieval_capture["picker_blocks"])
     assert "case_document" not in _labels(retrieval_capture["picker_blocks"])
+    assert [b.source_item_id for b in retrieval_capture["picker_documents"]] == [
+        "id-1", "id-2", "id-3",
+    ]
+    assert _full_text_of(retrieval_capture["picker_documents"]) == []
+    assert retrieval_capture["thread_ids"] == ["id-1", "id-2", "id-3"]
 
 
 @pytest.mark.asyncio
