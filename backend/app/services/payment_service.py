@@ -1168,6 +1168,26 @@ def _is_renewal_row(row: Optional[dict]) -> bool:
     return str((row or {}).get("initiated_by") or INITIATED_BY_USER) == INITIATED_BY_RENEWAL
 
 
+def yearly_sale_enabled(user_id: Optional[str]) -> bool:
+    """Is a NEW yearly term sold to this user (``YEARLY_ENABLED`` +
+    ``YEARLY_USERS``)? Off by default; on with an allowlist = those
+    ``users.user_id`` only (the test accounts); on with none = everyone.
+    Gates the sale only (checkout + ``GET /payments/yearly`` via
+    ``_yearly_checkout_price``) — never a renewal of a term already sold.
+    Never raises; off on error."""
+    try:
+        settings = get_settings()
+        if not getattr(settings, "YEARLY_ENABLED", False):
+            return False
+        allowed = {
+            u.strip() for u in str(getattr(settings, "YEARLY_USERS", None) or "").split(",")
+            if u.strip()
+        }
+        return not allowed or str(user_id or "") in allowed
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _yearly_checkout_price(
     supabase: SupabaseClient, user_id: Optional[str], plan_id: Optional[str]
 ) -> Optional[dict]:
@@ -1187,6 +1207,10 @@ def _yearly_checkout_price(
     back to a catalog price — a yearly sale has no monthly fallback.
     """
     if not plan_id or str(plan_id) not in YEARLY_PLAN_IDS:
+        return None
+    # Not sold to this user (flag off, or not on the test allowlist): exactly
+    # the answer of a plan that is not on sale yearly.
+    if not yearly_sale_enabled(user_id):
         return None
     try:
         res = supabase.rpc(

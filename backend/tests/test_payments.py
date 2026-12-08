@@ -2939,6 +2939,19 @@ class _Telemetry:
         self.events.append((name, fields))
 
 
+# The real sale gate (YEARLY_ENABLED / YEARLY_USERS), kept before the autouse
+# fixture below replaces it, so the gate's own tests can call it.
+_REAL_YEARLY_SALE_ENABLED = ps.yearly_sale_enabled
+
+
+@pytest.fixture(autouse=True)
+def yearly_on_sale(monkeypatch):
+    """AUTOUSE: the yearly SALE is on for everyone in this module (the
+    flag defaults to off in production code). The gate's own behaviour is
+    pinned by the ``test_yearly_sale_gate_*`` tests, which opt back out."""
+    monkeypatch.setattr(ps, "yearly_sale_enabled", lambda _user_id: True)
+
+
 @pytest.fixture(autouse=True)
 def telemetry(monkeypatch):
     """AUTOUSE: no test in this module may emit promo.batch_near_full to a real
@@ -4218,3 +4231,70 @@ def test_the_yearly_routes_are_wired_uncached_and_static(keys, monkeypatch):
     old_app = run(api.checkout(CheckoutRequest(plan_id="max"), _Resp(),
                                current_user=user, supabase=db))
     assert old_app["billing_term"] == "standard" and old_app["amount_sar"] == "219.90"
+
+
+# ── the test-account allowlist (YEARLY_ENABLED / YEARLY_USERS) ─────────────────
+
+class _YearlySettings:
+    """The real settings with only YEARLY_ENABLED / YEARLY_USERS replaced, so
+    every other read (Moyasar keys, …) behaves exactly as in the rest of the
+    module."""
+
+    def __init__(self, enabled, users):
+        self.YEARLY_ENABLED = enabled
+        self.YEARLY_USERS = users
+
+    def __getattr__(self, name):  # only for attributes not set above
+        return getattr(get_settings(), name)
+
+
+@pytest.mark.parametrize(
+    "enabled, users, user_id, expected",
+    [
+        (False, None, USER, False),            # default: off for everyone
+        (False, USER, USER, False),            # an allowlist alone never turns it on
+        (True, None, USER, True),              # on, no allowlist = everyone (launch)
+        (True, "", USER, True),
+        (True, f" {USER} , other", USER, True),  # on the allowlist (spaces tolerated)
+        (True, "someone-else", USER, False),   # not on it
+        (True, "someone-else", None, False),   # anonymous never matches an allowlist
+    ],
+)
+def test_yearly_sale_gate_flag_and_allowlist(monkeypatch, enabled, users, user_id, expected):
+    monkeypatch.setattr(ps, "get_settings", lambda: _YearlySettings(enabled, users))
+    assert _REAL_YEARLY_SALE_ENABLED(user_id) is expected
+
+
+def test_yearly_sale_gate_never_raises(monkeypatch):
+    def _boom():
+        raise RuntimeError("settings unreadable")
+    monkeypatch.setattr(ps, "get_settings", _boom)
+    assert _REAL_YEARLY_SALE_ENABLED(USER) is False
+
+
+def test_yearly_sale_gate_off_hides_the_quote_and_refuses_checkout(keys, monkeypatch):
+    """Prices set (239b ran) but this user is not on the test allowlist: no
+    yearly quote, and checkout refuses yearly exactly like a plan not on sale —
+    while a monthly checkout is untouched."""
+    monkeypatch.setattr(ps, "yearly_sale_enabled", _REAL_YEARLY_SALE_ENABLED)
+    monkeypatch.setattr(ps, "get_settings", lambda: _YearlySettings(True, "test-account-only"))
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+
+    assert run(ps.yearly_state(db, USER))["plans"] == {}
+    with pytest.raises(LunaHTTPException) as exc:
+        run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert exc.value.status_code == 400
+    assert exc.value.code is ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE
+    assert db.tables.get("payment_transactions", []) == []
+
+
+def test_yearly_sale_gate_on_for_an_allowlisted_user(keys, monkeypatch):
+    monkeypatch.setattr(ps, "yearly_sale_enabled", _REAL_YEARLY_SALE_ENABLED)
+    monkeypatch.setattr(ps, "get_settings", lambda: _YearlySettings(True, f"x,{USER}"))
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+
+    assert set(run(ps.yearly_state(db, USER))["plans"]) == {"pro", "pro_plus", "max"}
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert result["billing_term"] == "yearly" and result["amount_sar"] == "790.90"

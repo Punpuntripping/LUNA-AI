@@ -646,6 +646,15 @@ class Settings(BaseSettings):
     ATTACHMENT_AGENT_ENABLED: bool = False
     ATTACHMENT_AGENT_USERS: Optional[str] = None
 
+    # ── Yearly subscriptions — .claude/plans/yearly_and_extra_usage.md ──────
+    # The SALE of a new yearly term (checkout + GET /payments/yearly). Off by
+    # default: off = nobody is sold yearly, whatever plans.yearly_price_sar
+    # says. On + YEARLY_USERS set = only those users.user_id (the test
+    # accounts); on + empty = everyone (the public launch). Renewals of a
+    # yearly term already sold are NEVER gated by this.
+    YEARLY_ENABLED: bool = False
+    YEARLY_USERS: Optional[str] = None
+
     # ── Completion Search — .claude/plans/completion_search.md §4.10 ────────
     # COMPLETION_SEARCH: the two planners get `complete_search` / `keep_results`
     # (the search planner in place of `fetch_article`). Off: the search planner

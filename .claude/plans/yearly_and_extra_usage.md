@@ -28,6 +28,27 @@ Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-
 - NOT committed (owner has not asked). Open: «بحث شامل» stays closed while on extra usage
   (`agents/deep_search_v4/extended/eligibility.py:115` reads gate.remaining ≤ 0) — agents code,
   owner call.
+- 12-08 owner: test extra usage on xl0rch@gmail.com BEFORE launch — "Pro, tiny limits" (stays
+  Pro, points_session_override = 1, manual grant 50 pts) — free was rejected because free has no
+  session/weekly window, so extra would never fire. Go-live = "tonight, off-peak": scheduled
+  20:03 Riyadh (session cron): quiet check → apply 239+240 → push 193f7aa:master (backend only;
+  web commit 9e626b8 stays on the branch) → verify → account setup. Branch commits: 193f7aa
+  (backend+SQL+tests), 9e626b8 (web + legal drafts, NOT for master yet).
+- 12-08 owner: «بحث شامل» + «وكيل لتحليل المستندات» added to the Pro / Pro Plus / Max feature
+  lists (web `lib/pricing.ts` + app `mobile/src/purchases/catalog.ts`, owner's wording verbatim;
+  both features already live for these plans — شامل plan-gated in code, attachment agent on for
+  everyone). App needs an OTA to show them.
+- 12-08 owner: "commit and ship to the test accounts" → TEST-ACCOUNTS PHASE:
+  backend `YEARLY_ENABLED` (default False) + `YEARLY_USERS` gate the SALE only
+  (`payment_service.yearly_sale_enabled` inside `_yearly_checkout_price` → checkout +
+  GET /payments/yearly; renewals never gated). Web `YEARLY_PUBLIC = false`: toggle, yearly
+  cards and the settings link render only when `/payments/yearly` names a plan for the
+  signed-in reader — no yearly markup in the static HTML. Allowlist = enterprise@rayhanai.com
+  (32c10d30…) + xl0rch@gmail.com (c5f4cff0…); test@luna-legal.dev stays OFF = the negative
+  check. Prices go live via 239b's three plan UPDATEs only — its product_docs part waits for
+  the public launch (it would tell every user about yearly). Legal drafts are a separate
+  branch commit, NOT shipped. Public launch later = YEARLY_USERS "" + YEARLY_PUBLIC true +
+  full 239b + legal.
 - Legal drafts written: `terms-ar.md` §5.2 / §5.5 / new §5.11 (yearly) / §5.12 (extra usage);
   `promo-terms-ar.md` §1.5 + new §6 (yearly first-year offer; old §6 → §7). «آخر تحديث» NOT
   moved yet — set it to the launch day.
