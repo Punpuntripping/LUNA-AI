@@ -40,6 +40,7 @@ from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.services import payment_service as ps
 from backend.app.services import subscription_service as ss
 from backend.tests.promo_ladder_model import NOT_MINE, PromoLadderModel
+from backend.tests.yearly_model import YearlyModel, launch_yearly
 from shared.config import get_settings
 
 USER = "11111111-1111-1111-1111-111111111111"
@@ -218,7 +219,7 @@ class _Query:
         return _Result([dict(r) for r in matched], total)
 
 
-class FakeSupabase(PromoLadderModel):
+class FakeSupabase(PromoLadderModel, YearlyModel):
     """Rows + the payment RPCs, with their real preconditions.
 
     The seat + price functions (138/182/183/192) are the shared MODEL in
@@ -276,6 +277,11 @@ class FakeSupabase(PromoLadderModel):
         # `db.promo_batches` is the seeded §1.2 table, edited like an UPDATE.
         self._init_promo_model()
 
+        # ── yearly + extra usage (migrations 239 / 240) ─────────────────────
+        # 239 ships DARK (every yearly price NULL); `launch_yearly(db)` runs
+        # its launch switch. The RPCs are the shared model (yearly_model.py).
+        self._init_yearly_model()
+
     def table(self, name: str) -> _Query:
         self._sync_promo_table(name)
         return _Query(self, name)
@@ -309,7 +315,9 @@ class FakeSupabase(PromoLadderModel):
                 # Retry — already applied, current state unchanged.
                 return _Rpc([{"plan_id": row["plan_id"], "name_ar": "x",
                               "expires_at": row.get("_granted_expiry")}])
-            expiry = _iso(_now() + timedelta(days=30))
+            # 239: a payment buys its own term_days (365 for yearly), else the
+            # plan's 30, and sets the subscription's billing_term from the row.
+            expiry = _iso(_now() + timedelta(days=int(row.get("term_days") or 30)))
             row["fulfilled_at"] = _iso(_now())
             row["_granted_expiry"] = expiry
             # MERGE, never replace: the real RPC is an INSERT … ON CONFLICT DO
@@ -320,7 +328,8 @@ class FakeSupabase(PromoLadderModel):
             # test_paid_fulfilment_clears_the_renewal_flag pass with the
             # clear_renewal_cancellation call deleted.
             patch = {"user_id": row["user_id"], "plan_id": row["plan_id"],
-                     "source": "payment", "expires_at": expiry}
+                     "source": "payment", "expires_at": expiry,
+                     "billing_term": row.get("billing_term") or "standard"}
             subs = self.tables.setdefault("user_subscriptions", [])
             existing = next(
                 (s for s in subs if s.get("user_id") == row["user_id"]), None
@@ -393,6 +402,9 @@ class FakeSupabase(PromoLadderModel):
         # promo_ladder_model.py). Anything that turns on capacity, the advisory
         # lock or the promo window must be re-verified against the migrations
         # themselves before it is believed.
+        answer = self.yearly_rpc(name, params, row)
+        if answer is not NOT_MINE:
+            return _Rpc(answer)
         answer = self.promo_rpc(name, params, row)
         if answer is not NOT_MINE:
             return _Rpc(answer)
@@ -1687,7 +1699,11 @@ def test_subscription_state_of_a_user_with_no_row():
                      # 226 — تغيير الباقة: nothing pending, nothing on offer.
                      "pending_plan_id": None, "pending_plan_name_ar": None,
                      "pending_price_sar": None, "pending_promo_months": None,
-                     "downgrade_options": [], "downgrade_blocked_reason": None}
+                     "downgrade_options": [], "downgrade_blocked_reason": None,
+                     # 239 — additive: the running term, a scheduled term
+                     # change, and what a yearly term renews at.
+                     "billing_term": "standard", "renewal_billing_term": None,
+                     "yearly_renewal_price_sar": None}
 
 
 @pytest.mark.parametrize(
@@ -3742,3 +3758,463 @@ def test_a_dashboard_refund_reaching_us_only_as_a_webhook_releases_once(
     _refund_webhook(db, monkeypatch, switch_id)             # Moyasar retries
     assert len([p for p in _releases(db) if p["p_reason"] == "refund"]) == 1
     assert x["released_at"] is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Yearly term + included extra usage (migrations 239 / 240,
+# .claude/plans/yearly_and_extra_usage.md §3). The SQL rules are the shared
+# MODEL in yearly_model.py; what these pin is the PYTHON side.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def yearly_checkout(db, plan_id="pro", user_id=USER):
+    result = run(ps.create_checkout(db, user_id, plan_id, billing_term="yearly"))
+    db.calls.clear()
+    return result
+
+
+def yearly_sub(plan_id="pro", days_left=200.0):
+    return {**sub(plan_id, source="payment", days_left=days_left), "billing_term": "yearly"}
+
+
+def yearly_paid_row(db, plan_id="pro", amount="790.90", *, paid_days_ago=10.0, **over):
+    at = _iso(_now() - timedelta(days=paid_days_ago))
+    fields = dict(
+        billing_term="yearly", term_days=365, yearly_offer=True, refund_policy="full_30d",
+        initiated_by="user", paid_at=at, fulfilled_at=at, created_at=at,
+        vat_amount_sar="103.16", net_amount_sar="687.74",
+    )
+    fields.update(over)
+    return paid_row(db, plan_id, amount, **fields)
+
+
+def _raises(coro) -> LunaHTTPException:
+    with pytest.raises(LunaHTTPException) as ei:
+        run(coro)
+    return ei.value
+
+
+# ── checkout ────────────────────────────────────────────────────────────────
+
+
+def test_yearly_is_not_purchasable_while_239_is_dark(keys):
+    """239 ships every yearly price NULL: yearly_checkout_price answers no row."""
+    db = FakeSupabase(sub("free"))
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert err.status_code == 400
+    assert err.code == ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE
+    assert db.tables["payment_transactions"] == []
+
+
+@pytest.mark.parametrize("plan_id", ["basic", "free", "marketing_lawyer"])
+def test_yearly_only_sells_the_three_paid_plans(keys, plan_id):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    err = _raises(ps.create_checkout(db, USER, plan_id, billing_term="yearly"))
+    assert err.status_code == 400 and err.code == ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE
+
+
+def test_yearly_checkout_charges_the_offer_and_stamps_the_term(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+
+    assert result["amount_sar"] == "790.90" and result["amount_halalas"] == 79090
+    assert result["credit_sar"] == "0.00"
+    assert result["billing_term"] == "yearly" and result["term_days"] == 365
+    assert result["yearly"] == {"offer": True, "list_sar": "990.90", "renews_sar": "990.90",
+                                "refund_policy": "full_30d"}
+    assert result["promo"] is None and result["intro_offer"] is None
+    assert result["non_refundable"] is False
+    assert "سنوي" in result["description"]
+
+    row = db.tables["payment_transactions"][0]
+    assert (row["billing_term"], row["term_days"], row["yearly_offer"], row["refund_policy"]) == (
+        "yearly", 365, True, "full_30d")
+    # No monthly machinery on a yearly row.
+    for col in ("promo_batch_id", "intro_offer_group", "intro_offer_terms", "credit_basis"):
+        assert col not in row
+    # ONE read priced it — never the monthly ladder or effective_plan_price.
+    priced = [n for n, _ in db.rpc_params]
+    assert "yearly_checkout_price" in priced
+    assert "promo_checkout_price" not in priced and "effective_plan_price" not in priced
+
+
+def test_a_used_offer_prices_the_yearly_list(keys):
+    """Once per person per plan, and a REFUNDED offer counts as used."""
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    yearly_paid_row(db, "pro", status="refunded")
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert result["amount_sar"] == "990.90"
+    assert result["yearly"]["offer"] is False
+    assert db.tables["payment_transactions"][-1]["yearly_offer"] is False
+    # …the full refund was used by that refunded purchase too.
+    assert result["yearly"]["refund_policy"] is None
+    assert "refund_policy" not in db.tables["payment_transactions"][-1]
+    # Another plan's offer is still open.
+    other = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+    assert other["amount_sar"] == "1790.90" and other["yearly"]["offer"] is True
+
+
+def test_standard_checkout_is_unchanged_and_reports_its_term(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    result = run(ps.create_checkout(db, USER, "pro"))
+    assert result["amount_sar"] == "94.90"
+    assert (result["billing_term"], result["term_days"], result["yearly"]) == ("standard", 30, None)
+    row = db.tables["payment_transactions"][0]
+    # The INSERT names no 239 column: the DB defaults say 'standard'.
+    for col in ("billing_term", "term_days", "yearly_offer", "refund_policy"):
+        assert col not in row
+    assert "yearly_checkout_price" not in [n for n, _ in db.rpc_params]
+    # An explicit "standard" is the same checkout.
+    again = run(ps.create_checkout(db, USER, "pro", billing_term="standard"))
+    assert again["billing_term"] == "standard" and again["amount_sar"] == "94.90"
+
+
+def test_an_unknown_billing_term_is_refused_in_arabic(keys):
+    db = FakeSupabase(sub("free"))
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="weekly"))
+    assert err.status_code == 400 and err.code == ErrorCode.VALIDATION_ERROR
+    assert err.detail == ps.BILLING_TERM_INVALID_AR
+    assert db.tables["payment_transactions"] == []
+
+
+def test_yearly_pricing_failure_is_a_503_and_writes_nothing(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    db.yearly_rpc_fail.add("yearly_checkout_price")
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert err.status_code == 503 and err.code == ErrorCode.PAYMENT_PRICING_UNAVAILABLE
+    assert db.tables["payment_transactions"] == []
+
+
+@pytest.mark.parametrize("plan_id, term", [
+    ("max", "standard"),        # monthly over a running yearly term
+    ("pro_plus", None),         # (omitted = standard — every app build)
+    ("pro", "yearly"),          # the same plan again
+    ("pro", "standard"),
+])
+def test_a_running_yearly_term_refuses_anything_but_a_higher_yearly_plan(keys, plan_id, term):
+    db = FakeSupabase(yearly_sub("pro"))
+    launch_yearly(db)
+    yearly_paid_row(db, "pro")
+    err = _raises(ps.create_checkout(db, USER, plan_id, billing_term=term))
+    assert err.status_code == 409 and err.code == ErrorCode.PAYMENT_YEARLY_ACTIVE
+    assert err.detail == ps.YEARLY_ACTIVE_AR
+    assert [r for r in db.tables["payment_transactions"] if r["status"] == "initiated"] == []
+
+
+def test_the_downgrade_guard_still_answers_first(keys):
+    """Guard order: store → downgrade-by-rank → yearly-active."""
+    db = FakeSupabase(yearly_sub("max"))
+    launch_yearly(db)
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert err.code == ErrorCode.PAYMENT_DOWNGRADE_BLOCKED
+
+
+def test_a_lapsed_or_unpaid_yearly_term_does_not_block(keys):
+    lapsed = FakeSupabase(yearly_sub("pro", days_left=-1))
+    assert run(ps.create_checkout(lapsed, USER, "pro"))["amount_sar"] == "94.90"
+    granted = FakeSupabase({**yearly_sub("pro"), "source": "code"})
+    assert run(ps.create_checkout(granted, USER, "max"))["amount_sar"] == "219.90"
+
+
+def test_a_yearly_upgrade_is_credited_on_the_yearly_term(keys):
+    """The CURRENT term is measured: 365 days, valued at the yearly payment's
+    cash — never at the monthly price, never at a monthly row of the plan."""
+    db = FakeSupabase(yearly_sub("pro", days_left=182.5))
+    launch_yearly(db)
+    yearly_paid_row(db, "pro", "790.90", paid_days_ago=182.5)
+    # A newer MONTHLY row of the same plan is not this term's funding.
+    paid_row(db, "pro", "94.90", paid_at=_iso(_now() - timedelta(days=1)))
+    result = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+
+    assert result["credit_sar"] == "395.45"                # 790.90 × 182.5 / 365
+    assert result["amount_sar"] == "1395.45"               # 1790.90 − 395.45
+    row = db.tables["payment_transactions"][-1]
+    assert row["credit_basis"] == "cash"
+    assert row["upgrade_credit_sar"] == "395.45"
+
+
+def test_a_yearly_term_with_no_yearly_funding_earns_no_credit(keys):
+    db = FakeSupabase(yearly_sub("pro", days_left=100))
+    launch_yearly(db)
+    paid_row(db, "pro", "94.90")                           # monthly only
+    result = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+    assert result["credit_sar"] == "0.00" and result["amount_sar"] == "1790.90"
+
+
+def test_monthly_to_a_higher_yearly_plan_is_credited_on_cash(keys):
+    db = FakeSupabase(sub("pro", source="payment", days_left=15))
+    launch_yearly(db)
+    paid_row(db, "pro", "94.90")
+    result = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+    assert result["credit_sar"] == "47.45"                 # 94.90 × 15 / 30
+    assert result["amount_sar"] == "1743.45"
+    assert db.tables["payment_transactions"][-1]["credit_basis"] == "cash"
+
+
+def test_monthly_to_yearly_on_the_same_plan_stacks_with_no_credit(keys):
+    db = FakeSupabase(sub("pro", source="payment", days_left=15))
+    launch_yearly(db)
+    paid_row(db, "pro", "94.90")
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert result["credit_sar"] == "0.00" and result["amount_sar"] == "790.90"
+
+
+# ── fulfilment ──────────────────────────────────────────────────────────────
+
+
+def test_a_yearly_purchase_grants_365_days_and_extra_usage_but_no_seat(keys, monkeypatch):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    db.campaign_enabled = True
+    quote = yearly_checkout(db, "pro")
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"], amount=79090))
+
+    result = run(ps.verify_payment(db, USER, MOYASAR_ID))
+    assert result["granted"] is True
+    names = [n for n, _ in db.rpc_params]
+    assert names.index("grant_plan") < names.index("stamp_usage_reset") \
+        < names.index("grant_extra_usage_for_payment")
+    assert "claim_early_adopter_seat" not in names and "claim_basic_offer_seat" not in names
+    s = db.tables["user_subscriptions"][0]
+    assert s["billing_term"] == "yearly"
+    assert ps._parse_ts(s["expires_at"]) > _now() + timedelta(days=364)
+    grants = db.extra_usage_grants
+    assert [(g["points"], g["payment_id"]) for g in grants] == [(50.0, quote["payment_id"])]
+
+    # The webhook arrives too — one grant, still.
+    run(ps.handle_webhook_event(db, _event(quote["payment_id"])))
+    assert len(db.extra_usage_grants) == 1
+
+
+def test_an_extra_usage_grant_failure_never_fails_the_purchase(keys, monkeypatch):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    db.yearly_rpc_fail.add("grant_extra_usage_for_payment")
+    quote = yearly_checkout(db, "max")
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"], amount=179090))
+    result = run(ps.verify_payment(db, USER, MOYASAR_ID))
+    assert result["granted"] is True and result["status"] == "paid"
+    assert db.tables["user_subscriptions"][0]["plan_id"] == "max"
+    assert db.extra_usage_grants == []
+
+
+def test_a_standard_purchase_never_asks_for_extra_usage(keys, monkeypatch):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    quote = checkout(db, "pro")
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"]))
+    assert run(ps.verify_payment(db, USER, MOYASAR_ID))["granted"] is True
+    assert "grant_extra_usage_for_payment" not in [n for n, _ in db.rpc_params]
+
+
+def test_a_yearly_upgrade_tops_the_balance_up_to_the_new_plan(keys, monkeypatch):
+    """Pro yearly (50, 20 spent → 30 left) → Max yearly grants 220 → 250."""
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    first = yearly_checkout(db, "pro")
+    patch_fetch(monkeypatch, moyasar_payment(first["payment_id"], amount=79090))
+    run(ps.verify_payment(db, USER, MOYASAR_ID))
+    db.extra_spend.append({"user_id": USER, "at": _now(), "points": 20})
+
+    upgrade = yearly_checkout(db, "max")
+    assert upgrade["credit_sar"] != "0.00"                 # credited on the yearly term
+    patch_fetch(monkeypatch, moyasar_payment(
+        upgrade["payment_id"], amount=ps.to_halalas(upgrade["amount_sar"])))
+    assert run(ps.verify_payment(db, USER, MOYASAR_ID))["granted"] is True
+    # The re-derivation priced the yearly row from yearly_checkout_price.
+    assert "yearly_checkout_price" in [n for n, _ in db.rpc_params]
+    assert [g["points"] for g in db.extra_usage_grants] == [50.0, 220.0]
+    state = db._extra_usage_state(USER)[0]
+    assert state["remaining_points"] == 250.0
+
+
+def test_a_yearly_credit_no_longer_owed_is_held(keys, monkeypatch):
+    """H-4 layer 3 holds for yearly rows too: the funding term was refunded
+    between the quote and the settlement."""
+    db = FakeSupabase(yearly_sub("pro", days_left=182.5))
+    launch_yearly(db)
+    funding = yearly_paid_row(db, "pro", "790.90", paid_days_ago=182.5)
+    quote = yearly_checkout(db, "max")
+    funding["revoked_at"] = _iso(_now())                   # unwound meanwhile
+    patch_fetch(monkeypatch, moyasar_payment(
+        quote["payment_id"], amount=ps.to_halalas(quote["amount_sar"])))
+    result = run(ps.verify_payment(db, USER, MOYASAR_ID))
+    assert result["granted"] is False
+    assert db.extra_usage_grants == []
+
+
+# ── refunds ─────────────────────────────────────────────────────────────────
+
+
+def test_a_yearly_purchase_refunds_in_full_for_30_days(keys, provider_refunds):
+    db = FakeSupabase(yearly_sub("pro"))
+    db.campaign_enabled = True
+    row = yearly_paid_row(db, "pro", "790.90", paid_days_ago=29)
+    db.extra_usage_grants.append({
+        "grant_id": "g1", "user_id": USER, "points": 50.0, "source": "yearly_subscription",
+        "plan_id": "pro", "payment_id": row["payment_id"], "granted_at": _now(),
+        "expires_at": _now() + timedelta(days=365), "voided_at": None, "void_reason": None,
+    })
+
+    result = run(ps.refund_payment(db, USER, row["payment_id"]))
+    assert provider_refunds == [(MOYASAR_ID, 79090)]       # the FULL amount, explicit
+    assert result["refunded_amount_sar"] == "790.90"
+    assert result["refund_fee_sar"] == "0.00"
+    assert result["billing_term"] == "yearly" and result["full_refund"] is True
+    assert db.extra_usage_grants[0]["voided_at"] is not None
+    names = [n for n, _ in db.rpc_params]
+    assert names.index("revoke_plan_grant") < names.index("void_extra_usage_for_payment")
+    # A yearly purchase never claimed a seat, so its refund releases none.
+    assert "release_early_adopter_seat" not in names
+
+
+def test_the_full_refund_window_is_30_days(keys, provider_refunds):
+    db = FakeSupabase(yearly_sub("pro"))
+    row = yearly_paid_row(db, "pro", paid_days_ago=30.5)
+    err = _raises(ps.refund_payment(db, USER, row["payment_id"]))
+    assert err.code == ErrorCode.PAYMENT_REFUND_WINDOW_CLOSED
+    assert err.detail == ps.FULL_REFUND_WINDOW_CLOSED_AR
+    assert provider_refunds == []
+
+
+def test_the_full_refund_is_once_per_person(keys, provider_refunds):
+    """A second new yearly purchase after one full refund falls back to the
+    standard rule: 24 h, minus the fee."""
+    db = FakeSupabase(yearly_sub("max"))
+    yearly_paid_row(db, "pro", status="refunded")          # the one, already used
+    late = yearly_paid_row(db, "max", "1790.90", paid_days_ago=2)
+    err = _raises(ps.refund_payment(db, USER, late["payment_id"]))
+    assert err.detail == ps.REFUND_WINDOW_CLOSED_AR         # the 24 h copy
+    assert provider_refunds == []
+
+    fresh = yearly_paid_row(db, "max", "1790.90", paid_days_ago=0.05)
+    result = run(ps.refund_payment(db, USER, fresh["payment_id"]))
+    assert provider_refunds == [(MOYASAR_ID, 179090 - 338)]
+    assert result["refund_fee_sar"] == "3.38" and result["full_refund"] is False
+    # The exclusion is the row being refunded.
+    asked = [p for n, p in db.rpc_params if n == "yearly_full_refund_available"]
+    assert asked[-1]["p_exclude_payment_id"] == fresh["payment_id"]
+
+
+def test_a_yearly_renewal_always_refunds_in_full(keys, provider_refunds):
+    db = FakeSupabase(yearly_sub("pro"))
+    yearly_paid_row(db, "pro", status="refunded")          # the person's one is used
+    renewal = yearly_paid_row(db, "pro", "990.90", paid_days_ago=20,
+                              initiated_by="renewal", yearly_offer=False)
+    result = run(ps.refund_payment(db, USER, renewal["payment_id"]))
+    assert provider_refunds == [(MOYASAR_ID, 99090)] and result["refund_fee_sar"] == "0.00"
+    assert "yearly_full_refund_available" not in [n for n, _ in db.rpc_params]
+
+
+def test_an_unreadable_full_refund_rule_is_a_503(keys, provider_refunds):
+    db = FakeSupabase(yearly_sub("pro"))
+    row = yearly_paid_row(db, "pro", paid_days_ago=3)
+    db.yearly_rpc_fail.add("yearly_full_refund_available")
+    err = _raises(ps.refund_payment(db, USER, row["payment_id"]))
+    assert err.status_code == 503
+    assert provider_refunds == [] and row["status"] == "paid"
+
+
+def test_history_quotes_the_full_refund(keys):
+    db = FakeSupabase(yearly_sub("pro"))
+    row = yearly_paid_row(db, "pro", "790.90", paid_days_ago=10)
+    paid_row(db, "pro", "94.90")                           # an ordinary row beside it
+    rows = {r["payment_id"]: r for r in run(ps.list_history(db, USER))}
+    y = rows[row["payment_id"]]
+    assert y["refundable"] is True and y["full_refund"] is True
+    assert (y["billing_term"], y["refund_policy"]) == ("yearly", "full_30d")
+    assert y["refund_quote_fee_sar"] == "0.00" and y["refund_quote_amount_sar"] == "790.90"
+    deadline = ps._parse_ts(y["refund_deadline"])
+    assert deadline == ps._parse_ts(row["paid_at"]) + timedelta(days=30)
+    other = next(v for k, v in rows.items() if k != row["payment_id"])
+    assert (other["billing_term"], other["refund_policy"], other["full_refund"]) == (
+        "standard", None, False)
+    assert other["refund_quote_fee_sar"] == "3.38"
+
+
+def test_history_falls_back_to_the_standard_quote_once_the_full_refund_is_used(keys):
+    db = FakeSupabase(yearly_sub("pro"))
+    yearly_paid_row(db, "max", status="refunded")
+    row = yearly_paid_row(db, "pro", paid_days_ago=10)
+    y = next(r for r in run(ps.list_history(db, USER)) if r["payment_id"] == row["payment_id"])
+    assert y["refundable"] is False and y["full_refund"] is False
+
+
+def test_a_dashboard_refund_of_a_yearly_payment_voids_its_extra_usage(keys, monkeypatch):
+    db = FakeSupabase(yearly_sub("pro"))
+    db.campaign_enabled = True
+    row = yearly_paid_row(db, "pro", paid_days_ago=5)
+    db.extra_usage_grants.append({
+        "grant_id": "g1", "user_id": USER, "points": 50.0, "source": "yearly_subscription",
+        "plan_id": "pro", "payment_id": row["payment_id"], "granted_at": _now(),
+        "expires_at": _now() + timedelta(days=365), "voided_at": None, "void_reason": None,
+    })
+    _refund_webhook(db, monkeypatch, row["payment_id"])
+    assert row["status"] == "refunded"
+    assert db.extra_usage_grants[0]["void_reason"] == "refund"
+    assert "release_early_adopter_seat" not in [n for n, _ in db.rpc_params]
+    # A retry is idempotent.
+    _refund_webhook(db, monkeypatch, row["payment_id"])
+    assert len([n for n, _ in db.rpc_params if n == "void_extra_usage_for_payment"]) == 2
+
+
+# ── GET /payments/yearly ────────────────────────────────────────────────────
+
+
+def test_yearly_state_is_empty_while_dark(keys):
+    db = FakeSupabase(sub("free"))
+    state = run(ps.yearly_state(db, USER))
+    assert state == {"plans": {}, "full_refund_available": True,
+                     "extra_points": {"pro": 50, "pro_plus": 125, "max": 250}}
+
+
+def test_yearly_state_quotes_per_person(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    yearly_paid_row(db, "pro", status="refunded")
+    state = run(ps.yearly_state(db, USER))
+    assert state["plans"] == {
+        "pro": {"price_sar": "990.90", "list_sar": "990.90", "offer": False},
+        "pro_plus": {"price_sar": "1290.90", "list_sar": "1490.90", "offer": True},
+        "max": {"price_sar": "1790.90", "list_sar": "1990.90", "offer": True},
+    }
+    assert state["full_refund_available"] is False
+
+
+def test_the_yearly_routes_are_wired_uncached_and_static(keys, monkeypatch):
+    """GET /payments/yearly answers the caller's quote with no-store, and is
+    declared before the templated /{payment_id}/… routes; /checkout passes
+    billing_term through (an app build that never sends it gets standard)."""
+    from backend.app.api import payments as api
+    from backend.app.models.requests import CheckoutRequest
+
+    paths = [r.path for r in api.router.routes]
+    yearly_at = next(i for i, p in enumerate(paths) if p.endswith("/yearly"))
+    assert all(yearly_at < i for i, p in enumerate(paths) if "{payment_id}" in p)
+
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    monkeypatch.setattr(api, "get_user_id", lambda _sb, _auth: USER)
+
+    class _Resp:
+        def __init__(self):
+            self.headers: dict = {}
+
+    user = type("U", (), {"auth_id": "auth-1"})()
+    resp = _Resp()
+    state = run(api.yearly(resp, current_user=user, supabase=db))
+    assert resp.headers["Cache-Control"] == "private, no-store"
+    assert state["plans"]["pro"]["price_sar"] == "790.90"
+
+    resp = _Resp()
+    out = run(api.checkout(CheckoutRequest(plan_id="max", billing_term="yearly"), resp,
+                           current_user=user, supabase=db))
+    assert out["billing_term"] == "yearly" and out["amount_sar"] == "1790.90"
+    old_app = run(api.checkout(CheckoutRequest(plan_id="max"), _Resp(),
+                               current_user=user, supabase=db))
+    assert old_app["billing_term"] == "standard" and old_app["amount_sar"] == "219.90"

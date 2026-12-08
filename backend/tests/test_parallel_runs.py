@@ -73,12 +73,24 @@ class _Chain:
 
 
 class _Rpc:
-    def __init__(self, fake: "FakeSupabase") -> None:
+    def __init__(self, fake: "FakeSupabase", name: str = "") -> None:
         self._fake = fake
+        self._name = name
 
     def execute(self) -> _Res:
+        if self._name == "extra_usage_state":
+            # 240 — always exactly one row (zeros + NULL expiry when nothing).
+            self._fake.extra_reads += 1
+            if self._fake.extra_fail:
+                raise RuntimeError("simulated extra_usage_state failure")
+            return _Res([dict(self._fake.extra_state)])
         row = self._fake.quota_row
         return _Res([] if row is None else [dict(row)])
+
+
+#: extra_usage_state for a user with no grant at all (every monthly subscriber).
+NO_EXTRA = {"granted_points": 0, "remaining_points": 0, "spent_points": 0,
+            "next_expires_at": None, "active_grants": 0}
 
 
 class FakeSupabase:
@@ -88,12 +100,15 @@ class FakeSupabase:
         self.plans_fail = False
         self.plan_reads = 0
         self.inserts: dict[str, list[dict]] = {}
+        self.extra_state: dict = dict(NO_EXTRA)
+        self.extra_fail = False
+        self.extra_reads = 0
 
     def table(self, name: str) -> _Chain:
         return _Chain(self, name)
 
-    def rpc(self, _name: str, _params: dict) -> _Rpc:
-        return _Rpc(self)
+    def rpc(self, name: str, _params: dict) -> _Rpc:
+        return _Rpc(self, name)
 
 
 def qrow(
@@ -432,3 +447,204 @@ def test_cap_unavailable_fails_closed(monkeypatch):
     assert fake.inserts.get("messages", []) == []
     assert fake.inserts["unsent_messages"][0]["reason"] == "quota_unavailable"
     assert CONV not in ms._active_runs
+
+
+# ── 5. الاستخدام الإضافي — extra-usage admission (migration 240) ─────────────
+# yearly_and_extra_usage.md §3: a GENUINELY spent session / weekly window
+# (used >= limit) is offered to the yearly extra-usage balance before it
+# blocks. A reserve-only shortfall never is (web review, 2026-12-08): the
+# window still has points, so «انتهى حدّ …» would be a lie.
+
+EXPIRES = "2027-12-08T00:00:00+00:00"
+
+
+def extra(remaining: float, granted: float = 50.0) -> dict:
+    return {"granted_points": granted, "remaining_points": remaining,
+            "spent_points": round(granted - remaining, 2),
+            "next_expires_at": EXPIRES if remaining > 0 else None, "active_grants": 1}
+
+
+def _gate(fake: FakeSupabase, k: int = 0):
+    return run(quota.check(None, fake, USER, inflight_runs=k))
+
+
+def _with_extra(row: dict, state: dict) -> FakeSupabase:
+    fake = FakeSupabase(row)
+    fake.extra_state = state
+    return fake
+
+
+def test_a_used_up_session_is_admitted_on_extra_usage():
+    fake = _with_extra(qrow("pro", session_limit=15, session_used_pts=15,
+                            weekly_limit=100, weekly_used_pts=40), extra(30))
+    gate = _gate(fake)
+    adm = gate.extra_usage
+    assert isinstance(adm, quota.ExtraUsageAdmission)
+    assert (adm.period, adm.reason, adm.remaining_points, adm.granted_points) == (
+        "session", "limit", 30.0, 50.0)
+    assert adm.resets_at is not None
+    payload = adm.to_event_payload()
+    assert payload == {"period": "session", "remaining_points": 30.0, "granted_points": 50.0,
+                       "expires_at": EXPIRES, "resets_at": adm.resets_at.isoformat()}
+    assert fake.extra_reads == 1
+
+
+def test_a_used_up_week_is_admitted_on_extra_usage():
+    fake = _with_extra(qrow("max", session_limit=75, session_used_pts=10,
+                            weekly_limit=500, weekly_used_pts=500), extra(250, 250))
+    adm = _gate(fake).extra_usage
+    assert (adm.period, adm.reason) == ("weekly", "limit")
+
+
+def test_both_windows_spent_binds_the_longer_one():
+    fake = _with_extra(qrow("pro", session_limit=15, session_used_pts=15,
+                            weekly_limit=100, weekly_used_pts=100), extra(1))
+    assert _gate(fake).extra_usage.period == "weekly"
+
+
+@pytest.mark.parametrize("state", [
+    extra(0),          # the grant is spent
+    NO_EXTRA,          # a monthly subscriber — no grant at all
+])
+def test_no_balance_blocks_as_today(state):
+    fake = _with_extra(qrow("pro", weekly_limit=100, weekly_used_pts=100), state)
+    with pytest.raises(quota.QuotaExceeded) as ei:
+        _gate(fake)
+    assert (ei.value.reason, ei.value.period) == ("limit", "weekly")
+    assert fake.extra_reads == 1
+
+
+@pytest.mark.parametrize("row", [
+    qrow("free", monthly_limit=5, monthly_used_pts=5),                  # free: monthly only
+    qrow("pro", effective="free", monthly_limit=5, monthly_used_pts=5),  # an expired pro
+    qrow("basic", weekly_limit=75, weekly_used_pts=75),                 # not a yearly plan
+    qrow("dev", weekly_limit=10, weekly_used_pts=10),
+])
+def test_plans_that_cannot_hold_a_balance_are_never_admitted(row):
+    """Even a balance left on the row (an old grant) is not spendable once the
+    EFFECTIVE plan is not pro / pro_plus / max — nor on the monthly window."""
+    fake = _with_extra(row, extra(40))
+    with pytest.raises(quota.QuotaExceeded):
+        _gate(fake)
+    assert fake.extra_reads == 0
+
+
+def test_an_unreadable_balance_blocks():
+    fake = _with_extra(qrow("pro", weekly_limit=100, weekly_used_pts=100), extra(40))
+    fake.extra_fail = True
+    with pytest.raises(quota.QuotaExceeded) as ei:
+        _gate(fake)
+    assert ei.value.reason == "limit"
+
+
+def test_an_open_window_never_reads_the_balance():
+    fake = _with_extra(qrow("pro", session_limit=15, session_used_pts=3,
+                            weekly_limit=100, weekly_used_pts=50), extra(40))
+    gate = _gate(fake, k=0)
+    assert getattr(gate, "extra_usage", None) is None
+    assert fake.extra_reads == 0
+
+
+def test_parallel_runs_on_extra_need_the_reserve_from_the_balance():
+    """k = 2 other runs → 5 × 3 = 15 points of balance, as the windows need."""
+    row = qrow("max", weekly_limit=500, weekly_used_pts=500)
+    assert _gate(_with_extra(row, extra(15, 250)), k=2).extra_usage.remaining_points == 15.0
+    with pytest.raises(quota.QuotaExceeded) as ei:
+        _gate(_with_extra(row, extra(14.99, 250)), k=2)
+    assert ei.value.reason == "limit"                     # the window IS spent
+
+
+@pytest.mark.parametrize("balance", [250.0, 5.0])
+def test_a_reserve_only_shortfall_never_draws_on_extra(balance):
+    """The window still has 10 of the 15 a third run needs: the normal
+    parallel_reserve block, whatever the balance — never read."""
+    fake = _with_extra(qrow("max", weekly_limit=500, weekly_used_pts=490), extra(balance, 250))
+    with pytest.raises(quota.QuotaExceeded) as ei:
+        _gate(fake, k=2)
+    assert (ei.value.reason, ei.value.period) == ("parallel_reserve", "weekly")
+    assert ei.value.to_event_payload()["message_ar"] == quota.PARALLEL_RESERVE_AR
+    assert fake.extra_reads == 0
+
+
+def test_a_spent_session_beside_a_reserve_short_week_is_admitted():
+    """Once a window is spent the turn bills to the balance, so the week being
+    merely short of the reserve does not stop it — the balance carries the
+    reserve (k = 1 → 10). Binding window = the spent one."""
+    row = qrow("max", session_limit=75, session_used_pts=75,
+               weekly_limit=500, weekly_used_pts=495)
+    adm = _gate(_with_extra(row, extra(10, 250)), k=1).extra_usage
+    assert (adm.period, adm.reason) == ("session", "limit")
+    with pytest.raises(quota.QuotaExceeded) as ei:
+        _gate(_with_extra(row, extra(9, 250)), k=1)
+    assert (ei.value.reason, ei.value.period) == ("limit", "session")
+
+
+def test_the_admission_survives_a_failed_catalog_read():
+    """gate None = the deep-search gate is open; the admission must still reach
+    message_service, or the turn is not tagged and goes unbilled."""
+    fake = _with_extra(qrow("pro", weekly_limit=100, weekly_used_pts=100), extra(30))
+    fake.plans_fail = True
+    gate = _gate(fake)
+    assert gate is not None and gate.extra_usage.period == "weekly"
+    assert gate.min_points is None and gate.per_window is None
+
+
+# ── the usage report's "extra" ──────────────────────────────────────────────
+
+
+def _report(fake: FakeSupabase) -> dict:
+    return run(quota.current_usage_report(None, fake, USER))
+
+
+def test_the_report_hides_extra_without_a_live_grant():
+    assert _report(FakeSupabase(qrow("pro", weekly_limit=100)))["extra"] is None
+    locked = _report(FakeSupabase({"locked": True}))
+    assert locked["extra"] is None
+
+
+def test_the_report_shows_the_balance_and_whether_it_is_in_use():
+    idle = _with_extra(qrow("pro", session_limit=15, session_used_pts=2,
+                            weekly_limit=100, weekly_used_pts=20), extra(30))
+    assert _report(idle)["extra"] == {"granted_points": 50.0, "remaining_points": 30.0,
+                                      "expires_at": EXPIRES, "active": False,
+                                      "period": None, "resets_at": None}
+    over = _with_extra(qrow("pro", session_limit=15, session_used_pts=15,
+                            weekly_limit=100, weekly_used_pts=20), extra(30))
+    bar = _report(over)["extra"]
+    assert (bar["active"], bar["period"]) == (True, "session")
+    assert datetime.fromisoformat(bar["resets_at"]) > datetime.now(timezone.utc)
+    spent = _with_extra(qrow("pro", weekly_limit=100, weekly_used_pts=100), extra(0))
+    assert _report(spent)["extra"] == {"granted_points": 50.0, "remaining_points": 0.0,
+                                       "expires_at": None, "active": False,
+                                       "period": None, "resets_at": None}
+
+
+def test_the_reports_binding_window_matches_the_gate():
+    """Both spent: the week resets later, so it binds — in the report and the
+    gate alike. A week only short of anything is not spent, so not reported."""
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    row = qrow("pro", session_limit=15, session_used_pts=15, weekly_limit=100, weekly_used_pts=100)
+    row["session_oldest"] = (now - timedelta(hours=1)).isoformat()
+    row["weekly_oldest"] = (now - timedelta(days=2)).isoformat()
+    fake = _with_extra(row, extra(30))
+    bar = _report(fake)["extra"]
+    adm = _gate(fake).extra_usage
+    assert bar["period"] == adm.period == "weekly"
+    assert bar["resets_at"] == adm.resets_at.isoformat()
+    assert datetime.fromisoformat(bar["resets_at"]) == (
+        datetime.fromisoformat(row["weekly_oldest"]) + timedelta(days=7))
+
+    reserve_only = qrow("pro", session_limit=15, session_used_pts=14, weekly_limit=100,
+                        weekly_used_pts=99)
+    assert _report(_with_extra(reserve_only, extra(30)))["extra"]["period"] is None
+
+
+def test_the_report_never_reads_extra_for_other_plans_and_survives_a_failure():
+    free = _with_extra(qrow("free", monthly_limit=5, monthly_used_pts=5), extra(30))
+    assert _report(free)["extra"] is None and free.extra_reads == 0
+    broken = _with_extra(qrow("pro", weekly_limit=100), extra(30))
+    broken.extra_fail = True
+    report = _report(broken)
+    assert report["extra"] is None and report["locked"] is False

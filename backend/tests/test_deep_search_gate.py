@@ -643,10 +643,14 @@ def test_handle_message_publishes_and_resets_the_gate(monkeypatch):
 
 class _MsChain:
     def __init__(self, fake: "_MsSupabase", table: str) -> None:
-        self._fake, self._table, self._update = fake, table, None
+        self._fake, self._table, self._update, self._insert = fake, table, None, None
 
     def update(self, payload: dict) -> "_MsChain":
         self._update = payload
+        return self
+
+    def insert(self, payload: Any) -> "_MsChain":
+        self._insert = payload
         return self
 
     def __getattr__(self, _name: str):
@@ -655,12 +659,18 @@ class _MsChain:
     def execute(self) -> Any:
         if self._update is not None:
             self._fake.updates.append((self._table, dict(self._update)))
+        if self._insert is not None:
+            if self._table in self._fake.insert_fail:
+                raise RuntimeError(f"simulated {self._table} insert failure")
+            self._fake.inserts.append((self._table, self._insert))
         return SimpleNamespace(data=[])
 
 
 class _MsSupabase:
     def __init__(self) -> None:
         self.updates: list[tuple[str, dict]] = []
+        self.inserts: list[tuple[str, Any]] = []
+        self.insert_fail: set[str] = set()
 
     def table(self, name: str) -> _MsChain:
         return _MsChain(self, name)
@@ -762,3 +772,101 @@ def test_the_count_matches_the_ledger_agent_names():
     assert "c.agent = 'deep_search.sector_picker'" in sql
     assert "starts_with(c.agent, 'deep_search.search_fee.')" in sql
     assert "c.agent_family = 'deep_search'" in sql
+
+
+# ── 5. الاستخدام الإضافي — the send admitted on extra usage (migration 240) ──
+
+_EXTRA = quota.ExtraUsageAdmission(
+    period="weekly", remaining_points=30.0, granted_points=50.0,
+    expires_at=datetime(2027, 12, 8, tzinfo=timezone.utc),
+    resets_at=datetime(2026, 12, 10, 9, tzinfo=timezone.utc),
+)
+
+
+def _send_with_gate(monkeypatch, gate, fake: "_MsSupabase") -> list[tuple[str, dict]]:
+    from shared.privacy import PrivacyCodec
+
+    async def _check(*_a, **_k):
+        return gate
+
+    async def _handle(**_kw):
+        yield {"type": "token", "text": "جواب"}
+        yield {"type": "done", "usage": {}}
+
+    logged: list[tuple[str, dict]] = []
+    monkeypatch.setattr(quota, "check", _check)
+    monkeypatch.setattr(ms, "handle_message", _handle)
+    monkeypatch.setattr(ms, "_insert_turn_rows", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "write_audit_log", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "build_turn_codec",
+                        lambda *a, **k: PrivacyCodec(real_to_fake={}, fake_to_real={}, enabled=False))
+    monkeypatch.setattr(ms._logfire, "info", lambda name, **kw: logged.append((name, kw)))
+    fake.logged = logged
+
+    async def _connected() -> bool:
+        return False
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(redis=None)),
+        is_disconnected=_connected,
+    )
+
+    async def _drain() -> list[str]:
+        return [chunk async for chunk in ms.send_message_stream(
+            fake, user_id=USER, conversation_id=CONV,
+            conv={"conversation_id": CONV, "case_id": None, "message_count": 2},
+            content="ما شروط الفصل التعسفي؟", request=request, attachment_ids=None,
+        )]
+
+    events: list[tuple[str, dict]] = []
+    for chunk in run(_drain()):
+        lines = dict(ln.split(": ", 1) for ln in chunk.strip().splitlines() if ": " in ln)
+        events.append((lines.get("event", ""), json.loads(lines.get("data", "{}"))))
+    return events
+
+
+def _extra_gate() -> quota.DeepSearchGate:
+    return quota.DeepSearchGate(
+        plan_id="pro", min_points=None, per_window=None, windows=(),
+        window_start=datetime.now(timezone.utc) - timedelta(days=30), extra_usage=_EXTRA,
+    )
+
+
+def test_a_send_on_extra_usage_is_tagged_and_announced(monkeypatch):
+    fake = _MsSupabase()
+    events = _send_with_gate(monkeypatch, _extra_gate(), fake)
+    names = [n for n, _ in events]
+    # Right after message_start, before anything the pipeline says.
+    assert names.index("extra_usage") == names.index("message_start") + 1
+    assert "done" in names
+    start = dict(events)["message_start"]
+    assert dict(events)["extra_usage"] == _EXTRA.to_event_payload() == {
+        "period": "weekly", "remaining_points": 30.0, "granted_points": 50.0,
+        "expires_at": "2027-12-08T00:00:00+00:00", "resets_at": "2026-12-10T09:00:00+00:00",
+    }
+    # The tag names the USER message — the id every llm_calls row of the turn carries.
+    tags = [row for t, row in fake.inserts if t == "extra_usage_messages"]
+    assert tags == [{"message_id": start["user_message_id"], "user_id": USER, "period": "weekly"}]
+    span = [kw for n, kw in fake.logged if n == "message.extra_usage"]
+    assert len(span) == 1 and span[0]["tagged"] is True
+    assert span[0]["user_message_id"] == start["user_message_id"]
+
+
+def test_an_ordinary_send_has_no_extra_usage(monkeypatch):
+    fake = _MsSupabase()
+    gate = quota.DeepSearchGate(plan_id="pro", min_points=None, per_window=None, windows=(),
+                                window_start=datetime.now(timezone.utc))
+    events = _send_with_gate(monkeypatch, gate, fake)
+    assert "extra_usage" not in [n for n, _ in events]
+    assert [t for t, _ in fake.inserts if t == "extra_usage_messages"] == []
+    assert not [n for n, _ in fake.logged if n == "message.extra_usage"]
+
+
+def test_a_failed_tag_never_loses_the_turn(monkeypatch):
+    fake = _MsSupabase()
+    fake.insert_fail.add("extra_usage_messages")
+    events = _send_with_gate(monkeypatch, _extra_gate(), fake)
+    names = [n for n, _ in events]
+    assert "message_start" in names and "done" in names
+    span = [kw for n, kw in fake.logged if n == "message.extra_usage"]
+    assert span[0]["tagged"] is False

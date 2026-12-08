@@ -323,8 +323,14 @@ class CheckoutRequest(BaseModel):
     client-supplied amount is the one thing a payment API must never accept.
     """
     plan_id: str = Field(..., min_length=1, max_length=64)
+    # Optional, additive (yearly_and_extra_usage.md §3): "standard" (the
+    # default — the plan's own term) or "yearly" (365 days, web only). A plain
+    # string checked in ``payment_service.create_checkout`` so a bad value is
+    # refused with the Arabic envelope, not FastAPI's English 422 (rule 5).
+    # Old app builds never send it.
+    billing_term: Optional[str] = Field(None, max_length=16)
 
-    @field_validator("plan_id", mode="before")
+    @field_validator("plan_id", "billing_term", mode="before")
     @classmethod
     def check_null_bytes(cls, v):
         return _reject_null_bytes(v) if isinstance(v, str) else v
@@ -388,8 +394,13 @@ class DowngradeSubscriptionRequest(BaseModel):
     # ``promo_months`` (an int), or null for a list price. REQUIRED but
     # nullable: the key must be sent, ``null`` is a real answer.
     expected_promo_months: Optional[int] = Field(...)
+    # Optional, additive (yearly_and_extra_usage.md §3): the TERM the next
+    # renewal switches to. Only "standard" (monthly) is schedulable — a yearly
+    # subscriber may move to the same plan monthly or a lower plan monthly.
+    # Omitted / null = "standard". Validated in the service (Arabic envelope).
+    billing_term: Optional[str] = Field(None, max_length=16)
 
-    @field_validator("plan_id", mode="before")
+    @field_validator("plan_id", "billing_term", mode="before")
     @classmethod
     def check_null_bytes(cls, v):
         return _reject_null_bytes(v) if isinstance(v, str) else v

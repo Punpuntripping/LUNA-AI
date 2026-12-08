@@ -455,6 +455,31 @@ def _insert_turn_rows(
         raise
 
 
+def _insert_extra_usage_message(
+    supabase: SupabaseClient,
+    message_id: str,
+    user_id: str,
+    period: str,
+) -> None:
+    """Tag the USER message the quota gate admitted on extra usage (migration
+    240, ``extra_usage_messages``). Its llm_calls — which carry this id as
+    ``message_id`` — are then billed to the extra balance and leave the
+    session / weekly windows (240's get_user_usage_windows).
+
+    Idempotent for ``run_db_retry``: the id is the PK, so the only way a retry
+    can fail is the duplicate key that means the first attempt landed."""
+    try:
+        supabase.table("extra_usage_messages").insert({
+            "message_id": message_id,
+            "user_id": user_id,
+            "period": period,
+        }).execute()
+    except Exception as e:  # noqa: BLE001
+        if _is_duplicate_key(e):
+            return
+        raise
+
+
 def _insert_unsent_message(
     supabase: SupabaseClient,
     row: dict,
@@ -982,6 +1007,40 @@ async def send_message_stream(
         assistant_msg_id=assistant_msg_id, user_id=user_id,
     )
 
+    # 1b'. الاستخدام الإضافي (migration 240, yearly_and_extra_usage.md §3). The
+    # gate admitted this send on the extra-usage balance (a session / weekly
+    # limit is used up): tag the USER message — saved above, so the tag always
+    # names a real row — BEFORE the pipeline starts, so every llm_calls row of
+    # this turn (message_id = user_msg_id, set by handle_message's
+    # collect_llm_calls) is billed to the balance. A failed tag is logged and
+    # the turn goes on: the user was admitted, and the cost then lands in the
+    # spent windows instead (never a lost message).
+    extra_admission = getattr(deep_search_gate, "extra_usage", None)
+    if extra_admission is not None:
+        tagged = True
+        try:
+            await run_db_retry(
+                _insert_extra_usage_message,
+                supabase, user_msg_id, user_id, extra_admission.period,
+            )
+        except Exception as e:  # noqa: BLE001
+            tagged = False
+            logger.error(
+                "extra usage tag FAILED for message=%s user=%s (turn continues; its "
+                "cost lands in the used-up %s window): %s",
+                user_msg_id, user_id, extra_admission.period, e,
+            )
+        _logfire.info(
+            "message.extra_usage",
+            conversation_id=conversation_id,
+            user_message_id=user_msg_id,
+            period=extra_admission.period,
+            reason=extra_admission.reason,
+            remaining_points=extra_admission.remaining_points,
+            granted_points=extra_admission.granted_points,
+            tagged=tagged,
+        )
+
     # 1c. Audit is a side-effect, not part of the turn. Unguarded, a failure here
     # escaped the generator with both rows already committed — leaving an empty
     # assistant placeholder that no pipeline would ever fill, i.e. the same dead
@@ -1023,6 +1082,11 @@ async def send_message_stream(
         "assistant_message_id": assistant_msg_id,
         "conversation_id": conversation_id,
     })
+    # 3b. (240) the composer notice «رسائلك الآن من الاستخدام الإضافي» — right
+    # after message_start, so a client always knows the turn first. Additive:
+    # a client that does not know the event ignores it.
+    if extra_admission is not None:
+        yield _sse_event("extra_usage", extra_admission.to_event_payload())
 
     # ── message.stream span ────────────────────────────────────────────────
     # Wraps the SSE consumer loop + pipeline_task lifecycle. Tagged with

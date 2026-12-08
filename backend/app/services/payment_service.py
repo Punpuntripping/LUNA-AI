@@ -276,6 +276,32 @@ MIN_HALALAS = 100                   # Moyasar's minimum chargeable amount
 MIN_CHARGE_SAR = Decimal("1.00")
 HISTORY_LIMIT = 50
 
+# ── Yearly billing term (yearly_and_extra_usage.md, migrations 239 / 240) ────
+#
+# Yearly is a billing TERM, never a plan: ``plan_id`` stays pro / pro_plus /
+# max, so every entitlement (quota, deep-search gate, paid-only features,
+# parallel caps, library, the app) reads exactly as for a monthly subscriber.
+# What a yearly payment changes is how long it buys — ``term_days`` = 365 on the
+# row, which grant_plan / revoke_plan_grant read (239) — and how it refunds:
+# ``refund_policy = 'full_30d'`` = 100 %, no fee, within 30 days of paid_at.
+#
+# Web only (owner 2026-12-08): no store product exists, and the app never
+# sends ``billing_term``. Yearly purchases never claim or release an
+# early-adopter seat / promo batch, never carry an intro offer, and are priced
+# by ONE read, ``yearly_checkout_price`` (offer once per person per plan, else
+# list) — never by the monthly ladder.
+BILLING_TERM_STANDARD = "standard"
+BILLING_TERM_YEARLY = "yearly"
+BILLING_TERMS = frozenset({BILLING_TERM_STANDARD, BILLING_TERM_YEARLY})
+YEARLY_TERM_DAYS = 365
+YEARLY_PLAN_IDS: tuple[str, ...] = ("pro", "pro_plus", "max")
+REFUND_POLICY_FULL_30D = "full_30d"
+FULL_REFUND_WINDOW = timedelta(days=30)
+# Shown on GET /payments/yearly when the catalog cannot be read. The truth is
+# 240's floor(plans.points_weekly / 2), read live below; this is only the
+# display fallback and never grants anything.
+EXTRA_POINTS_FALLBACK: dict[str, int] = {"pro": 50, "pro_plus": 125, "max": 250}
+
 # ── Upgrade-credit integrity (security review 2026-08-07, H-4) ───────────────
 #
 # The proration credit used to be priced once at checkout and never looked at
@@ -354,6 +380,14 @@ REFUND_SUPERSEDED_AR = (
 )
 APPLEPAY_URL_INVALID_AR = "رابط التحقق غير صالح"
 APPLEPAY_DISABLED_AR = "Apple Pay غير متاح حالياً"
+YEARLY_ACTIVE_AR = (
+    "اشتراكك السنوي فعّال. يمكنك الترقية إلى باقة سنوية أعلى، أو التحويل إلى "
+    "الاشتراك الشهري من إعدادات الحساب ويبدأ التحويل عند التجديد."
+)
+BILLING_TERM_INVALID_AR = "مدة الاشتراك المطلوبة غير صالحة"
+FULL_REFUND_WINDOW_CLOSED_AR = (
+    "انتهت مهلة الاسترداد (30 يوماً). للمساعدة تواصل معنا على support@rayhanai.com"
+)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -779,7 +813,17 @@ _TXN_COLUMNS = (
     # The basis this row's upgrade credit was computed on (192): the fulfilment
     # re-derivation reads it instead of the live flag. REQUIRED for the same
     # reason and under the same "192 first" rule.
-    "credit_basis"
+    "credit_basis, "
+    # 239 (yearly_and_extra_usage.md §2): the term this payment bought and how
+    # it refunds. REQUIRED on every read path — refund_payment / the history
+    # quote read refund_policy, the paid path reads billing_term to skip the
+    # seat machinery and grant the extra usage. ⚠ 239 strictly before deploy.
+    "billing_term, term_days, yearly_offer, refund_policy, "
+    # 132's column. It was missing from this list, so a row settled through
+    # the WEBHOOK (re-read here) always read as 'user' — a renewal settled that
+    # way would try to claim a seat and clear a pending plan change. The
+    # full-refund rule needs it too (a renewal is always fully refundable).
+    "initiated_by"
 )
 
 
@@ -1097,6 +1141,245 @@ def fresh_purchase_quote(
                 "intro_group": None}
     return {"price_sar": pricing["price_sar"], "list_sar": list_price,
             "batch": pricing["batch"], "intro_group": pricing["intro_group"]}
+
+
+# ── yearly pricing + refund rules (239) ──────────────────────────────────────
+
+
+def normalize_billing_term(value: Any) -> Optional[str]:
+    """The requested term: ``'standard'`` for an omitted / empty value (every
+    old client), the term itself when known, None for anything else (the caller
+    refuses it with the Arabic envelope)."""
+    if value is None:
+        return BILLING_TERM_STANDARD
+    text = str(value).strip().lower()
+    if not text:
+        return BILLING_TERM_STANDARD
+    return text if text in BILLING_TERMS else None
+
+
+def _is_yearly(row: Optional[dict]) -> bool:
+    """A payment row, or a subscription row, on the yearly term. NULL / a
+    pre-239 row reads 'standard' — exactly what 239's column DEFAULT says."""
+    return str((row or {}).get("billing_term") or BILLING_TERM_STANDARD) == BILLING_TERM_YEARLY
+
+
+def _is_renewal_row(row: Optional[dict]) -> bool:
+    return str((row or {}).get("initiated_by") or INITIATED_BY_USER) == INITIATED_BY_RENEWAL
+
+
+def _yearly_checkout_price(
+    supabase: SupabaseClient, user_id: Optional[str], plan_id: Optional[str]
+) -> Optional[dict]:
+    """``yearly_checkout_price(user, plan)`` (239) → ``{"price_sar": Decimal,
+    "list_sar": Decimal, "offer": bool, "refund_policy": 'full_30d' | None}``,
+    or None when yearly is not on sale for ``plan_id`` (the RPC answers no row:
+    ``yearly_price_sar`` NULL, or a plan that has no yearly term). Sync — call
+    through ``run_db``.
+
+    The price BEFORE any upgrade credit: the offer while this person has never
+    paid (or refunded) an offer purchase of this plan, else the yearly list
+    price. ``refund_policy`` is 'full_30d' while their once-per-person 30-day
+    full refund is unused.
+
+    FAIL-CLOSED, like ``_checkout_price``: an RPC error or an unchargeable
+    answer raises ``PricingUnavailable`` (checkout answers 503). Never falls
+    back to a catalog price — a yearly sale has no monthly fallback.
+    """
+    if not plan_id or str(plan_id) not in YEARLY_PLAN_IDS:
+        return None
+    try:
+        res = supabase.rpc(
+            "yearly_checkout_price",
+            {"p_user_id": str(user_id) if user_id else None, "p_plan_id": str(plan_id)},
+        ).execute()
+        data = getattr(res, "data", None)
+    except Exception as exc:  # noqa: BLE001 — includes 239 not being applied
+        raise PricingUnavailable(f"yearly_checkout_price failed: {exc}") from exc
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise PricingUnavailable(f"yearly_checkout_price returned {data!r}")
+    price = _dec(data.get("price_sar"), default="0")
+    list_sar = _dec(data.get("list_sar"), default="0")
+    if (
+        data.get("price_sar") is None
+        or data.get("list_sar") is None
+        or price < MIN_CHARGE_SAR
+        or list_sar < price
+    ):
+        raise PricingUnavailable(f"yearly_checkout_price: unusable price in {data!r}")
+    policy = data.get("refund_policy") or None
+    if policy not in (None, REFUND_POLICY_FULL_30D):
+        raise PricingUnavailable(f"yearly_checkout_price: unknown refund_policy in {data!r}")
+    return {
+        "price_sar": q2(price),
+        "list_sar": q2(list_sar),
+        "offer": data.get("offer") is True,
+        "refund_policy": policy,
+    }
+
+
+def _yearly_full_refund_available(
+    supabase: SupabaseClient, user_id: str, exclude_payment_id: Optional[str] = None
+) -> bool:
+    """``yearly_full_refund_available(user, exclude)`` (239): is this person's
+    once-only 30-day full refund on a NEW yearly purchase still unused? Sync.
+    RAISES on an unreadable answer — the caller decides what that means (the
+    refund route answers 503; the receipts list quotes the standard rule)."""
+    params: dict[str, Any] = {"p_user_id": str(user_id)}
+    if exclude_payment_id:
+        params["p_exclude_payment_id"] = str(exclude_payment_id)
+    res = supabase.rpc("yearly_full_refund_available", params).execute()
+    data = getattr(res, "data", None)
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if isinstance(data, dict):
+        data = next(iter(data.values()), None)
+    if not isinstance(data, bool):
+        raise ValueError(f"yearly_full_refund_available returned {data!r}")
+    return data
+
+
+def _full_refund_applies(row: Optional[dict], full_refund_available: Optional[bool]) -> bool:
+    """Does ``row`` refund at 100 % within 30 days (owner 2026-12-08)?
+
+    Only a row stamped ``refund_policy='full_30d'`` (a yearly charge). A yearly
+    RENEWAL always does. A NEW yearly purchase (``initiated_by='user'``) does
+    only while the person's one full refund is unused — ``full_refund_available``
+    is ``yearly_full_refund_available(user, exclude=this row)``; None (unknown /
+    not read) falls back to the standard 24 h + fee rule, never to a free one."""
+    if (row or {}).get("refund_policy") != REFUND_POLICY_FULL_30D:
+        return False
+    if _is_renewal_row(row):
+        return True
+    return full_refund_available is True
+
+
+def _needs_full_refund_check(row: Optional[dict]) -> bool:
+    """Whether ``_full_refund_applies`` turns on the once-per-person read."""
+    return (row or {}).get("refund_policy") == REFUND_POLICY_FULL_30D and not _is_renewal_row(row)
+
+
+def _extra_points_catalog(supabase: SupabaseClient) -> dict[str, int]:
+    """The extra usage a NEW yearly subscription grants per plan — 240's rule,
+    ``floor(plans.points_weekly / 2)`` (pro 50, pro_plus 125, max 250). Display
+    only (GET /payments/yearly); the grant itself is decided in SQL. Never
+    raises: an unreadable catalog shows the launch figures."""
+    try:
+        res = (
+            supabase.table("plans")
+            .select("plan_id, points_weekly")
+            .in_("plan_id", list(YEARLY_PLAN_IDS))
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("extra points catalog unreadable — showing the launch figures: %s", exc)
+        return dict(EXTRA_POINTS_FALLBACK)
+    out: dict[str, int] = {}
+    for r in rows:
+        if not isinstance(r, dict) or r.get("plan_id") not in YEARLY_PLAN_IDS:
+            continue
+        weekly = _dec(r.get("points_weekly"), default="0")
+        if weekly > 0:
+            out[str(r["plan_id"])] = int(weekly // 2)
+    return {pid: out.get(pid, EXTRA_POINTS_FALLBACK[pid]) for pid in YEARLY_PLAN_IDS}
+
+
+def _grant_extra_usage(supabase: SupabaseClient, payment_id: str) -> Optional[Decimal]:
+    """``grant_extra_usage_for_payment(payment_id)`` (240) → points granted
+    (0 = not applicable / already topped up), or None on failure. Sync.
+
+    Idempotent in SQL (one grant per payment), so the verify + webhook double
+    run is safe. NEVER raises: the plan is granted and the money is in — a lost
+    extra-usage grant is an ops fix (re-run the RPC), never a failed purchase."""
+    try:
+        res = supabase.rpc(
+            "grant_extra_usage_for_payment", {"p_payment_id": str(payment_id)}
+        ).execute()
+        data = getattr(res, "data", None)
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if isinstance(data, dict):
+            data = next(iter(data.values()), None)
+        points = q2(_dec(data, default="0"))
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "grant_extra_usage_for_payment failed for payment=%s (the plan IS "
+            "granted; re-run the RPC to grant the extra usage): %s", payment_id, exc,
+        )
+        try:
+            _logfire.error("payment.extra_usage_grant_failed", payment_id=str(payment_id))
+        except Exception:  # noqa: BLE001 — telemetry must never touch the money path
+            pass
+        return None
+    logger.info("extra usage granted: payment=%s points=%s", payment_id, points)
+    return points
+
+
+def _void_extra_usage(supabase: SupabaseClient, payment_id: str) -> Optional[int]:
+    """``void_extra_usage_for_payment(payment_id)`` (240) → grants voided, or
+    None on failure. Sync, idempotent, NEVER raises: the money is already back
+    with the customer. A failure is logged loudly — the grant stays spendable
+    until an operator re-runs the RPC."""
+    try:
+        res = supabase.rpc(
+            "void_extra_usage_for_payment", {"p_payment_id": str(payment_id)}
+        ).execute()
+        data = getattr(res, "data", None)
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if isinstance(data, dict):
+            data = next(iter(data.values()), None)
+        voided = int(_dec(data, default="0"))
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "void_extra_usage_for_payment failed for payment=%s (refund stands; "
+            "the extra-usage grant is NOT voided — re-run the RPC): %s", payment_id, exc,
+        )
+        try:
+            _logfire.error("payment.extra_usage_void_failed", payment_id=str(payment_id))
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+    logger.info("extra usage voided on refund: payment=%s grants=%s", payment_id, voided)
+    return voided
+
+
+async def yearly_state(supabase: SupabaseClient, user_id: str) -> dict:
+    """``GET /payments/yearly`` — what THIS user would pay for a year, per plan.
+
+    ``plans`` names only the plans on sale yearly (a missing key = not on
+    sale, or unreadable right now — the page then shows its static figures and
+    checkout re-decides). ``offer`` is false once this person has used the
+    first-year offer for that plan (a refunded offer counts as used).
+    ``full_refund_available`` is the once-per-person 30-day full refund on a
+    new yearly purchase. ``extra_points`` is what a new yearly subscription
+    grants (240). Never raises.
+    """
+    plans_out: dict[str, dict] = {}
+    for plan_id in YEARLY_PLAN_IDS:
+        try:
+            quote = await run_db(_yearly_checkout_price, supabase, user_id, plan_id)
+        except PricingUnavailable as exc:
+            logger.warning("yearly price unreadable for user=%s plan=%s: %s", user_id, plan_id, exc)
+            quote = None
+        if quote is not None:
+            plans_out[plan_id] = {
+                "price_sar": _money(quote["price_sar"]),
+                "list_sar": _money(quote["list_sar"]),
+                "offer": bool(quote["offer"]),
+            }
+    try:
+        full = await run_db(_yearly_full_refund_available, supabase, user_id, None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("full-refund availability unreadable for user=%s: %s", user_id, exc)
+        full = False
+    extra_points = await run_db(_extra_points_catalog, supabase)
+    return {"plans": plans_out, "full_refund_available": bool(full), "extra_points": extra_points}
 
 
 def _fetch_public_quote(supabase: SupabaseClient) -> tuple[dict[str, str], dict[str, int]]:
@@ -1444,7 +1727,9 @@ def _fetch_subscription(supabase: SupabaseClient, user_id: str) -> Optional[dict
         # it exists only on the user_subscriptions_live VIEW, derived at read
         # time. This code derives `active` from expires_at itself (below) and
         # never needed it; selecting it 42703s the whole checkout.
-        .select("plan_id, source, started_at, expires_at")
+        # billing_term (239): the yearly-active guard and the yearly upgrade
+        # credit read it. ⚠ 239 strictly before deploy.
+        .select("plan_id, source, started_at, expires_at, billing_term")
         .eq("user_id", user_id)
         .limit(1)
         .execute()
@@ -1902,7 +2187,11 @@ def _is_non_refundable(row: dict) -> bool:
 
 
 def transaction_summary(
-    row: dict, plan_name_ar: Optional[str] = None, *, superseded: bool = False
+    row: dict,
+    plan_name_ar: Optional[str] = None,
+    *,
+    superseded: bool = False,
+    full_refund_available: Optional[bool] = None,
 ) -> dict:
     """The receipt shape returned by /history and /{id}/refund.
 
@@ -1914,9 +2203,17 @@ def transaction_summary(
     input this row cannot see: it depends on the caller's OTHER payments. It
     only ever turns ``refundable`` off — /history and /refund must agree, and a
     button that always 409s is worse than no button.
+
+    ``full_refund_available`` (239) — ``yearly_full_refund_available`` for the
+    caller, read once by the caller. A ``refund_policy='full_30d'`` row (a
+    yearly charge) is refundable for 30 days at the FULL amount with no fee —
+    a renewal always, a new purchase only while that is true; None (not read)
+    quotes the standard 24 h + fee rule (``_full_refund_applies``).
     """
     paid_at = _parse_ts(row.get("paid_at"))
-    deadline = paid_at + REFUND_WINDOW if paid_at else None
+    full_refund = _full_refund_applies(row, full_refund_available)
+    window = FULL_REFUND_WINDOW if full_refund else REFUND_WINDOW
+    deadline = paid_at + window if paid_at else None
     # عرض الشهر الأول: the first month is non-refundable (owner, 2026-10-21) —
     # and at 1.99 the refund fee alone exceeds the charge. Renewals of the same
     # subscription never carry the group, so they keep the normal 24h refund.
@@ -1930,6 +2227,7 @@ def transaction_summary(
         and not superseded
         and not non_refundable
     )
+    fee_halalas = 0 if full_refund else _refund_fee_halalas(row)
     return {
         "payment_id": row.get("payment_id"),
         "plan_id": row.get("plan_id"),
@@ -1963,16 +2261,23 @@ def transaction_summary(
         # Only meaningful while `refundable`; null afterwards so the UI cannot
         # display a stale quote next to an already-refunded row.
         "refund_quote_fee_sar": (
-            _money(Decimal(_refund_fee_halalas(row)) / Decimal(100)) if refundable else None
+            _money(Decimal(fee_halalas) / Decimal(100)) if refundable else None
         ),
         "refund_quote_amount_sar": (
             _money(
-                (Decimal(to_halalas(row.get("amount_sar")) - _refund_fee_halalas(row)))
+                (Decimal(to_halalas(row.get("amount_sar")) - fee_halalas))
                 / Decimal(100)
             )
             if refundable
             else None
         ),
+        # 239 — ADDITIVE. The term this payment bought ('standard' | 'yearly'),
+        # its stamped refund policy ('full_30d' | null), and whether THIS row
+        # refunds in full (30 days, no fee) — false for a full_30d purchase once
+        # the person's one full refund is used (the 24 h + fee rule applies).
+        "billing_term": row.get("billing_term") or BILLING_TERM_STANDARD,
+        "refund_policy": row.get("refund_policy"),
+        "full_refund": full_refund,
     }
 
 
@@ -2001,7 +2306,11 @@ FUNDING_LOOKBACK = 10
 
 
 def _funding_payment_cash(
-    supabase: SupabaseClient, user_id: Optional[str], plan_id: Optional[str]
+    supabase: SupabaseClient,
+    user_id: Optional[str],
+    plan_id: Optional[str],
+    *,
+    billing_term: Optional[str] = None,
 ) -> Optional[Decimal]:
     """The CASH (``amount_sar``) of the payment funding the user's running
     ``plan_id`` term, or None when it cannot be found. Sync.
@@ -2021,12 +2330,20 @@ def _funding_payment_cash(
     and the store side's web → app crossover refund, which runs after the store
     row for the same plan may already be granted. A store row's cash was never
     ours to credit or refund.
+
+    ``billing_term`` (239): only rows of that term count. A YEARLY running term
+    is valued at the yearly payment funding it — never at a monthly row of the
+    same plan that it stacked onto. Unset (every pre-239 caller) = any row,
+    and the query is byte-identical to the pre-239 one.
     """
     if not user_id or not plan_id:
         return None
+    columns = "payment_id, amount_sar, status, paid_at, fulfilled_at, revoked_at"
+    if billing_term:
+        columns += ", billing_term"
     res = (
         supabase.table("payment_transactions")
-        .select("payment_id, amount_sar, status, paid_at, fulfilled_at, revoked_at")
+        .select(columns)
         .eq("user_id", str(user_id))
         .eq("plan_id", str(plan_id))
         .eq("provider", PROVIDER)
@@ -2041,6 +2358,10 @@ def _funding_payment_cash(
         and r.get("fulfilled_at")
         and not r.get("revoked_at")
         and r.get("amount_sar") is not None
+        and (
+            not billing_term
+            or str(r.get("billing_term") or BILLING_TERM_STANDARD) == billing_term
+        )
     ]
     if not rows:
         return None
@@ -2088,6 +2409,14 @@ def _upgrade_credit(
     The ratio, the one-period clamp and the 1.00 floor are unchanged. Checkout
     chooses it and STAMPS it on the row; the fulfilment re-derivation reads the
     stamp, so both ends always use one basis.
+
+    A YEARLY running term (239, ``subscription['billing_term'] == 'yearly'``)
+    is measured against ITS term: the period is 365 days (not the plan's
+    ``duration_days``) and the old price is ALWAYS the cash of the yearly
+    payment funding it — whatever ``basis`` says, because the monthly
+    'current' price over 365 days would be a fraction of what was paid. No
+    yearly funding row (unreachable: yearly is only ever bought here) credits
+    NOTHING rather than guess — the 30-day full refund covers the customer.
     """
     current_plan_id = (subscription or {}).get("plan_id")
     expires_at = _parse_ts((subscription or {}).get("expires_at"))
@@ -2102,9 +2431,14 @@ def _upgrade_credit(
         return Decimal("0.00")
 
     old_plan = plans.get(current_plan_id) or {}
-    duration_days = old_plan.get("duration_days")
-    if not duration_days or old_plan.get("price_sar") is None:
-        return Decimal("0.00")
+    yearly_term = _is_yearly(subscription)
+    if yearly_term:
+        duration_days: Any = YEARLY_TERM_DAYS
+        basis = CREDIT_BASIS_CASH
+    else:
+        duration_days = old_plan.get("duration_days")
+        if not duration_days or old_plan.get("price_sar") is None:
+            return Decimal("0.00")
 
     # THE OLD PLAN IS CREDITED AT WHAT THIS USER IS PAYING FOR IT — context
     # 'current', never 'purchase' (early_adopters.md §4, "the two traps").
@@ -2132,13 +2466,23 @@ def _upgrade_credit(
     old_price: Optional[Decimal] = None
     if basis == CREDIT_BASIS_CASH:
         try:
-            old_price = _funding_payment_cash(supabase, user_id, current_plan_id)
+            old_price = _funding_payment_cash(
+                supabase, user_id, current_plan_id,
+                billing_term=BILLING_TERM_YEARLY if yearly_term else None,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "funding payment unreadable for user=%s plan=%s — crediting at the "
                 "'current' price instead: %s", user_id, current_plan_id, exc,
             )
             old_price = None
+        if old_price is None and yearly_term:
+            logger.error(
+                "no yearly funding payment found for user=%s plan=%s — the yearly "
+                "term earns NO credit (never guessed from the monthly price)",
+                user_id, current_plan_id,
+            )
+            return Decimal("0.00")
         if old_price is None:
             logger.warning(
                 "no funding payment found for user=%s plan=%s — crediting at the "
@@ -2173,15 +2517,40 @@ def _upgrade_credit(
     return max(Decimal("0.00"), min(credit, ceiling if ceiling > 0 else Decimal("0.00")))
 
 
-async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) -> dict:
+async def create_checkout(
+    supabase: SupabaseClient,
+    user_id: str,
+    plan_id: str,
+    billing_term: Optional[str] = None,
+) -> dict:
     """Price a purchase and open an ``initiated`` ledger row.
 
     No Moyasar call happens here — the browser's form creates the payment. What
     this returns is exactly what the form needs, plus the credit line the page
     shows the user.
+
+    ``billing_term`` (239, yearly_and_extra_usage.md §3) — omitted / None /
+    "standard" is today's checkout, byte for byte. "yearly" sells 365 days of
+    pro / pro_plus / max at ``yearly_checkout_price`` (the first-year offer,
+    once per person per plan, else the yearly list price), never through the
+    monthly ladder: no batch, no seat, no intro offer. Not on sale → 400
+    PAYMENT_PLAN_NOT_PURCHASABLE; unreadable → 503 PAYMENT_PRICING_UNAVAILABLE.
+
+    While a paid YEARLY term runs, only a yearly purchase of a strictly higher
+    plan is sold (credited on the yearly term); anything else is 409
+    PAYMENT_YEARLY_ACTIVE — the move to monthly is scheduled from the settings.
     """
     _secret, publishable = _require_keys()
     settings = get_settings()
+
+    term = normalize_billing_term(billing_term)
+    if term is None:
+        raise LunaHTTPException(
+            status_code=400,
+            code=ErrorCode.VALIDATION_ERROR,
+            detail=BILLING_TERM_INVALID_AR,
+        )
+    yearly = term == BILLING_TERM_YEARLY
 
     subscription = await run_db(_fetch_subscription, supabase, user_id)
     # App Store / Google Play bill the running plan (Phase 4b, B6): selling over
@@ -2196,7 +2565,7 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
     customer = await run_db(_fetch_customer_identity, supabase, user_id)
 
     plan = plans.get(plan_id)
-    if plan is None or plan.get("price_sar") is None:
+    if plan is None or (not yearly and plan.get("price_sar") is None):
         raise LunaHTTPException(
             status_code=400,
             code=ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE,
@@ -2220,20 +2589,38 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
     # effective_plan_price. With ladder_v2 off the row says only that, and the
     # pre-192 path below runs unchanged. An unreadable row is a 503 — never a
     # silent fall back to the catalog price (PricingUnavailable).
+    #
+    # YEARLY (239) is priced by its own ONE read and nothing else: the monthly
+    # ladder, the intro offer and effective_plan_price are never asked.
+    yearly_quote: Optional[dict] = None
     try:
-        pricing = await run_db(_checkout_price, supabase, user_id, plan_id)
+        if yearly:
+            yearly_quote = await run_db(_yearly_checkout_price, supabase, user_id, plan_id)
+            pricing = {"ladder_v2": False, "price_sar": None, "batch": None, "intro_group": None}
+        else:
+            pricing = await run_db(_checkout_price, supabase, user_id, plan_id)
     except PricingUnavailable as exc:
-        logger.error("checkout user=%s plan=%s refused — %s", user_id, plan_id, exc)
+        logger.error("checkout user=%s plan=%s term=%s refused — %s", user_id, plan_id, term, exc)
         raise LunaHTTPException(
             status_code=503,
             code=ErrorCode.PAYMENT_PRICING_UNAVAILABLE,
             detail=PRICING_UNAVAILABLE_AR,
             headers={"Retry-After": "5"},
         )
+    if yearly and yearly_quote is None:
+        # Not on sale yearly (yearly_price_sar NULL — the dark state 239 ships
+        # in — or a plan with no yearly term at all).
+        raise LunaHTTPException(
+            status_code=400,
+            code=ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE,
+            detail=PLAN_NOT_PURCHASABLE_AR,
+        )
     ladder = pricing["ladder_v2"]
     intro = None
     batch: Optional[dict] = None
-    if ladder:
+    if yearly_quote is not None:
+        price = yearly_quote["price_sar"]
+    elif ladder:
         price = pricing["price_sar"]
         batch = pricing["batch"]
         intro = _v2_offer(pricing, plan)
@@ -2266,10 +2653,42 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
             detail=DOWNGRADE_BLOCKED_AR,
         )
 
+    # ── yearly-active guard (239, yearly_and_extra_usage.md §3) ────────────
+    # A paid yearly term still running sells ONE thing: a yearly term of a
+    # strictly higher plan (an upgrade, credited on the yearly term below).
+    # Monthly, the same plan, or anything lower is refused — the move to
+    # monthly is a change scheduled at the renewal (settings), never a second
+    # term bought over the first.
+    if (
+        active
+        and _is_yearly(subscription)
+        and (subscription or {}).get("source") == "payment"
+        and not (
+            yearly
+            and new_rank is not None
+            and current_rank is not None
+            and new_rank > current_rank
+        )
+    ):
+        logger.info(
+            "checkout refused: user=%s holds a yearly %s term (asked %s, term=%s)",
+            user_id, current_plan_id, plan_id, term,
+        )
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.PAYMENT_YEARLY_ACTIVE,
+            detail=YEARLY_ACTIVE_AR,
+        )
+
     # ── upgrade proration ──────────────────────────────────────────────────
     # The whole rule lives in _upgrade_credit, because fulfilment re-runs it.
     # Through run_db now: it prices the OLD plan through effective_plan_price,
     # so it is a DB-touching call and must not run on the event loop.
+    #
+    # A yearly purchase is always credited on the CASH basis (owner
+    # 2026-12-08: "credited like today's upgrades (cash basis)"), and a yearly
+    # running term is valued on cash inside _upgrade_credit whatever the basis.
+    credit_basis = CREDIT_BASIS_CASH if (ladder or yearly or _is_yearly(subscription)) else CREDIT_BASIS_PRICE
     credit = await run_db(
         _upgrade_credit,
         supabase,
@@ -2279,7 +2698,7 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
         subscription=subscription,
         plans=plans,
         at=_now(),
-        basis=CREDIT_BASIS_CASH if ladder else CREDIT_BASIS_PRICE,
+        basis=credit_basis,
     )
 
     charge = q2(price - credit)
@@ -2288,6 +2707,8 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
 
     plan_name = plan.get("name_ar") or plan_id
     description = f"ريحان — {plan_name}" + (" (ترقية)" if credit > 0 else "")
+    if yearly:
+        description += " (اشتراك سنوي)"
     if batch is not None:
         description += " (سعر العرض)"
     elif intro is not None:
@@ -2356,7 +2777,26 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
                 "list_sar": terms["list_sar"],
             }
     if credit > 0:
-        payload["credit_basis"] = CREDIT_BASIS_CASH if ladder else CREDIT_BASIS_PRICE
+        payload["credit_basis"] = credit_basis
+    # 239 — only a YEARLY row names the term columns, so a standard checkout's
+    # INSERT is byte-identical to the pre-239 one (billing_term defaults to
+    # 'standard', term_days NULL = the plan's duration_days). grant_plan reads
+    # term_days to grant 365 days and sets user_subscriptions.billing_term from
+    # this row; Python never writes either on the subscription.
+    yearly_out: Optional[dict] = None
+    if yearly_quote is not None:
+        payload["billing_term"] = BILLING_TERM_YEARLY
+        payload["term_days"] = YEARLY_TERM_DAYS
+        payload["yearly_offer"] = bool(yearly_quote["offer"])
+        if yearly_quote["refund_policy"]:
+            payload["refund_policy"] = yearly_quote["refund_policy"]
+        yearly_out = {
+            "offer": bool(yearly_quote["offer"]),
+            "list_sar": _money(yearly_quote["list_sar"]),
+            # Renewals charge the yearly LIST price (renewal_service).
+            "renews_sar": _money(yearly_quote["list_sar"]),
+            "refund_policy": yearly_quote["refund_policy"],
+        }
 
     # SUPERSEDE THEN INSERT (H-4, layer 2), and in that order: the caller may
     # hold only one open quote, so the previous one stops being payable at the
@@ -2414,6 +2854,10 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
             # v2: present only on a batch sale, so a flag-off audit row is
             # byte-identical to the pre-192 one.
             **({"promo_batch_id": batch["batch_id"]} if batch is not None else {}),
+            # 239: present only on a yearly sale, for the same reason.
+            **({"billing_term": BILLING_TERM_YEARLY,
+                "yearly_offer": payload.get("yearly_offer"),
+                "refund_policy": payload.get("refund_policy")} if yearly else {}),
         },
     )
 
@@ -2483,6 +2927,13 @@ async def create_checkout(supabase: SupabaseClient, user_id: str, plan_id: str) 
         # batch applies (always null with ladder_v2 off). Never a batch id, a
         # tier number or a seat count (§1.4-10).
         "promo": promo,
+        # 239 — ADDITIVE (the app never sends billing_term and ignores these).
+        # What the order summary states above the consent box: the term, its
+        # length, and for a yearly sale the offer flag, the list price, what it
+        # renews at, and whether this purchase carries the 30-day full refund.
+        "billing_term": term,
+        "term_days": YEARLY_TERM_DAYS if yearly else plan.get("duration_days"),
+        "yearly": yearly_out,
     }
 
 
@@ -2681,7 +3132,12 @@ def _revalidate_credited_charge(supabase: SupabaseClient, row: dict) -> dict:
     current_plan_id = (subscription or {}).get("plan_id")
     plans = _fetch_plans(supabase, [str(plan_id), current_plan_id])
     plan = plans.get(str(plan_id)) or {}
-    if plan.get("price_sar") is None:
+    yearly_row = _is_yearly(row)
+    # A yearly row is priced by yearly_checkout_price, not plans.price_sar (a
+    # plan may sell yearly while its monthly price is NULL); it needs the plan
+    # row only to exist.
+    unpurchasable = (not plan) if yearly_row else (plan.get("price_sar") is None)
+    if unpurchasable:
         return {**verdict, "ok": False, "reason": "plan_not_purchasable"}
 
     # The EFFECTIVE price, on both sides of the inequality — the row was quoted
@@ -2704,16 +3160,33 @@ def _revalidate_credited_charge(supabase: SupabaseClient, row: dict) -> dict:
     # index still stands. `quoted` is server-stamped at checkout, TTL'd to 24h,
     # and unreachable by a client.
     quoted = q2(_dec(row.get("amount_sar")) + credit)
-    price = min(
-        _effective_price(
-            supabase,
-            str(user_id),
-            str(plan_id),
-            plan["price_sar"],
-            context=PRICE_CONTEXT_PURCHASE,
-        ),
-        quoted,
-    )
+    if yearly_row:
+        # 239: re-derived from yearly_checkout_price, under the same "never
+        # above what we quoted" rule. By now this very row is 'paid', so the
+        # offer reads as used and the RPC answers the list price — min() keeps
+        # the quote. Off sale / unreadable since the quote → the quote stands
+        # (a price movement is never the customer's problem); the CREDIT is
+        # still re-derived below, which is the part H-4 is about.
+        try:
+            yearly_now = _yearly_checkout_price(supabase, str(user_id), str(plan_id))
+        except PricingUnavailable as exc:
+            logger.warning(
+                "yearly re-derivation: price unreadable for payment=%s — keeping "
+                "the quoted %s: %s", row.get("payment_id"), quoted, exc,
+            )
+            yearly_now = None
+        price = min(yearly_now["price_sar"], quoted) if yearly_now else quoted
+    else:
+        price = min(
+            _effective_price(
+                supabase,
+                str(user_id),
+                str(plan_id),
+                plan["price_sar"],
+                context=PRICE_CONTEXT_PURCHASE,
+            ),
+            quoted,
+        )
     # Anchored at the quote's own timestamp, NOT at now: between checkout and
     # payment the remaining term shrinks by the minutes the user spent typing a
     # card number, and that decay is not a state change. Anything that IS a
@@ -3000,6 +3473,21 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
         and pending.get("renewal_plan_id") == row.get("plan_id")
         and pending.get("plan_id") != row.get("plan_id")
     )
+    # 239: a yearly row skips every seat / batch / intro step below, and a NEW
+    # yearly subscription is granted its extra usage (240) after the grant.
+    is_yearly = _is_yearly(state)
+    # 239: the scheduled TERM change on the same plan (yearly → monthly at the
+    # renewal) is the renewal that applies it when this row is that term.
+    is_scheduled_term_change = bool(
+        pending
+        and pending.get("renewal_billing_term")
+        and pending.get("renewal_plan_id") == row.get("plan_id")
+        and pending.get("plan_id") == row.get("plan_id")
+        and str(pending.get("renewal_billing_term"))
+        == str(state.get("billing_term") or BILLING_TERM_STANDARD)
+        and str(pending.get("billing_term") or BILLING_TERM_STANDARD)
+        != str(pending.get("renewal_billing_term"))
+    )
 
     # ORDER IS LOAD-BEARING: paid → snapshot → grant → usage reset. grant_plan
     # overwrites the subscription row, so the "what were they on before" snapshot
@@ -3042,7 +3530,9 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     #   * the downgrade renewal itself — the change has now happened.
     # An ordinary same-plan renewal does NOT: a change scheduled while that
     # charge was in flight is still wanted for the NEXT renewal.
-    if pending and (not is_renewal or is_scheduled_downgrade):
+    #   * (239) the renewal that applies a scheduled TERM change on the same
+    #     plan — clearing renewal_billing_term with the rest of the change.
+    if pending and (not is_renewal or is_scheduled_downgrade or is_scheduled_term_change):
         await run_db(
             subscription_service.clear_scheduled_downgrade, supabase, row["user_id"]
         )
@@ -3074,7 +3564,10 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # charged that offer, so without the seat the next month would step up to
     # list and the tier would read as unused. An ordinary renewal never carries
     # a batch, so it still never claims.
-    if not is_renewal or state.get("promo_batch_id"):
+    #
+    # A YEARLY row never claims (239, owner 2026-12-08): yearly is priced by
+    # its own offer, and a seat would price a later MONTHLY renewal.
+    if not is_yearly and (not is_renewal or state.get("promo_batch_id")):
         claim = await run_db(
             subscription_service.claim_early_adopter_seat,
             supabase,
@@ -3125,6 +3618,17 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # down no token is ever extracted, let alone stored.
     await payment_method_service.capture_payment_method(supabase, state, fetched)
 
+    # ── الاستخدام الإضافي (240) — a NEW yearly subscription only ──────────
+    # After the grant, the usage reset and the card capture: a side concern
+    # never stands in front of the plan. Renewals grant nothing (owner
+    # 2026-12-08); the RPC re-checks every condition itself (yearly, 'user',
+    # moyasar, paid), tops the balance up to the plan's amount, and is
+    # idempotent per payment — the verify + webhook double run is safe. Never
+    # raises.
+    extra_points: Optional[Decimal] = None
+    if is_yearly and not is_renewal:
+        extra_points = await run_db(_grant_extra_usage, supabase, payment_id)
+
     await run_db(
         write_audit_log,
         supabase,
@@ -3138,6 +3642,11 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
             "amount_sar": _money(row.get("amount_sar")),
             "provider_ref": fetched.get("id"),
             "prior_plan_id": prior_plan_id,
+            # 239/240: present only on a yearly row, so a standard audit row is
+            # byte-identical to the pre-239 one.
+            **({"billing_term": BILLING_TERM_YEARLY,
+                "extra_usage_points": _money(extra_points) if extra_points is not None else None}
+               if is_yearly else {}),
         },
     )
 
@@ -3349,6 +3858,9 @@ async def _mark_refunded(supabase: SupabaseClient, row: dict, fetched: dict) -> 
             _settle_crossovers, supabase, crossover["crossovers"], fetched.get("id")
         )
         _log_refund_after_crossover(payment_id, row.get("user_id"), crossover, "provider", settled)
+        # 240: the yearly perk goes with the yearly money, crossover or not.
+        if _is_yearly(row):
+            await run_db(_void_extra_usage, supabase, payment_id)
         await _send_refund_receipt(supabase, {**row, **patch, "status": "refunded"})
         return {
             "status": "refunded",
@@ -3359,6 +3871,13 @@ async def _mark_refunded(supabase: SupabaseClient, row: dict, fetched: dict) -> 
 
     action = await run_db(_revoke_plan_grant, supabase, payment_id)
     logger.info("payment refunded: payment=%s revoke_action=%s", payment_id, action)
+
+    # 240: a refunded yearly payment takes its extra-usage grant back. Here as
+    # well as in refund_payment because a dashboard refund only ever reaches us
+    # as this event. Idempotent in SQL, so the self-serve route having voided
+    # it first makes this a no-op. Never raises.
+    if _is_yearly(row):
+        await run_db(_void_extra_usage, supabase, payment_id)
 
     # A refund voids the early-adopter status (§1.5). Handled here as well as in
     # refund_payment because a refund issued from the Moyasar dashboard only ever
@@ -3376,6 +3895,10 @@ async def _mark_refunded(supabase: SupabaseClient, row: dict, fetched: dict) -> 
             "payment_refunded for an already-refunded payment=%s — seat release "
             "skipped (the self-serve refund already ran it)", payment_id,
         )
+    elif _is_yearly(row):
+        # 239: a yearly purchase never claimed a seat, so its refund releases
+        # none — a seat held from an earlier MONTHLY purchase is not its own.
+        logger.info("yearly payment=%s refunded — no seat release (yearly never claims)", payment_id)
     else:
         await run_db(
             subscription_service.release_early_adopter_seat,
@@ -3622,6 +4145,13 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     module constant — it never arrives from the client — and both the fee and
     the net refunded amount are STAMPED on the row, so a later fee change cannot
     rewrite this refund's history.
+
+    A YEARLY charge stamped ``refund_policy='full_30d'`` (239) refunds the FULL
+    amount, fee 0.00, for 30 days from ``paid_at`` — a renewal always; a new
+    purchase only while ``yearly_full_refund_available(user, exclude=this
+    row)`` (one per person), else the standard rule. The term revoke subtracts
+    the 365 days it bought (239's revoke_plan_grant), and its extra-usage grant
+    is voided (240).
     """
     row = await run_db(_get_transaction, supabase, payment_id)
     if row is None or row.get("user_id") != user_id:
@@ -3667,12 +4197,37 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
             ),
         )
 
+    # ── the 30-day full refund (239) — read BEFORE the window check ────────
+    # The once-per-person rule is asked of the DB (exclude = this row). An
+    # unreadable answer is a 503, never a guess either way: guessing "used"
+    # could refuse a refund the customer is owed, guessing "unused" could pay
+    # out a second full refund.
+    full_refund_available: Optional[bool] = None
+    if _needs_full_refund_check(row):
+        try:
+            full_refund_available = await run_db(
+                _yearly_full_refund_available, supabase, user_id, payment_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "refund: full-refund availability unreadable for payment=%s user=%s: %s",
+                payment_id, user_id, exc,
+            )
+            raise LunaHTTPException(
+                status_code=503,
+                code=ErrorCode.SERVICE_UNAVAILABLE,
+                detail=MSG_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "5"},
+            )
+    full_refund = _full_refund_applies(row, full_refund_available)
+
     paid_at = _parse_ts(row.get("paid_at"))
-    if paid_at is None or _now() - paid_at > REFUND_WINDOW:
+    window = FULL_REFUND_WINDOW if full_refund else REFUND_WINDOW
+    if paid_at is None or _now() - paid_at > window:
         raise LunaHTTPException(
             status_code=409,
             code=ErrorCode.PAYMENT_REFUND_WINDOW_CLOSED,
-            detail=REFUND_WINDOW_CLOSED_AR,
+            detail=FULL_REFUND_WINDOW_CLOSED_AR if full_refund else REFUND_WINDOW_CLOSED_AR,
         )
 
     # ── refunds unwind NEWEST-FIRST (M-1) ──────────────────────────────────
@@ -3724,7 +4279,9 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
         )
 
     charged_halalas = to_halalas(row.get("amount_sar"))
-    fee_halalas = _refund_fee_halalas(row)
+    # A full refund deducts nothing: Rayhan absorbs the gateway fee (owner
+    # 2026-12-08). The explicit amount is still passed to Moyasar below.
+    fee_halalas = 0 if full_refund else _refund_fee_halalas(row)
     refund_halalas = charged_halalas - fee_halalas
     if refund_halalas < MIN_HALALAS:
         # Impossible with today's catalog (min charge 49.90); a future cheap
@@ -3783,13 +4340,20 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
         # §1.5) — they may buy back in while seats remain. Same never-raises
         # posture as the revoke above: the money is already back with the
         # customer, so nothing here may turn a completed refund into an error.
-        await run_db(
-            subscription_service.release_early_adopter_seat,
-            supabase,
-            user_id,
-            reason=subscription_service.RELEASE_REASON_REFUND,
-            plan_id=row.get("plan_id"),
-        )
+        # A YEARLY payment never claimed one (239), so it releases none.
+        if not _is_yearly(row):
+            await run_db(
+                subscription_service.release_early_adopter_seat,
+                supabase,
+                user_id,
+                reason=subscription_service.RELEASE_REASON_REFUND,
+                plan_id=row.get("plan_id"),
+            )
+
+    # 240: the refunded yearly payment's extra usage goes with it (idempotent;
+    # the webhook's _mark_refunded voids again harmlessly). Never raises.
+    if _is_yearly(row):
+        await run_db(_void_extra_usage, supabase, payment_id)
 
     await run_db(
         write_audit_log,
@@ -3804,6 +4368,10 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
             "refunded_amount_sar": _money(refunded_sar),
             "refund_fee_sar": _money(fee_sar),
             "revoke_action": revoke_action,
+            # 239: present only on a yearly row (a standard audit row is
+            # byte-identical to the pre-239 one).
+            **({"billing_term": BILLING_TERM_YEARLY, "full_refund": full_refund}
+               if _is_yearly(row) else {}),
         },
     )
 
@@ -3815,7 +4383,7 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     # إيصال استرداد — self-claiming + never raises (see receipt_service).
     await _send_refund_receipt(supabase, updated)
 
-    summary = transaction_summary(updated)
+    summary = transaction_summary(updated, full_refund_available=full_refund_available)
     summary["revoked"] = revoke_action in REVOKE_ACTIONS_OK
     summary["revoke_action"] = revoke_action
     return summary
@@ -3837,11 +4405,27 @@ async def list_history(supabase: SupabaseClient, user_id: str) -> list[dict]:
     rows = await run_db(_list_transactions, supabase, user_id)
     plan_ids = sorted({r.get("plan_id") for r in rows if r.get("plan_id")})
     plans = await run_db(_fetch_plans, supabase, list(plan_ids)) if plan_ids else {}
+    # 239: the once-per-person full refund is read ONCE, and only when a paid
+    # full_30d purchase is listed. Excluding a row only matters for a REFUNDED
+    # one, which is never refundable, so one read with no exclusion is right
+    # for every row. Unreadable → the standard rule is quoted (refund_payment
+    # re-asks and decides).
+    full_refund_available: Optional[bool] = None
+    if any(r.get("status") == "paid" and _needs_full_refund_check(r) for r in rows):
+        try:
+            full_refund_available = await run_db(
+                _yearly_full_refund_available, supabase, user_id, None
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("history: full-refund availability unreadable for user=%s: %s",
+                           user_id, exc)
+            full_refund_available = None
     return [
         transaction_summary(
             row,
             (plans.get(row.get("plan_id")) or {}).get("name_ar"),
             superseded=_is_superseded(row, rows),
+            full_refund_available=full_refund_available,
         )
         for row in rows
     ]

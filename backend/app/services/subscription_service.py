@@ -198,6 +198,11 @@ DOWNGRADE_PRICE_CHANGED_AR = (
     "تغيّر سعر هذه الباقة قبل التأكيد. راجع السعر الجديد ثم أكّد مرة أخرى."
 )
 DOWNGRADE_NO_METHOD_AR = "أضف بطاقة دفع أولاً حتى نتمكن من تحويل باقتك عند التجديد."
+# 239 — a yearly subscriber's move is to the MONTHLY term (same plan or lower).
+TERM_CHANGE_INVALID_AR = (
+    "لا يمكن جدولة هذا التحويل. يمكنك التحويل إلى الاشتراك الشهري لباقتك الحالية "
+    "أو لباقة أقل، ويبدأ التحويل عند التجديد."
+)
 
 # ``downgrade_blocked_reason`` on the GET payload: the options are shown, but a
 # change cannot be scheduled until this is resolved.
@@ -254,15 +259,25 @@ _SUBSCRIPTION_COLUMNS = (
     # 226 — the scheduled downgrade (section 8) and the price PROMISED when it
     # was scheduled (owner 2026-11-20). ⚠ 226 strictly before deploy.
     "renewal_plan_id, renewal_plan_set_at, renewal_plan_price_sar, "
-    "renewal_plan_batch_id, renewal_plan_promo_months"
+    "renewal_plan_batch_id, renewal_plan_promo_months, "
+    # 239 — the running term and a scheduled TERM change. ⚠ 239 strictly
+    # before deploy. billing_term is written by grant_plan / revoke_plan_grant
+    # ONLY; renewal_billing_term by this module only (with renewal_plan_id).
+    "billing_term, renewal_billing_term"
 )
 
-# The five 226 columns that describe ONE scheduled change. Set together by
-# schedule_downgrade and nulled together by every clearing path (226's CHECK:
-# all NULL when renewal_plan_id is NULL).
+# The columns that describe ONE scheduled change: 226's five plus 239's
+# ``renewal_billing_term`` (the term the next renewal switches to — set only
+# with renewal_plan_id, for a yearly → monthly move). Set together by
+# schedule_downgrade and nulled together by every clearing path — cancel,
+# reactivate, the user's undo, and the paid path (any user purchase, the
+# renewal that applies it) — so the SQL never has to touch it (239: Python owns
+# renewal_billing_term exactly as it owns renewal_plan_id). 226's CHECK: the
+# promise columns are NULL whenever renewal_plan_id is.
 _PENDING_COLUMNS: tuple[str, ...] = (
     "renewal_plan_id", "renewal_plan_set_at", "renewal_plan_price_sar",
     "renewal_plan_batch_id", "renewal_plan_promo_months",
+    "renewal_billing_term",
 )
 
 
@@ -305,6 +320,30 @@ def _fetch_store_billing_issue(supabase: SupabaseClient, user_id: str) -> bool:
         return False
     rows = getattr(res, "data", None) or []
     return bool(rows and isinstance(rows[0], dict) and rows[0].get("store_billing_issue_at"))
+
+
+def _fetch_yearly_renewal_price(
+    supabase: SupabaseClient, plan_id: Optional[str]
+) -> Optional[str]:
+    """``plans.yearly_price_sar`` (239) as a 2-dp string — what a yearly term of
+    ``plan_id`` renews at — or None (off sale, or unreadable). Never raises:
+    the settings dialog must not break over a display line."""
+    if not plan_id:
+        return None
+    try:
+        res = (
+            supabase.table("plans")
+            .select("plan_id, yearly_price_sar")
+            .eq("plan_id", plan_id)
+            .limit(1)
+            .execute()
+        )
+        rows = getattr(res, "data", None) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("yearly renewal price unreadable for plan=%s: %s", plan_id, exc)
+        return None
+    value = (rows[0] or {}).get("yearly_price_sar") if rows else None
+    return _payments()._money(value) if value is not None else None
 
 
 def _fetch_plan_name(supabase: SupabaseClient, plan_id: Optional[str]) -> Optional[str]:
@@ -571,6 +610,7 @@ def _state_payload(
     downgrade: Optional[dict] = None,
     *,
     store_billing_issue: bool = False,
+    yearly_renewal_price_sar: Optional[str] = None,
 ) -> dict:
     return {
         "plan_id": (row or {}).get("plan_id"),
@@ -599,6 +639,16 @@ def _state_payload(
         # `downgrade_options` the plans one may be scheduled to. See
         # `_downgrade_state` for when each is populated.
         **(downgrade or _no_downgrade()),
+        # 239 — ADDITIVE (older clients ignore them). `billing_term` is the
+        # running term ('standard' | 'yearly'). `renewal_billing_term` is a
+        # scheduled TERM change ('standard' = the next renewal moves a yearly
+        # subscriber to monthly, at `pending_price_sar`), null when none.
+        # `yearly_renewal_price_sar` is what a yearly term renews at (the
+        # yearly LIST price), null for a monthly term or when yearly is off
+        # sale (the term then lapses at its end).
+        "billing_term": (row or {}).get("billing_term") or "standard",
+        "renewal_billing_term": pending_term_of(row),
+        "yearly_renewal_price_sar": yearly_renewal_price_sar,
     }
 
 
@@ -619,8 +669,16 @@ async def _state(
         if is_store_managed(row)
         else False
     )
+    # 239: read only for a yearly term (its own query; a monthly payload
+    # costs nothing extra).
+    yearly_renewal = (
+        await run_db(_fetch_yearly_renewal_price, supabase, (row or {}).get("plan_id"))
+        if _payments()._is_yearly(row)
+        else None
+    )
     return _state_payload(
-        row, plan_name_ar, seat, downgrade, store_billing_issue=billing_issue
+        row, plan_name_ar, seat, downgrade, store_billing_issue=billing_issue,
+        yearly_renewal_price_sar=yearly_renewal,
     )
 
 
@@ -1534,6 +1592,21 @@ def _change_allowed(row: Optional[dict]) -> bool:
     return _is_cancellable(row) and not (row or {}).get("renewal_cancelled_at")
 
 
+def _is_term_change_target(current: Optional[dict], target: Optional[dict]) -> bool:
+    """239: may a YEARLY subscriber on ``current`` be moved to ``target``'s
+    MONTHLY term at the renewal? Both plans renew, the target is purchasable
+    monthly today (``price_sar`` NOT NULL), and it ranks the SAME or lower —
+    a higher plan is an upgrade, bought now at checkout (yearly only)."""
+    if not current or not target:
+        return False
+    if not payment_method_service.plan_renews(current):
+        return False
+    if not payment_method_service.plan_renews(target) or target.get("price_sar") is None:
+        return False
+    cur, tgt = _plan_rank(current.get("plan_id")), _plan_rank(target.get("plan_id"))
+    return cur is not None and tgt is not None and tgt <= cur
+
+
 def _is_downgrade_target(current: Optional[dict], target: Optional[dict]) -> bool:
     """Both plans renew, the target is purchasable today (``price_sar`` NOT
     NULL — pro_plus ships dark with a NULL price), and it ranks STRICTLY lower
@@ -1548,6 +1621,32 @@ def _is_downgrade_target(current: Optional[dict], target: Optional[dict]) -> boo
     return cur is not None and tgt is not None and tgt < cur
 
 
+def _pending_is_stale(row: dict) -> bool:
+    """Scheduled before the current plan started — see ``pending_downgrade_of``."""
+    set_at = _parse_ts(row.get("renewal_plan_set_at"))
+    started = _parse_ts(row.get("started_at"))
+    return set_at is not None and started is not None and set_at < started
+
+
+def pending_term_of(row: Optional[dict]) -> Optional[str]:
+    """The billing TERM ``row`` is scheduled to switch to at its next renewal
+    (239's ``renewal_billing_term``), or None — renew on the running term.
+
+    Only meaningful beside ``renewal_plan_id`` (they are set and cleared as
+    one), only when it actually differs from the running ``billing_term``, and
+    never when the change is stale (``pending_downgrade_of``'s rule)."""
+    if not row or not row.get("renewal_plan_id"):
+        return None
+    term = row.get("renewal_billing_term")
+    if term not in ("standard", "yearly"):
+        return None
+    if term == (row.get("billing_term") or "standard"):
+        return None
+    if _pending_is_stale(row):
+        return None
+    return str(term)
+
+
 def pending_downgrade_of(row: Optional[dict]) -> Optional[str]:
     """The plan ``row`` is scheduled to move to at its next renewal, or None.
 
@@ -1560,15 +1659,20 @@ def pending_downgrade_of(row: Optional[dict]) -> Optional[str]:
     and must never move them off a plan they bought afterwards. Every user
     purchase also clears the column; this is the second wall for when that
     best-effort clear failed.
+
+    239: the SAME plan counts as a change when a term change is scheduled with
+    it (a yearly subscriber moving to that plan's monthly term at the renewal,
+    ``pending_term_of``) — the renewal then charges the promise and grants a
+    standard term on the same plan.
     """
     if not row:
         return None
     target = row.get("renewal_plan_id")
-    if not target or target == row.get("plan_id"):
+    if not target:
         return None
-    set_at = _parse_ts(row.get("renewal_plan_set_at"))
-    started = _parse_ts(row.get("started_at"))
-    if set_at is not None and started is not None and set_at < started:
+    if target == row.get("plan_id") and pending_term_of(row) is None:
+        return None
+    if _pending_is_stale(row):
         return None
     return str(target)
 
@@ -1692,15 +1796,25 @@ async def _downgrade_state(
         catalog = None
 
     quotes: dict[str, Optional[dict]] = {}
+    # 239: a YEARLY subscriber's options are the MONTHLY term of the same plan
+    # and of every lower one («التحويل إلى الشهري عند التجديد»), each tagged
+    # `billing_term: "standard"` (additive — a monthly subscriber's options
+    # are unchanged, lower plans only, no new key).
+    yearly_term = _payments()._is_yearly(row)
+    eligible = _is_term_change_target if yearly_term else _is_downgrade_target
     if catalog is not None:
         current = catalog.get(current_id)
         targets = sorted(
-            (p for p in catalog.values() if _is_downgrade_target(current, p)),
+            (p for p in catalog.values() if eligible(current, p)),
             key=lambda p: -(_plan_rank(p.get("plan_id")) or 0),
         )
         for plan in targets:
             quotes[str(plan["plan_id"])] = await run_db(_quote_target, supabase, user_id, plan)
-        out["downgrade_options"] = [_option(p, quotes[str(p["plan_id"])]) for p in targets]
+        out["downgrade_options"] = [
+            {**_option(p, quotes[str(p["plan_id"])]),
+             **({"billing_term": "standard"} if yearly_term else {})}
+            for p in targets
+        ]
         # The options stay listed so the dialog can show what could be picked;
         # the reason says why nothing can be scheduled yet. Without a card the
         # renewal that applies the change cannot run (skipped_no_method) and
@@ -1774,6 +1888,7 @@ async def schedule_downgrade(
     plan_id: str,
     expected_price_sar: Any,
     expected_promo_months: Any,
+    billing_term: Any = None,
 ) -> dict:
     """«تغيير الباقة» — move to ``plan_id`` at the next renewal.
 
@@ -1797,7 +1912,23 @@ async def schedule_downgrade(
     cannot be read is a 503 — no promise is made that cannot be stated.
 
     Returns the ``GET /subscription`` payload with the change pending.
+
+    ``billing_term`` (239, optional, default "standard") — the TERM the next
+    renewal moves to. Only "standard" is schedulable (yearly is bought at
+    checkout). A YEARLY subscriber may schedule the monthly term of the SAME
+    plan or of a lower one (``_is_term_change_target``); the change is stored
+    with ``renewal_billing_term='standard'`` and promised at today's monthly
+    quote, exactly like a downgrade. A monthly subscriber: unchanged (lower
+    plans only, ``renewal_billing_term`` stays NULL).
     """
+    ps_mod = _payments()
+    term = ps_mod.normalize_billing_term(billing_term)
+    if term != ps_mod.BILLING_TERM_STANDARD:
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID,
+            detail=TERM_CHANGE_INVALID_AR,
+        )
     row = await run_db(_fetch_subscription, supabase, user_id)
     if not _is_cancellable(row):
         raise LunaHTTPException(
@@ -1820,14 +1951,29 @@ async def schedule_downgrade(
     except Exception as exc:  # noqa: BLE001
         logger.exception("downgrade: catalog read failed for user=%s: %s", user_id, exc)
         raise _service_unavailable()
-    if not _is_downgrade_target(catalog.get(current_id), catalog.get(target_id)):
+    yearly_term = ps_mod._is_yearly(row)
+    if yearly_term:
+        if not _is_term_change_target(catalog.get(current_id), catalog.get(target_id)):
+            raise LunaHTTPException(
+                status_code=409,
+                code=ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID,
+                detail=TERM_CHANGE_INVALID_AR,
+            )
+    elif not _is_downgrade_target(catalog.get(current_id), catalog.get(target_id)):
         raise LunaHTTPException(
             status_code=409,
             code=ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID,
             detail=DOWNGRADE_INVALID_AR,
         )
+    # The term this change writes: 'standard' for a yearly subscriber (the
+    # move to monthly), NULL otherwise (no term change — pre-239 write).
+    renewal_term = ps_mod.BILLING_TERM_STANDARD if yearly_term else None
 
-    if pending_downgrade_of(row) == target_id and promise_of(row) is not None:
+    if (
+        pending_downgrade_of(row) == target_id
+        and promise_of(row) is not None
+        and pending_term_of(row) == renewal_term
+    ):
         return await _state(supabase, user_id, row)       # idempotent
 
     try:
@@ -1882,6 +2028,7 @@ async def schedule_downgrade(
         "renewal_plan_price_sar": ps._money(quote["price_sar"]),
         "renewal_plan_batch_id": batch["batch_id"] if batch else None,
         "renewal_plan_promo_months": months,
+        "renewal_billing_term": renewal_term,
     }
     try:
         written = await run_db(_write_scheduled_plan, supabase, user_id, pending)
@@ -1907,6 +2054,10 @@ async def schedule_downgrade(
             "promised_months": pending["renewal_plan_promo_months"],
             "replaced_renewal_plan_id": row.get("renewal_plan_id"),
             "expires_at": row.get("expires_at"),
+            # 239: present only on a term change (a monthly downgrade's audit
+            # row is byte-identical to the pre-239 one).
+            **({"from_billing_term": row.get("billing_term"),
+                "renewal_billing_term": renewal_term} if renewal_term else {}),
         },
     )
     logger.info(
@@ -1981,7 +2132,14 @@ def read_pending_downgrade(supabase: SupabaseClient, user_id: Optional[str]) -> 
     row = rows[0] if rows else None
     if not isinstance(row, dict) or not row.get("renewal_plan_id"):
         return None
-    return {"plan_id": row.get("plan_id"), "renewal_plan_id": row.get("renewal_plan_id")}
+    return {
+        "plan_id": row.get("plan_id"),
+        "renewal_plan_id": row.get("renewal_plan_id"),
+        # 239: a same-plan TERM change is applied (and cleared) by the renewal
+        # charging that term — the paid path compares these two.
+        "billing_term": row.get("billing_term") or "standard",
+        "renewal_billing_term": row.get("renewal_billing_term"),
+    }
 
 
 def clear_scheduled_downgrade(supabase: SupabaseClient, user_id: Optional[str]) -> bool:

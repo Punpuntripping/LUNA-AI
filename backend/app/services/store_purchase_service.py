@@ -1362,17 +1362,23 @@ def _crossover_allocations(supabase: SupabaseClient, user_id: str, sub: dict,
     share of its window still ahead. Each is capped at its own cash, so the
     total never exceeds what was paid. Payments older than the term
     (``paid_at`` before ``started_at``) funded an earlier term and are ignored;
-    a window no payment funded (a code / manual grant) is owed nothing."""
+    a window no payment funded (a code / manual grant) is owed nothing.
+
+    TERM-AWARE (239): each payment funded ITS OWN ``term_days`` (365 for a
+    yearly payment), falling back to the plan's ``duration_days`` (NULL on
+    every standard row) — a yearly payment is never valued as if it bought 30
+    days. Yearly is web-only, so this is the web → app crossover of a yearly
+    subscriber who then buys in the app."""
     plan_id = sub.get("plan_id")
     expires = ps._parse_ts(sub.get("expires_at"))
     duration = (plans.get(plan_id) or {}).get("duration_days")
     if not plan_id or expires is None or expires <= at or not duration:
         return []
-    period = timedelta(days=int(duration))
     started = ps._parse_ts(sub.get("started_at"))
     rows = _rows(
         supabase.table("payment_transactions")
-        .select("payment_id, amount_sar, refunded_amount_sar, status, paid_at, fulfilled_at, revoked_at")
+        .select("payment_id, amount_sar, refunded_amount_sar, status, paid_at, fulfilled_at, "
+                "revoked_at, term_days")
         .eq("user_id", user_id).eq("plan_id", plan_id).eq("provider", ps.PROVIDER)
         .eq("status", "paid").order("paid_at", desc=True).limit(CROSSOVER_LOOKBACK).execute()
     )
@@ -1388,6 +1394,7 @@ def _crossover_allocations(supabase: SupabaseClient, user_id: str, sub: dict,
     for r in funding:
         if window_end <= at:
             break
+        period = timedelta(days=int(r.get("term_days") or duration))
         window_start = window_end - period
         unused_s = (window_end - max(window_start, at)).total_seconds()
         cash = max(Decimal("0"), ps._dec(r.get("amount_sar")) - ps._dec(r.get("refunded_amount_sar")))

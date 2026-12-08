@@ -55,6 +55,7 @@ from backend.app.services import receipt_service
 from backend.app.services import renewal_service as rs
 from backend.app.services import subscription_service as ss
 from backend.tests.promo_ladder_model import NOT_MINE, PromoLadderModel
+from backend.tests.yearly_model import YearlyModel, launch_yearly
 from shared.config import get_settings
 
 USER = "11111111-1111-1111-1111-111111111111"
@@ -361,7 +362,7 @@ class _Rpc:
         return _Result(self._data)
 
 
-class FakeSupabase(PromoLadderModel):
+class FakeSupabase(PromoLadderModel, YearlyModel):
     """The seat + price functions (138/182/183/192) are the shared MODEL in
     ``backend/tests/promo_ladder_model.py`` — the same transcription the
     payments suite's fake uses, switched by ``db.ladder_v2``."""
@@ -394,6 +395,9 @@ class FakeSupabase(PromoLadderModel):
         self.campaign_row_present = True
         # pricing campaigns v2 (192): `db.ladder_v2`, `db.promo_batches`.
         self._init_promo_model()
+        # 239 / 240: yearly prices (dark until `launch_yearly(db)`) + the
+        # extra-usage ledger — the shared model in yearly_model.py.
+        self._init_yearly_model()
 
         # The paid row behind a source='payment' term (Phase 4b, B4). The job
         # refuses a term whose newest paid row is not a Moyasar one, and in
@@ -454,7 +458,8 @@ class FakeSupabase(PromoLadderModel):
                 }])
 
             plan = self._plan(row["plan_id"]) or {}
-            dur = plan.get("duration_days")
+            # 239: the payment's own term_days (365 for yearly) beats the plan's.
+            dur = row.get("term_days") or plan.get("duration_days")
             cur_expires = _parse((sub or {}).get("expires_at"))
             if dur is None:
                 new_expires = None
@@ -470,7 +475,9 @@ class FakeSupabase(PromoLadderModel):
             row["fulfilled_at"] = _iso(_now())
             patch = {"user_id": row["user_id"], "plan_id": row["plan_id"],
                      "source": params.get("p_source") or "payment",
-                     "expires_at": new_expires}
+                     "expires_at": new_expires,
+                     # 239: the subscription's term comes from the payment.
+                     "billing_term": row.get("billing_term") or "standard"}
             if sub is None:
                 self.tables["user_subscriptions"].append(patch)
             else:
@@ -485,6 +492,16 @@ class FakeSupabase(PromoLadderModel):
             return _Rpc([{"action": "reset"}])
 
         if name == "revoke_plan_grant":
+            # 239's 'subtracted' branch for a TERMED (yearly) payment: take back
+            # the term_days it bought and stamp revoked_at. Rows without
+            # term_days keep the pre-239 stub this suite was written against.
+            if row is not None and row.get("term_days") and not row.get("revoked_at"):
+                sub = self._sub(row.get("user_id"))
+                exp = _parse((sub or {}).get("expires_at"))
+                if sub is not None and exp is not None and sub.get("plan_id") == row.get("plan_id"):
+                    sub["expires_at"] = _iso(exp - timedelta(days=int(row["term_days"])))
+                    sub["billing_term"] = row.get("prior_billing_term") or sub.get("billing_term")
+                row["revoked_at"] = _iso(_now())
             return _Rpc([{"action": "subtracted"}])
 
         # ── migrations 138/182/183/192 — seats, prices, the quote ─────────
@@ -498,6 +515,9 @@ class FakeSupabase(PromoLadderModel):
         #   * an open campaign does NOT reach 'current', so a renewing non-member
         #     is charged the list price and is never enrolled by a charge they
         #     did not choose to make (§1.2).
+        answer = self.yearly_rpc(name, params, row)
+        if answer is not NOT_MINE:
+            return _Rpc(answer)
         answer = self.promo_rpc(name, params, row)
         if answer is not NOT_MINE:
             return _Rpc(answer)
@@ -2762,7 +2782,10 @@ def _schedule(db, plan_id, expected=None, months=None):
 
 _LIST = {"pro": "94.90", "pro_plus": "149.90", "max": "219.90"}
 _PENDING = ("renewal_plan_id", "renewal_plan_set_at", "renewal_plan_price_sar",
-            "renewal_plan_batch_id", "renewal_plan_promo_months")
+            "renewal_plan_batch_id", "renewal_plan_promo_months",
+            # 239 — the scheduled TERM change is set and cleared with the rest
+            # (Python owns it, like renewal_plan_id).
+            "renewal_billing_term")
 
 
 def _with_pending(db, plan_id, *, set_days_ago=1, price=None, batch_id=None, months=None):
@@ -3928,3 +3951,217 @@ def test_the_renewal_never_charges_above_the_promised_price(flag_on, charges, no
     assert charges[0]["amount"] == 7990
     assert "promo_batch_id" not in renewal_rows(db)[0]
     assert _audit(db, "renewal_charged")[0]["pricing"] == "promise"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Yearly term (migration 239, .claude/plans/yearly_and_extra_usage.md §3)
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def yearly_db(plan_id="pro", *, hours_left=DUE_HOURS, launched=True, card=True, **kw) -> FakeSupabase:
+    """A YEARLY term funded by a yearly web payment a year ago."""
+    db = FakeSupabase()
+    db.tables["user_subscriptions"].append(
+        {**sub(plan_id, hours_left=hours_left, **kw), "billing_term": "yearly"})
+    fund(db, plan_id=plan_id, days_ago=365, amount_sar="790.90", billing_term="yearly",
+         term_days=365, yearly_offer=True, refund_policy="full_30d")
+    if launched:
+        launch_yearly(db)
+    if card:
+        store_method(db)
+    return db
+
+
+def _term_change(db, plan_id, price=None):
+    row = _with_pending(db, plan_id, price=price)
+    row["renewal_billing_term"] = "standard"
+    return row
+
+
+def test_a_yearly_term_renews_yearly_at_the_list_price(flag_on, charges, no_smtp):
+    db = yearly_db("pro")
+    old_expiry = _parse(the_sub(db)["expires_at"])
+
+    assert sweep(db) == {"scanned": 1, "renewed": 1}
+    assert charges[0]["amount"] == 99090                  # the LIST price, never the offer
+    row = renewal_rows(db)[0]
+    assert (row["billing_term"], row["term_days"], row["refund_policy"]) == (
+        "yearly", 365, "full_30d")
+    assert not row.get("yearly_offer")
+    for col in ("promo_batch_id", "intro_offer_terms", "intro_offer_group"):
+        assert col not in row
+    s = the_sub(db)
+    assert s["billing_term"] == "yearly"
+    assert _parse(s["expires_at"]) == old_expiry + timedelta(days=365)
+    # Renewals never grant extra usage, and never touch a seat.
+    assert "grant_extra_usage_for_payment" not in db.calls
+    assert "claim_early_adopter_seat" not in db.calls
+    assert db.extra_usage_grants == []
+    assert _audit(db, "renewal_charged")[0]["billing_term"] == "yearly"
+
+
+def test_a_yearly_term_off_sale_lapses_uncharged(flag_on, charges, no_smtp):
+    db = yearly_db("pro", launched=False)                 # yearly_price_sar NULL
+    assert sweep(db) == {"scanned": 1, "skipped_yearly_unpriced": 1}
+    assert charges == [] and renewal_rows(db) == []
+
+
+def test_a_late_yearly_renewal_keeps_the_billing_date(flag_on):
+    """_keep_the_billing_date puts a grace-time yearly grant at old expiry +
+    365, not now() + 365."""
+    db = yearly_db("pro", hours_left=-3)
+    s = the_sub(db)
+    old_expiry = _parse(s["expires_at"])
+    granted = _iso(_now() + timedelta(days=365))
+    s["expires_at"] = granted                              # what grant_plan wrote
+    plan = next(p for p in PLAN_ROWS if p["plan_id"] == "pro")
+    kept = run(rs._keep_the_billing_date(
+        db, subscription={**s, "expires_at": _iso(old_expiry)}, plan=plan,
+        granted_expires_at=granted, plan_id="pro", term_days=365,
+    ))
+    assert _parse(kept) == old_expiry + timedelta(days=365)
+    assert _parse(the_sub(db)["expires_at"]) == old_expiry + timedelta(days=365)
+
+
+def test_a_scheduled_move_to_monthly_renews_the_same_plan_monthly(flag_on, charges, no_smtp):
+    db = yearly_db("pro")
+    _term_change(db, "pro")
+    old_expiry = _parse(the_sub(db)["expires_at"])
+
+    assert sweep(db) == {"scanned": 1, "renewed": 1}
+    assert charges[0]["amount"] == 9490                   # the promised monthly price
+    row = renewal_rows(db)[0]
+    assert row["plan_id"] == "pro"
+    assert "billing_term" not in row and "term_days" not in row and "refund_policy" not in row
+    s = the_sub(db)
+    assert (s["plan_id"], s["billing_term"]) == ("pro", "standard")
+    assert _parse(s["expires_at"]) == old_expiry + timedelta(days=30)
+    assert _pending_cleared(db)                            # renewal_billing_term too
+    assert _audit(db, "renewal_charged")[0]["term_changed_from"] == "yearly"
+
+
+def test_a_scheduled_move_to_a_lower_monthly_plan(flag_on, charges, no_smtp):
+    db = yearly_db("max")
+    _term_change(db, "pro")
+    assert sweep(db) == {"scanned": 1, "renewed": 1}
+    assert charges[0]["amount"] == 9490
+    s = the_sub(db)
+    assert (s["plan_id"], s["billing_term"]) == ("pro", "standard")
+    assert _pending_cleared(db)
+
+
+def test_a_refunded_yearly_renewal_is_never_charged_again(flag_on, charges, no_smtp, monkeypatch):
+    """The refund takes the 365 days back (expires_at returns to the period
+    start), but the refunded row keeps that period closed: the sweep finds it
+    and skips, on this tick and every later one."""
+    refunds: list[tuple[str, int]] = []
+
+    async def _refund(ref, amount):
+        refunds.append((ref, amount))
+        return {"id": ref, "status": "refunded", "refunded": amount}
+
+    monkeypatch.setattr(ps, "refund_at_provider", _refund)
+    db = yearly_db("pro")
+    period_start = the_sub(db)["expires_at"]
+    assert sweep(db)["renewed"] == 1
+    renewal = renewal_rows(db)[0]
+
+    result = run(ps.refund_payment(db, USER, renewal["payment_id"]))
+    assert refunds == [(renewal["provider_ref"], 99090)]   # renewal: always in full
+    assert result["refund_fee_sar"] == "0.00"
+    assert the_sub(db)["expires_at"] == period_start      # the year is taken back
+
+    assert sweep(db) == {"scanned": 1, "skipped_already_renewed": 1}
+    travel(db, hours=1)                                    # into the grace hour
+    out = sweep(db)
+    assert out.get("renewed") is None
+    assert len(charges) == 1
+
+
+# ── subscription settings ───────────────────────────────────────────────────
+
+
+def _yearly_running(plan_id="max", *, days=100):
+    return yearly_db(plan_id, hours_left=24 * days)
+
+
+def test_settings_show_the_yearly_term_and_its_renewal_price(flag_on):
+    db = _yearly_running("max")
+    state = run(ss.get_subscription(db, USER))
+    assert state["billing_term"] == "yearly"
+    assert state["yearly_renewal_price_sar"] == "1990.90"
+    assert state["renewal_billing_term"] is None
+    # «التحويل إلى الشهري عند التجديد»: the same plan and every lower one.
+    assert [(o["plan_id"], o["billing_term"]) for o in state["downgrade_options"]] == [
+        ("max", "standard"), ("pro_plus", "standard"), ("pro", "standard")]
+    assert state["downgrade_options"][2] == {**PRO_OPTION, "billing_term": "standard"}
+
+
+def test_a_monthly_subscribers_settings_are_unchanged(flag_on):
+    db = _running("max")
+    state = run(ss.get_subscription(db, USER))
+    assert (state["billing_term"], state["renewal_billing_term"],
+            state["yearly_renewal_price_sar"]) == ("standard", None, None)
+    assert state["downgrade_options"] == [PRO_PLUS_OPTION, PRO_OPTION]
+
+
+def test_a_yearly_subscriber_schedules_the_same_plan_monthly(flag_on):
+    db = _yearly_running("pro")
+    state = run(ss.schedule_downgrade(db, USER, "pro", "94.90", None, billing_term="standard"))
+    row = the_sub(db)
+    assert (row["renewal_plan_id"], row["renewal_billing_term"], row["renewal_plan_price_sar"]) == (
+        "pro", "standard", "94.90")
+    assert (state["pending_plan_id"], state["renewal_billing_term"], state["pending_price_sar"]) == (
+        "pro", "standard", "94.90")
+    assert set(_sub_writes(db)[-1]) == {*_PENDING, "updated_at"}
+    audit = _audit(db, "downgrade_scheduled")[0]
+    assert audit["renewal_billing_term"] == "standard" and audit["from_billing_term"] == "yearly"
+
+    # Choosing it again is a no-op; omitting billing_term means "standard".
+    writes = len(_sub_writes(db))
+    run(ss.schedule_downgrade(db, USER, "pro", "94.90", None))
+    assert len(_sub_writes(db)) == writes
+
+    undone = run(ss.cancel_scheduled_downgrade(db, USER))
+    assert undone["renewal_billing_term"] is None and undone["pending_plan_id"] is None
+    assert _pending_cleared(db)
+
+
+@pytest.mark.parametrize("current, target, term", [
+    ("pro", "max", "standard"),         # higher = an upgrade, bought at checkout
+    ("pro", "pro", "yearly"),           # only the move to monthly is schedulable
+])
+def test_a_yearly_subscriber_cannot_schedule_anything_else(flag_on, current, target, term):
+    db = _yearly_running(current)
+    with pytest.raises(LunaHTTPException) as ei:
+        run(ss.schedule_downgrade(db, USER, target, _LIST[target], None, billing_term=term))
+    assert ei.value.code == ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID
+    assert ei.value.detail == ss.TERM_CHANGE_INVALID_AR
+    assert the_sub(db).get("renewal_plan_id") is None
+
+
+def test_a_monthly_subscriber_still_schedules_lower_plans_only(flag_on):
+    db = _running("max")
+    with pytest.raises(LunaHTTPException) as ei:
+        run(ss.schedule_downgrade(db, USER, "max", "219.90", None, billing_term="standard"))
+    assert ei.value.detail == ss.DOWNGRADE_INVALID_AR
+    with pytest.raises(LunaHTTPException) as ei:
+        run(ss.schedule_downgrade(db, USER, "pro", "94.90", None, billing_term="yearly"))
+    assert ei.value.code == ErrorCode.SUBSCRIPTION_DOWNGRADE_INVALID
+    state = run(ss.schedule_downgrade(db, USER, "pro", "94.90", None))
+    assert state["renewal_billing_term"] is None
+    assert the_sub(db)["renewal_billing_term"] is None     # no term change written
+
+
+def test_cancelling_renewal_drops_a_scheduled_term_change(flag_on):
+    db = _yearly_running("pro")
+    _term_change(db, "pro")
+    run(ss.cancel_renewal(db, USER, reason=next(iter(ss.CANCEL_REASONS))))
+    assert _pending_cleared(db)
+
+
+def test_the_term_columns_are_selected_where_they_are_read():
+    for col in ("billing_term", "renewal_billing_term"):
+        assert col in rs._SUBSCRIPTION_COLUMNS and col in ss._SUBSCRIPTION_COLUMNS
+    for col in ("billing_term", "term_days", "refund_policy", "initiated_by"):
+        assert col in ps._TXN_COLUMNS

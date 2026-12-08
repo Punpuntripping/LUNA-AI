@@ -128,11 +128,22 @@ async def checkout(
                                            #   "offer_months", "reason", "basic_ended_at"}) when
                                            #   this checkout is the offer
           "non_refundable": false,         # true when intro_offer is set, or on a Basic offer sale
-          "promo": null                    # ladder_v2 batch sale: {"price_sar": "19.90",
+          "promo": null,                   # ladder_v2 batch sale: {"price_sar": "19.90",
                                            #   "months": 2, "list_sar": "94.90"} — the price
                                            #   before any upgrade credit; never a batch id,
                                            #   tier number or seat count
+          "billing_term": "standard",      # 239 — "standard" | "yearly" (additive)
+          "term_days": 30,                 # what this purchase buys (365 for yearly)
+          "yearly": null                   # yearly sale: {"offer": true, "list_sar": "990.90",
+                                           #   "renews_sar": "990.90",
+                                           #   "refund_policy": "full_30d" | null}
         }
+
+    ``billing_term`` (body, optional — 239, yearly_and_extra_usage.md §3):
+    omitted / "standard" is the checkout above, unchanged. "yearly" sells 365
+    days of pro / pro_plus / max (web only) at ``yearly_checkout_price`` — the
+    first-year offer once per person per plan, else the yearly list price — and
+    never through the monthly ladder (no batch, seat or intro offer).
 
     Pricing: ONE ``promo_checkout_price(user, plan)`` row (migration 192)
     decides the regime — ``ladder_v2`` off, today's pricing; on, the row's
@@ -146,9 +157,16 @@ async def checkout(
     503 PAYMENT_PRICING_UNAVAILABLE («تعذّر تجهيز الدفع الآن، حاول مرة أخرى بعد
     قليل» — promo_checkout_price failed; nothing is written and the catalog
     price is never used as a fallback; retry).
+    Yearly (239): 400 VALIDATION_ERROR (unknown ``billing_term``), 400
+    PAYMENT_PLAN_NOT_PURCHASABLE (not on sale yearly), 409
+    PAYMENT_YEARLY_ACTIVE (a paid yearly term runs; only a higher YEARLY plan
+    may be bought — the move to monthly is scheduled in the settings), 503
+    PAYMENT_PRICING_UNAVAILABLE (yearly_checkout_price failed).
     """
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
-    result = await payment_service.create_checkout(supabase, user_id, payload.plan_id)
+    result = await payment_service.create_checkout(
+        supabase, user_id, payload.plan_id, billing_term=payload.billing_term
+    )
     response.headers["Cache-Control"] = _NO_STORE
     return result
 
@@ -434,6 +452,37 @@ async def intro_offer(
     return result
 
 
+# ── /yearly (yearly_and_extra_usage.md §3, migration 239) ───────────────────
+# Per-user (the offer is once per person per plan, the full refund once per
+# person), so authed and never cached. A static path, declared before the
+# templated /{payment_id}/… routes.
+
+@router.get("/yearly")
+async def yearly(
+    response: Response,
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """What a yearly term costs THE CALLER right now, per plan.
+
+    Returns::
+
+        {"plans": {"pro": {"price_sar": "790.90",   # what checkout charges (before credit)
+                           "list_sar": "990.90",    # the yearly list price (renewals)
+                           "offer": true}, …},      # false once this person used the offer
+         "full_refund_available": true,             # the one 30-day full refund on a new
+                                                    #   yearly purchase is unused
+         "extra_points": {"pro": 50, "pro_plus": 125, "max": 250}}
+
+    A plan is MISSING from ``plans`` when yearly is not on sale for it (or its
+    price is unreadable right now — checkout re-decides). Never an error.
+    """
+    user_id = await run_db(get_user_id, supabase, current_user.auth_id)
+    result = await payment_service.yearly_state(supabase, user_id)
+    response.headers["Cache-Control"] = _NO_STORE
+    return result
+
+
 # ── /applepay/session ────────────────────────────────────────────────────────
 
 @router.post("/applepay/session")
@@ -637,11 +686,17 @@ async def schedule_subscription_downgrade(
     SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED (the price or its months moved since
     the dialog — nothing written; re-read GET and confirm again), 503 when the
     quote or the write fails.
+
+    ``billing_term`` (optional, 239 — default "standard"): the term the next
+    renewal moves to. A YEARLY subscriber may schedule the monthly term of the
+    same plan or of a lower one (the options carry ``billing_term:
+    "standard"``); the response's ``renewal_billing_term`` is then "standard".
+    Any other value → 409 SUBSCRIPTION_DOWNGRADE_INVALID.
     """
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     result = await subscription_service.schedule_downgrade(
         supabase, user_id, payload.plan_id, payload.expected_price_sar,
-        payload.expected_promo_months,
+        payload.expected_promo_months, billing_term=payload.billing_term,
     )
     response.headers["Cache-Control"] = _NO_STORE
     return result

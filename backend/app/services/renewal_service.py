@@ -241,7 +241,11 @@ _SUBSCRIPTION_COLUMNS = (
     # ss.promise_of reads the last three — without them the promise would never
     # be honoured). ⚠ 226 strictly before deploy.
     "renewal_plan_id, renewal_plan_set_at, renewal_plan_price_sar, "
-    "renewal_plan_batch_id, renewal_plan_promo_months"
+    "renewal_plan_batch_id, renewal_plan_promo_months, "
+    # 239 — the running term (a yearly term renews yearly at the yearly list
+    # price) and a scheduled term change (yearly → monthly; read through
+    # ss.pending_term_of). ⚠ 239 strictly before deploy.
+    "billing_term, renewal_billing_term"
 )
 
 # "Leave this column alone" for _write_renewal_bookkeeping — None means "clear".
@@ -614,6 +618,7 @@ async def _keep_the_billing_date(
     plan: dict,
     granted_expires_at: Optional[str],
     plan_id: Optional[str] = None,
+    term_days: Optional[int] = None,
 ) -> Optional[str]:
     """A success inside the grace keeps the billing date (renewal_retry_grace.md §3, B2).
 
@@ -650,6 +655,11 @@ async def _keep_the_billing_date(
     ``duration_days`` in BOTH directions — the period this charge bought — and
     ``started_at`` is left as grant_plan stamped it (a new plan began; the old
     plan's start is not this one's).
+
+    ``term_days`` (239) — the days THIS charge bought when that is not the
+    plan's ``duration_days``: 365 for a yearly renewal, so the period it puts
+    the row on is old expiry + 365 (grant_plan granted 365 from the payment's
+    ``term_days``).
     """
     user_id = str(subscription.get("user_id"))
     old_plan_id = str(subscription.get("plan_id"))
@@ -657,7 +667,7 @@ async def _keep_the_billing_date(
     plan_changed = plan_id != old_plan_id
     old_expiry = _parse_ts(subscription.get("expires_at"))
     granted = _parse_ts(granted_expires_at)
-    days = plan.get("duration_days")
+    days = term_days or plan.get("duration_days")
     if old_expiry is None or granted is None or not days:
         return granted_expires_at
     target = old_expiry + timedelta(days=int(days))
@@ -772,6 +782,37 @@ async def _current_price(
         context=ps.PRICE_CONTEXT_CURRENT,
         at=expires_at,
     )
+
+
+def _yearly_list_price(supabase: SupabaseClient, plan_id: str) -> Optional[Decimal]:
+    """``plans.yearly_price_sar`` (239) — what a YEARLY term renews at: the
+    yearly LIST price, never the first-year offer (owner 2026-12-08). None =
+    not on sale yearly (NULL), so the term lapses at its end exactly like a
+    plan with no price. Sync — through ``run_db``. RAISES on a read failure
+    (the caller skips the tick without burning a rung)."""
+    res = (
+        supabase.table("plans")
+        .select("plan_id, yearly_price_sar")
+        .eq("plan_id", plan_id)
+        .limit(1)
+        .execute()
+    )
+    rows = getattr(res, "data", None) or []
+    value = (rows[0] or {}).get("yearly_price_sar") if rows else None
+    if value is None:
+        return None
+    return ps.q2(value)
+
+
+# 239: what a yearly renewal row is stamped with — the term grant_plan reads
+# (365 days) and the 30-day full refund every yearly renewal carries. Never a
+# yearly_offer (renewals charge list) and never a seat / batch column.
+def _yearly_stamp() -> dict:
+    return {
+        "billing_term": ps.BILLING_TERM_YEARLY,
+        "term_days": ps.YEARLY_TERM_DAYS,
+        "refund_policy": ps.REFUND_POLICY_FULL_30D,
+    }
 
 
 _STAMP_COLUMNS: tuple[str, ...] = ("promo_batch_id", "intro_offer_terms", "intro_offer_group")
@@ -924,7 +965,12 @@ async def _price_downgrade(
 
     promise = ss.promise_of(subscription)
     fresh: Optional[dict] = None
-    if ss._is_downgrade_target(current_plan, plan):
+    # 239: a scheduled yearly → monthly move (same plan or lower) is priced by
+    # the same rule — the lower of the promise and a fresh monthly quote.
+    term_change = ss.pending_term_of(subscription) is not None
+    if ss._is_downgrade_target(current_plan, plan) or (
+        term_change and ss._is_term_change_target(current_plan, plan)
+    ):
         try:
             fresh = await run_db(ps.fresh_purchase_quote, supabase, user_id, plan)
         except ps.PricingUnavailable as exc:
@@ -959,6 +1005,13 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
     target_plan_id = ss.pending_downgrade_of(subscription)
     downgrade = target_plan_id is not None
     plan_id = target_plan_id or current_plan_id
+    # 239: a YEARLY term with no scheduled change renews yearly (365 days at
+    # the yearly LIST price, refundable in full for 30 days). A scheduled move
+    # to monthly is a `downgrade` above (same plan allowed when the TERM
+    # changes — ss.pending_downgrade_of) and takes the monthly path below.
+    # Renewals never grant extra usage (the paid path grants only for
+    # initiated_by='user').
+    yearly_renewal = not downgrade and ps._is_yearly(subscription)
     expires_at = _parse_ts(subscription.get("expires_at"))
     failed_count = int(subscription.get("renewal_failed_count") or 0)
     attempt = failed_count                      # 0 = first try, 1..n = retries
@@ -1040,6 +1093,29 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
             )
             return "skipped_pricing_unavailable"
         price, stamp, pricing_source = decided["price"], decided["stamp"], decided["source"]
+    elif yearly_renewal:
+        # Checked BEFORE the ledger row, like every pricing gate: a skip burns
+        # no rung, and the next tick re-asks.
+        try:
+            yearly_price = await run_db(_yearly_list_price, supabase, plan_id)
+        except Exception as exc:  # noqa: BLE001
+            _log_once(
+                logging.ERROR, ("yearly_price_unreadable", user_id, period_start),
+                "renewal skipped: yearly price unreadable for user=%s plan=%s: %s",
+                user_id, plan_id, exc,
+            )
+            return "skipped_pricing_unavailable"
+        if yearly_price is None:
+            _log_once(
+                logging.ERROR, ("yearly_unpriced", user_id, period_start),
+                "renewal skipped: user=%s holds a yearly %s term and yearly is not "
+                "on sale (plans.yearly_price_sar NULL) — the term lapses at its end",
+                user_id, plan_id,
+            )
+            return "skipped_yearly_unpriced"
+        price = yearly_price
+        stamp = _yearly_stamp()
+        pricing_source = "yearly_list"
     else:
         price = await _current_price(supabase, user_id, plan_id, plan, expires_at)
     if price < ps.MIN_CHARGE_SAR:
@@ -1335,6 +1411,7 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
                 plan=plan,
                 granted_expires_at=new_expiry,
                 plan_id=plan_id,
+                term_days=ps.YEARLY_TERM_DAYS if yearly_renewal else None,
             )
         # failed_count 0 and the grace cleared: _mark_paid_and_grant's
         # reset_renewal_ladder already did both for every paid grant; this
@@ -1368,6 +1445,10 @@ async def _renew_one(supabase: SupabaseClient, subscription: dict) -> str:
                     "promo_batch_id": stamp.get("promo_batch_id"),
                     "pricing": pricing_source}
                    if downgrade else {}),
+                # 239: present only on a yearly renewal / a term change.
+                **({"billing_term": ps.BILLING_TERM_YEARLY} if yearly_renewal else {}),
+                **({"term_changed_from": ps.BILLING_TERM_YEARLY}
+                   if downgrade and ps._is_yearly(subscription) else {}),
             },
         )
         logger.info(

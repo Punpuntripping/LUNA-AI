@@ -82,7 +82,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
@@ -832,6 +832,111 @@ DEEP_SEARCH_GATED_MESSAGE_AR = {
 }
 
 
+# ── الاستخدام الإضافي — extra usage (migration 240, yearly_and_extra_usage.md) ─
+#
+# A YEARLY subscriber holds an extra-usage balance (grants with their own
+# expiry, spend derived from the llm_calls of tagged messages — never a stored
+# counter). It is spent AUTOMATICALLY: when the 5-hour session or the weekly
+# limit is genuinely USED UP (used >= limit), ``check`` reads the balance and,
+# if points remain, ADMITS the send on extra instead of raising. A reserve-only
+# shortfall (the window still has points, just not the parallel reserve) never
+# draws on extra: it blocks with ``parallel_reserve`` exactly as before — the
+# composer's «انتهى حدّ …» notice must never show while points remain.
+# message_service then tags the user message in ``extra_usage_messages`` and
+# 240's ``get_user_usage_windows`` bills its calls to the balance instead of
+# the windows. Read ONLY on the breach path — a send within limits never pays
+# for the read.
+EXTRA_USAGE_PLAN_IDS: frozenset[str] = frozenset({"pro", "pro_plus", "max"})
+# 240's CHECK on extra_usage_messages.period — the windows extra usage covers.
+EXTRA_USAGE_PERIODS: tuple[str, ...] = ("session", "weekly")
+
+
+@dataclass(frozen=True)
+class ExtraUsageAdmission:
+    """A send admitted on the extra-usage balance. ``period`` is the binding
+    window that was used up (the one the block would have reported);
+    ``resets_at`` is when it frees up; ``expires_at`` is the balance's nearest
+    grant expiry with points left. Points are as read BEFORE this send.
+    ``reason`` is always "limit" — only a genuinely spent window admits."""
+
+    period: Period
+    remaining_points: float
+    granted_points: float
+    expires_at: Optional[datetime]
+    resets_at: Optional[datetime]
+    reason: str = "limit"          # always "limit" (a spent window); kept for the log
+
+    def to_event_payload(self) -> dict:
+        """The SSE ``extra_usage`` payload (yearly_and_extra_usage.md §3)."""
+        return {
+            "period": self.period,
+            "remaining_points": self.remaining_points,
+            "granted_points": self.granted_points,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "resets_at": self.resets_at.isoformat() if self.resets_at else None,
+        }
+
+
+def _num(value: Any) -> float:
+    """A numeric RPC field (PostgREST may send a number or a string) as float;
+    anything unparseable reads 0."""
+    try:
+        return float(str(value)) if value is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def _extra_usage_state(supabase: SupabaseClient, user_id: str) -> dict[str, Any] | None:
+    """``extra_usage_state(user)`` (240) — always one row (zeros + NULL expiry
+    when there is nothing). Raises on DB failure; callers decide."""
+    def _call() -> dict[str, Any] | None:
+        res = supabase.rpc("extra_usage_state", {"p_user_id": user_id}).execute()
+        data = getattr(res, "data", None)
+        if isinstance(data, list):
+            data = data[0] if data else None
+        return data if isinstance(data, dict) else None
+    return await asyncio.to_thread(_call)
+
+
+async def _extra_usage_admission(
+    supabase: SupabaseClient,
+    user_id: str,
+    plan: Optional[str],
+    period: Period,
+    resets_at: Optional[datetime],
+    *,
+    need: float,
+    reason: str,
+) -> "ExtraUsageAdmission | None":
+    """Admit a breached send on extra usage, or None (block as today).
+
+    Only the EFFECTIVE paid plans that can hold a balance (pro / pro_plus /
+    max — an expired plan reads free and is blocked). Points must remain, and
+    at least ``need`` of them when other runs are in flight (the parallel
+    reserve, 5 × (k + 1)). An unreadable balance is the normal block — never
+    an admission we cannot bill."""
+    if str(plan or "") not in EXTRA_USAGE_PLAN_IDS:
+        return None
+    try:
+        row = await _extra_usage_state(supabase, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("extra_usage_state failed for user=%s — blocking as usual: %s", user_id, exc)
+        return None
+    if not row:
+        return None
+    remaining = round(_num(row.get("remaining_points")), 2)
+    if remaining <= 0 or (need > 0 and remaining < need):
+        return None
+    return ExtraUsageAdmission(
+        period=period,
+        remaining_points=remaining,
+        granted_points=round(_num(row.get("granted_points")), 2),
+        expires_at=_parse_ts(row.get("next_expires_at")),
+        resets_at=resets_at,
+        reason=reason,
+    )
+
+
 @dataclass(frozen=True)
 class DeepSearchGate:
     """What the deep-search gate knows about one send — built by ``check`` from
@@ -848,6 +953,11 @@ class DeepSearchGate:
     per_window: Optional[int]
     windows: tuple[tuple[Period, float, datetime], ...]
     window_start: datetime
+    # 240: set when ``check`` admitted this send on the extra-usage balance
+    # (a session / weekly limit was used up). message_service tags the user
+    # message and emits the SSE ``extra_usage`` event from it. None = an
+    # ordinary send (every caller that ignores it keeps today's behaviour).
+    extra_usage: Optional[ExtraUsageAdmission] = None
 
     @property
     def active(self) -> bool:
@@ -912,6 +1022,17 @@ async def _deep_search_gate(
         logger.warning("plans catalog read failed — deep-search gate open for this send: %s", exc)
         return None
     r = rules.get(str(plan)) or _PlanRules()
+    return DeepSearchGate(
+        plan_id=plan,
+        min_points=r.deep_search_min_points,
+        per_window=r.deep_search_per_window,
+        windows=_gate_windows(st),
+        window_start=datetime.now(timezone.utc) - timedelta(seconds=DEEP_SEARCH_WINDOW_S),
+    )
+
+
+def _gate_windows(st: dict[str, Any]) -> tuple[tuple[Period, float, datetime], ...]:
+    """(period, points left, resets_at) for every LIMITED ord window of the row."""
     windows: list[tuple[Period, float, datetime]] = []
     for period, limit_key, cost_key, oldest_key, window_s in _ORD_WINDOWS:
         if st.get(limit_key) is None:
@@ -920,13 +1041,7 @@ async def _deep_search_gate(
         # 6 dp: the ledger stores cost_usd to 6 dp, and float noise (0.1399 × 100
         # = 13.990000000000002) must not flip the 1.01 boundary.
         windows.append((period, round(left, 6), _rolling_reset(st.get(oldest_key), window_s)))
-    return DeepSearchGate(
-        plan_id=plan,
-        min_points=r.deep_search_min_points,
-        per_window=r.deep_search_per_window,
-        windows=tuple(windows),
-        window_start=datetime.now(timezone.utc) - timedelta(seconds=DEEP_SEARCH_WINDOW_S),
-    )
+    return tuple(windows)
 
 
 async def count_deep_searches(
@@ -1119,7 +1234,18 @@ async def check(
     the gate blocks only when NOTHING can be read: the plan has no OCR, or no
     page is left. An empty list = nothing to OCR (a blog chip, a file already
     extracted) = no OCR check at all.
+
+    EXTRA USAGE (240): when an ord window is genuinely USED UP (used >= limit)
+    — session / weekly only — and the effective plan is pro / pro_plus / max,
+    the ``extra_usage_state`` balance is read; points left (and at least the
+    parallel reserve 5 × (k + 1) when k > 0) ADMIT the send instead of raising.
+    A reserve-only shortfall (no window spent) never reads the balance: it
+    raises ``parallel_reserve`` exactly as before. The OCR and web meters are
+    still checked after it, and the returned gate carries the
+    ``ExtraUsageAdmission`` (``gate.extra_usage``) for message_service to tag
+    the message with. An unreadable balance blocks exactly as before.
     """
+    extra: ExtraUsageAdmission | None = None
     try:
         st = await _quota_state(supabase, user_id)
     except Exception as e:
@@ -1188,7 +1314,32 @@ async def check(
                 _rolling_reset(st.get("monthly_oldest"), MONTH_WINDOW_S),
             )
 
-        if breaches:
+        # 240: a session / weekly window that is genuinely USED UP is first
+        # offered to the extra-usage balance. ONLY a real breach: a
+        # reserve-only shortfall (reserve_breaches with no breach) keeps the
+        # window's own points and blocks with parallel_reserve below, as
+        # before. Once a window is spent the turn bills to the balance (240
+        # excludes tagged calls from every window), so a second window merely
+        # short of the reserve does not stop the admission — the balance must
+        # carry the reserve itself (need = 5 × (k + 1) when k > 0). The binding
+        # window is the one the block below would report; the tag records it.
+        if breaches and all(
+            b[0] in EXTRA_USAGE_PERIODS for b in breaches + reserve_breaches
+        ):
+            b_period, _b_used, _b_limit, b_resets = max(breaches, key=lambda b: b[3])
+            extra = await _extra_usage_admission(
+                supabase, user_id, plan, b_period, b_resets,
+                need=reserve if k > 0 else 0.0,
+                reason="limit",
+            )
+            if extra is not None:
+                logger.info(
+                    "quota: user=%s plan=%s admitted on extra usage (%s %s, %.2f of %.2f left)",
+                    user_id, plan, extra.reason, extra.period,
+                    extra.remaining_points, extra.granted_points,
+                )
+
+        if breaches and extra is None:
             # max() keeps the FIRST maximal element, so equal reset instants fall
             # back to the order above (session → weekly → monthly) — the shorter
             # window wins a tie, which is what the gate did before.
@@ -1196,9 +1347,10 @@ async def check(
             raise await _quota_block(
                 supabase, plan, "ord", period, used, limit, resets
             )
-        if reserve_breaches:
+        if reserve_breaches and extra is None:
             # Same binding-window rule. The ladder still applies: a higher limit
-            # on this window does make room for the extra run.
+            # on this window does make room for the extra run. (Never offered
+            # to extra usage on its own — see the 240 block above.)
             period, used, limit, resets = max(reserve_breaches, key=lambda b: b[3])
             raise await _quota_block(
                 supabase, plan, "ord", period, used, limit, resets,
@@ -1235,7 +1387,25 @@ async def check(
             _rolling_reset(None, MONTH_WINDOW_S),
         )
 
-    return await _deep_search_gate(supabase, st)
+    gate = await _deep_search_gate(supabase, st)
+    if extra is not None:
+        # The admission must reach message_service even when the catalog read
+        # failed (gate None = the deep-search gate is open): without it the
+        # message is not tagged and its spend would land in windows that are
+        # already used up — unbilled. min_points / per_window None = no gate,
+        # exactly what None means.
+        if gate is None:
+            gate = DeepSearchGate(
+                plan_id=_row_plan(st),
+                min_points=None,
+                per_window=None,
+                windows=_gate_windows(st),
+                window_start=datetime.now(timezone.utc) - timedelta(seconds=DEEP_SEARCH_WINDOW_S),
+                extra_usage=extra,
+            )
+        else:
+            gate = replace(gate, extra_usage=extra)
+    return gate
 
 
 # ── read-only snapshot for the UI ───────────────────────────────────────────
@@ -1280,7 +1450,11 @@ async def current_usage_report(
           "ocr": {"monthly": {...}},       # pages
           "web": {"monthly": null},        # retired feature — kept null for contract
           "library": {"period": {...}},    # فتح المصادر — unlocks, weighted cost
-          "max_parallel_runs": int         # concurrent runs allowed (171)
+          "max_parallel_runs": int,        # concurrent runs allowed (171)
+          "extra": {"granted_points", "remaining_points",   # 240 الاستخدام الإضافي —
+                    "expires_at", "active",                 # null = no live grant
+                    "period": "session"|"weekly"|null,      # the binding spent window
+                    "resets_at": iso|null} | null           #   when active, else null
         }
 
     ``limit: null`` = unlimited; ``limit: 0`` = feature not in the plan.
@@ -1299,6 +1473,7 @@ async def current_usage_report(
             "web": {"monthly": None},
             "library": {"period": None},
             "max_parallel_runs": DEFAULT_MAX_PARALLEL_RUNS,
+            "extra": None,
         }
 
     def _points_bar(used_cost: Any, limit: int | None, oldest: Any, window_s: int) -> dict:
@@ -1384,6 +1559,50 @@ async def current_usage_report(
         "web": {"monthly": None},   # retired feature — kept null for the frontend contract
         "library": {"period": library_bar},
         "max_parallel_runs": max_parallel_runs,
+        "extra": await _extra_usage_report(supabase, user_id, st),
+    }
+
+
+async def _extra_usage_report(
+    supabase: SupabaseClient, user_id: str, st: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The «الاستخدام الإضافي» bar (240), or None — hidden.
+
+    Read only for an effective plan that can spend a balance (pro / pro_plus /
+    max) and shown only while a grant is live. ``active`` = a session / weekly
+    window is at or over its limit AND points remain — the composer notice
+    «رسائلك الآن من الاستخدام الإضافي» on load. Best-effort: a failed read hides
+    the bar, never 500s the dialog. ``period`` / ``resets_at`` name the binding
+    spent window when active (the gate's rule: the furthest reset wins, the
+    session on a tie), else null."""
+    if str(_row_plan(st) or "") not in EXTRA_USAGE_PLAN_IDS:
+        return None
+    try:
+        row = await _extra_usage_state(supabase, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("usage report: extra_usage_state failed for user=%s: %s", user_id, exc)
+        return None
+    if not row or int(_num(row.get("active_grants"))) <= 0:
+        return None
+    remaining = round(_num(row.get("remaining_points")), 2)
+    expires = _parse_ts(row.get("next_expires_at"))
+    # The spent session / weekly windows, in _ORD_WINDOWS order so max() keeps
+    # the shorter window on a tied reset — exactly the gate's binding rule.
+    spent = [
+        (period, _rolling_reset(st.get(oldest_key), window_s))
+        for period, limit_key, cost_key, oldest_key, window_s in _ORD_WINDOWS
+        if period in EXTRA_USAGE_PERIODS and st.get(limit_key) is not None
+        and float(st.get(cost_key) or 0.0) * POINTS_PER_USD >= float(st[limit_key])
+    ]
+    active = bool(spent and remaining > 0)
+    binding = max(spent, key=lambda w: w[1]) if active else None
+    return {
+        "granted_points": round(_num(row.get("granted_points")), 2),
+        "remaining_points": remaining,
+        "expires_at": expires.isoformat() if expires else None,
+        "active": active,
+        "period": binding[0] if binding else None,
+        "resets_at": binding[1].isoformat() if binding else None,
     }
 
 
@@ -1427,6 +1646,8 @@ __all__ = [
     "DEEP_SEARCH_GATED_MESSAGE_AR",
     "DeepSearchGate",
     "DeepSearchGated",
+    "ExtraUsageAdmission",
+    "EXTRA_USAGE_PLAN_IDS",
     "count_deep_searches",
     "deep_search_block",
     "set_deep_search_gate",
