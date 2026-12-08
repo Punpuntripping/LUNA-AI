@@ -59,6 +59,7 @@ import type {
   ScheduleDowngradeRequest,
   EarlyAdopterCampaign,
   IntroOfferState,
+  BillingTerm,
 } from "@/types";
 import type {
   AngleMap,
@@ -1251,9 +1252,30 @@ export const paymentsApi = {
    * `PAYMENT_PLAN_NOT_PURCHASABLE` (downgrade blocked / plan has no price),
    * `PAYMENT_PROVIDER_ERROR`, or a 503 when `MOYASAR_SECRET_KEY` is unset
    * (fail-closed posture).
+   *
+   * `billingTerm` (yearly_and_extra_usage.md §3) is the TERM, never a price:
+   * `"yearly"` adds `billing_term: "yearly"` and the server prices the row from
+   * `yearly_checkout_price`. Monthly sends `{plan_id}` exactly as before. A
+   * running yearly term refuses anything but a higher yearly plan with 409
+   * `PAYMENT_YEARLY_ACTIVE` (Arabic detail).
    */
-  checkout: (planId: string) =>
-    api.post<PaymentCheckoutResponse>("/payments/checkout", { plan_id: planId }),
+  checkout: (planId: string, billingTerm: BillingTerm = "standard") =>
+    api.post<PaymentCheckoutResponse>(
+      "/payments/checkout",
+      billingTerm === "yearly"
+        ? { plan_id: planId, billing_term: "yearly" }
+        : { plan_id: planId },
+    ),
+
+  /**
+   * «سنوي» — this reader's yearly prices NOW (authed): per plan the price
+   * checkout would charge (the first-year offer while unused — once per person
+   * per plan — else the list price), whether a new yearly purchase would carry
+   * the 30-day full refund, and the extra points it grants. A plan missing from
+   * `plans` is not on sale yearly. Untyped on purpose: read it only through
+   * `normalizeYearlyPricing()`.
+   */
+  getYearly: () => api.get<unknown>("/payments/yearly"),
 
   /**
    * Sync our row against `GET /v1/payments/{id}` at Moyasar. Called from two

@@ -24,13 +24,19 @@ import {
   DOWNGRADE_NOTHING_NOW,
   DOWNGRADE_PRICE_CHANGED_FALLBACK,
   DOWNGRADE_PRICE_PROMISE,
+  YEARLY_TO_MONTHLY_CONFIRM_TITLE,
+  YEARLY_TO_MONTHLY_LABEL,
   downgradeConfirmSentence,
   downgradeNoMethodNote,
   downgradePricePhrase,
   errorCodeOf,
   isPriceChangedError,
+  monthlyOptionLabel,
   planChangeErrorMessage,
   scheduleDowngradeBody,
+  yearlyNoMethodNote,
+  yearlyToMonthlyConfirmSentence,
+  yearlyToMonthlyPickIntro,
 } from "@/components/Settings/plan-change-content";
 
 interface PlanChangeDialogProps {
@@ -53,6 +59,13 @@ interface PlanChangeDialogProps {
    * send the stale one again.
    */
   refreshing: boolean;
+  /**
+   * A YEARLY subscriber: the dialog is «التحويل إلى الشهري عند التجديد»
+   * (yearly_and_extra_usage.md §4). The options then include the current plan
+   * (same plan, monthly), every sentence names the monthly term, and the POST
+   * carries `billing_term: "standard"`. Same two steps, same price promise.
+   */
+  yearly?: boolean;
 }
 
 type Step = "pick" | "confirm";
@@ -92,6 +105,7 @@ export function PlanChangeDialog({
   options,
   blockedReason,
   refreshing,
+  yearly = false,
 }: PlanChangeDialogProps) {
   const schedule = useScheduleDowngrade();
   const { reset: resetSchedule } = schedule;
@@ -135,8 +149,9 @@ export function PlanChangeDialog({
 
   const handleConfirm = () => {
     if (!selected) return;
-    // Plan id + the price and offer months this sheet just showed.
-    schedule.mutate(scheduleDowngradeBody(selected), {
+    // Plan id + the price and offer months this sheet just showed (+ the
+    // monthly term, for a yearly subscriber).
+    schedule.mutate(scheduleDowngradeBody(selected, yearly), {
       onSuccess: () => onOpenChange(false),
     });
   };
@@ -151,7 +166,13 @@ export function PlanChangeDialog({
       <AlertDialogContent dir="rtl" lang="ar" data-testid="plan-change-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {onConfirmStep ? "تأكيد تغيير الباقة" : "تغيير الباقة"}
+            {yearly
+              ? onConfirmStep
+                ? YEARLY_TO_MONTHLY_CONFIRM_TITLE
+                : YEARLY_TO_MONTHLY_LABEL
+              : onConfirmStep
+                ? "تأكيد تغيير الباقة"
+                : "تغيير الباقة"}
           </AlertDialogTitle>
           <AlertDialogDescription asChild>
             {/* asChild + div: the body holds radio inputs and several lines —
@@ -162,7 +183,9 @@ export function PlanChangeDialog({
                   className="text-sm leading-relaxed text-foreground"
                   data-testid="plan-change-no-method"
                 >
-                  {downgradeNoMethodNote(termEndsAt)}
+                  {yearly
+                    ? yearlyNoMethodNote(termEndsAt)
+                    : downgradeNoMethodNote(termEndsAt)}
                 </span>
               ) : onConfirmStep && selected ? (
                 <>
@@ -170,11 +193,17 @@ export function PlanChangeDialog({
                     className="text-sm font-medium leading-relaxed text-foreground"
                     data-testid="plan-change-confirm-sentence"
                   >
-                    {downgradeConfirmSentence(
-                      currentPlanName,
-                      termEndsAt,
-                      selected,
-                    )}
+                    {yearly
+                      ? yearlyToMonthlyConfirmSentence(
+                          currentPlanName,
+                          termEndsAt,
+                          selected,
+                        )
+                      : downgradeConfirmSentence(
+                          currentPlanName,
+                          termEndsAt,
+                          selected,
+                        )}
                   </span>
                   {/* The quote moved since it was shown: the sentence above
                       is already the re-read price; this says why it differs. */}
@@ -210,9 +239,11 @@ export function PlanChangeDialog({
               ) : (
                 <>
                   <span className="text-sm leading-relaxed text-muted-foreground">
-                    {termEndsAt
-                      ? `اختر الباقة التي تنتقل إليها عند التجديد. تبقى باقة ${currentPlanName} كما هي حتى ${termEndsAt}.`
-                      : `اختر الباقة التي تنتقل إليها عند التجديد. تبقى باقة ${currentPlanName} كما هي حتى نهاية مدتها.`}
+                    {yearly
+                      ? yearlyToMonthlyPickIntro(currentPlanName, termEndsAt)
+                      : termEndsAt
+                        ? `اختر الباقة التي تنتقل إليها عند التجديد. تبقى باقة ${currentPlanName} كما هي حتى ${termEndsAt}.`
+                        : `اختر الباقة التي تنتقل إليها عند التجديد. تبقى باقة ${currentPlanName} كما هي حتى نهاية مدتها.`}
                   </span>
                   <div
                     role="radiogroup"
@@ -240,7 +271,9 @@ export function PlanChangeDialog({
                         />
                         <span className="flex flex-col gap-0.5">
                           <span className="text-sm font-medium text-foreground">
-                            باقة {option.name_ar}
+                            {yearly
+                              ? monthlyOptionLabel(option)
+                              : `باقة ${option.name_ar}`}
                           </span>
                           <span className="text-xs leading-relaxed text-muted-foreground">
                             {downgradePricePhrase(option)}
@@ -320,7 +353,7 @@ export function PlanChangeDialog({
                   {(schedule.isPending || (priceChanged && refreshing)) && (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   )}
-                  تأكيد التغيير
+                  {yearly ? "تأكيد التحويل" : "تأكيد التغيير"}
                 </AlertDialogAction>
               ) : (
                 <AlertDialogAction

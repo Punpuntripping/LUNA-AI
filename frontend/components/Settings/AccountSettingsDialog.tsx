@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, CreditCard, Loader2 } from "lucide-react";
 import {
@@ -41,6 +42,7 @@ import {
   useScheduleDowngrade,
   useSubscription,
   useWriteSubscription,
+  useYearlyAvailable,
 } from "@/hooks/use-payments";
 import type { CancelSubscriptionReason } from "@/types";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
@@ -50,20 +52,31 @@ import {
   DOWNGRADE_NO_METHOD_DISMISS,
   DOWNGRADE_PRICE_CHANGED_FALLBACK,
   DOWNGRADE_PRICE_PROMISE,
+  CANCEL_DROPS_TERM_SWITCH,
+  YEARLY_PLANS_HREF,
+  YEARLY_PLANS_LINK_LABEL,
+  YEARLY_TO_MONTHLY_LABEL,
   cancelDropsPendingSentence,
   cheapestDowngrade,
   downgradeBlockedReason,
   downgradeNoMethodNote,
   errorCodeOf,
   isPriceChangedError,
+  isYearlySubscription,
   pendingDowngradeSentence,
   pendingPricePhrase,
+  pendingTermSwitch,
+  pendingTermSwitchPricePhrase,
+  pendingTermSwitchSentence,
   planChangeErrorMessage,
   readDowngradeOptions,
   retentionButtonLabel,
   retentionOfferSentence,
   retentionTimingSentence,
   scheduleDowngradeBody,
+  yearlyNoMethodNote,
+  yearlyRetentionButtonLabel,
+  yearlyRetentionOfferSentence,
 } from "@/components/Settings/plan-change-content";
 
 // ── الاشتراك ─────────────────────────────────────────────────────────────────
@@ -562,12 +575,32 @@ export function AccountSettingsDialog({
   // Mid-retry the renewal is happening now, not on a future date — so the
   // banner drops the date rather than naming one already in the past.
   const renewsOn = inRenewalGrace ? null : termEndsAt;
+
+  // ── سنوي (yearly_and_extra_usage.md §4) ─────────────────────────────────────
+  // A yearly subscriber keeps the same plan id; the term is what differs. Their
+  // «تغيير الباقة» is «التحويل إلى الشهري عند التجديد» (same plan or a lower
+  // one, monthly), their upgrade is a HIGHER YEARLY plan (checkout refuses a
+  // monthly one with PAYMENT_YEARLY_ACTIVE), and a scheduled switch to monthly
+  // is `renewal_billing_term: "standard"` — with `pending_plan_id` only when
+  // the target is a lower plan.
+  const isYearly = isYearlySubscription(subscription);
+  // Test-accounts phase: the «عرض الباقات السنوية» link only for a reader the
+  // server sells yearly to (always, once YEARLY_PUBLIC).
+  const yearlyAvailable = useYearlyAvailable();
+  const termSwitch = pendingTermSwitch(subscription);
+  const termSwitchPrice =
+    subscription && termSwitch
+      ? pendingTermSwitchPricePhrase(subscription, downgradeOptions)
+      : null;
+  // Any change scheduled for the next renewal — a plan, a term, or both.
+  const hasPendingChange = Boolean(pendingPlanId || termSwitch);
+
   // Retention (cancel flow, reason «السعر مرتفع»): a user leaving because of
   // the price is offered the cheapest step down instead. Only while nothing is
   // pending — a pending switch is already on screen, and the cancel would clear
   // it anyway.
   const retentionOption =
-    !pendingPlanId && !inRenewalGrace
+    !hasPendingChange && !inRenewalGrace
       ? cheapestDowngrade(downgradeOptions)
       : null;
   const showRetention =
@@ -593,8 +626,9 @@ export function AccountSettingsDialog({
 
   const handleRetentionDowngrade = () => {
     if (!retentionOption) return;
-    // Plan id + the price and offer months the card just showed.
-    retentionDowngrade.mutate(scheduleDowngradeBody(retentionOption), {
+    // Plan id + the price and offer months the card just showed (+ the
+    // monthly term, for a yearly subscriber).
+    retentionDowngrade.mutate(scheduleDowngradeBody(retentionOption, isYearly), {
       onSuccess: () => {
         // The switch is scheduled, so nothing was cancelled: close the cancel
         // dialog; the settings dialog behind it now shows the pending banner.
@@ -650,6 +684,21 @@ export function AccountSettingsDialog({
     // A store plan renews through the store, never through a card stored
     // here. `cancellable` is already false for one; this says it outright.
     managingStore === null;
+
+  // «يتجدد تلقائياً في … بـ … ريال» for a yearly term that will renew AS
+  // yearly: renewal on, nothing scheduled, a card on file (or not known to be
+  // missing — the warning above owns that case), not mid-retry. The amount is
+  // the server's `yearly_renewal_price_sar` ONLY: null there means the plan is
+  // off sale yearly and the term lapses — the line then stays «تنتهي في».
+  const yearlyRenewalSar =
+    isYearly &&
+    !isCancelled &&
+    !hasPendingChange &&
+    !showMissingCard &&
+    !inRenewalGrace &&
+    managingStore === null
+      ? (subscription?.yearly_renewal_price_sar ?? null)
+      : null;
 
   return (
     <>
@@ -905,10 +954,24 @@ export function AccountSettingsDialog({
                     <>
                       <p className="text-sm font-medium text-foreground">
                         باقة {subscription.plan_name_ar ?? subscription.plan_id}
+                        {isYearly && (
+                          <span
+                            className="font-normal text-muted-foreground"
+                            data-testid="subscription-yearly"
+                          >
+                            {" "}
+                            · سنوي
+                          </span>
+                        )}
                       </p>
                       {termEndsAt && (
-                        <p className="text-sm text-muted-foreground">
-                          تنتهي في {termEndsAt}
+                        <p
+                          className="text-sm text-muted-foreground"
+                          data-testid="subscription-term-end"
+                        >
+                          {yearlyRenewalSar
+                            ? `يتجدد تلقائياً في ${termEndsAt} بـ ${formatSar(yearlyRenewalSar)} ريال`
+                            : `تنتهي في ${termEndsAt}`}
                         </p>
                       )}
                       {/* No pending-switch banner, no upgrade, no «تغيير
@@ -923,7 +986,7 @@ export function AccountSettingsDialog({
                               renewal runs (plan §4.1). Same primary tint as the
                               early-adopter note: information about their standing,
                               not an alarm. */}
-                          {pendingPlanName && (
+                          {(termSwitch || pendingPlanName) && (
                             <div
                               className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5"
                               data-testid="subscription-pending-downgrade"
@@ -932,12 +995,19 @@ export function AccountSettingsDialog({
                                 {/* The price is the stored promise, never null
                                     while a switch is pending; a payload missing it
                                     (defensive) gets the same sentence without a
-                                    price rather than a guessed one. */}
-                                {pendingDowngradeSentence(
-                                  pendingPlanName,
-                                  renewsOn,
-                                  pendingPrice,
-                                )}
+                                    price rather than a guessed one. A yearly →
+                                    monthly switch names the monthly term. */}
+                                {termSwitch
+                                  ? pendingTermSwitchSentence(
+                                      termSwitch.planName,
+                                      renewsOn,
+                                      termSwitchPrice,
+                                    )
+                                  : pendingDowngradeSentence(
+                                      pendingPlanName ?? "",
+                                      renewsOn,
+                                      pendingPrice,
+                                    )}
                               </p>
                               <Button
                                 variant="outline"
@@ -967,26 +1037,46 @@ export function AccountSettingsDialog({
                             </div>
                           )}
                           <div className="flex flex-wrap items-center gap-3">
-                            {upgradePlans.length > 0 && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setUpgradeOpen(true)}
-                                data-testid="subscription-upgrade-open"
-                              >
-                                ترقية الباقة
-                              </Button>
-                            )}
+                            {/* A yearly term upgrades only to a HIGHER YEARLY
+                                plan (checkout refuses a monthly one), so its
+                                upgrade is the yearly plans page — not the
+                                monthly picker below. */}
+                            {upgradePlans.length > 0 &&
+                              (isYearly ? (
+                                <Link
+                                  href={YEARLY_PLANS_HREF}
+                                  className={cn(
+                                    buttonVariants({
+                                      variant: "outline",
+                                      size: "sm",
+                                    }),
+                                  )}
+                                  data-testid="subscription-upgrade-yearly"
+                                >
+                                  ترقية الباقة
+                                </Link>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setUpgradeOpen(true)}
+                                  data-testid="subscription-upgrade-open"
+                                >
+                                  ترقية الباقة
+                                </Button>
+                              ))}
                             {/* Hidden while a switch is pending: the banner above
                                 owns it, and «تراجع» then «تغيير الباقة» re-picks. */}
-                            {downgradeOptions.length > 0 && !pendingPlanId && (
+                            {downgradeOptions.length > 0 && !hasPendingChange && (
                               <Button
                                 variant="outline"
                                 size="sm"
                                 onClick={() => setPlanChangeOpen(true)}
                                 data-testid="subscription-change-plan-open"
                               >
-                                تغيير الباقة
+                                {isYearly
+                                  ? YEARLY_TO_MONTHLY_LABEL
+                                  : "تغيير الباقة"}
                               </Button>
                             )}
                             {/* Subdued: cancelling is allowed, not encouraged, and
@@ -1005,6 +1095,19 @@ export function AccountSettingsDialog({
                               إلغاء الاشتراك
                             </Button>
                           </div>
+                          {/* Monthly subscribers: the way to the yearly plans
+                              (yearly §4). Buying yearly is a new purchase on
+                              /pay — the same plan stacks onto the running
+                              month, a higher one is credited. */}
+                          {!isYearly && yearlyAvailable && (
+                            <Link
+                              href={YEARLY_PLANS_HREF}
+                              className="w-fit text-sm font-medium text-primary underline-offset-4 hover:underline"
+                              data-testid="subscription-yearly-plans-link"
+                            >
+                              {YEARLY_PLANS_LINK_LABEL}
+                            </Link>
+                          )}
                         </>
                       )}
                     </>
@@ -1241,12 +1344,14 @@ export function AccountSettingsDialog({
                 {/* Cancel wins over a scheduled switch (plan §4.1): the server
                     clears it, so say so before the user confirms — otherwise
                     an undo of the cancel would silently not bring it back. */}
-                {pendingPlanName && (
+                {(termSwitch || pendingPlanName) && (
                   <span
                     className="text-sm text-muted-foreground"
                     data-testid="cancel-drops-pending-downgrade"
                   >
-                    {cancelDropsPendingSentence(pendingPlanName)}
+                    {termSwitch
+                      ? CANCEL_DROPS_TERM_SWITCH
+                      : cancelDropsPendingSentence(pendingPlanName ?? "")}
                   </span>
                 )}
 
@@ -1376,7 +1481,11 @@ export function AccountSettingsDialog({
                     className="flex flex-col gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5 text-sm leading-relaxed text-foreground"
                     data-testid="cancel-retention-no-method"
                   >
-                    <span>{downgradeNoMethodNote(termEndsAt)}</span>
+                    <span>
+                      {isYearly
+                        ? yearlyNoMethodNote(termEndsAt)
+                        : downgradeNoMethodNote(termEndsAt)}
+                    </span>
                     <Button
                       variant="outline"
                       size="sm"
@@ -1394,7 +1503,9 @@ export function AccountSettingsDialog({
                     data-testid="cancel-retention-downgrade"
                   >
                     <span className="font-medium">
-                      {retentionOfferSentence(retentionOption)}
+                      {isYearly
+                        ? yearlyRetentionOfferSentence(retentionOption)
+                        : retentionOfferSentence(retentionOption)}
                     </span>
                     <span className="text-muted-foreground">
                       {retentionTimingSentence(termEndsAt)}
@@ -1441,7 +1552,9 @@ export function AccountSettingsDialog({
                       {retentionDowngrade.isPending && (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       )}
-                      {retentionButtonLabel(retentionOption)}
+                      {isYearly
+                        ? yearlyRetentionButtonLabel(retentionOption)
+                        : retentionButtonLabel(retentionOption)}
                     </Button>
                     {showRetentionError && (
                       <span
@@ -1594,6 +1707,7 @@ export function AccountSettingsDialog({
           options={downgradeOptions}
           blockedReason={downgradeBlockedReason(subscription)}
           refreshing={subscriptionFetching}
+          yearly={isYearly}
         />
       )}
 

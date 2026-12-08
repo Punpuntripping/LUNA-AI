@@ -22,6 +22,7 @@ import {
   useRunningCount,
 } from "@/stores/chat-store";
 import { useMaxParallelRuns } from "@/hooks/use-usage";
+import { ExtraUsageNotice } from "@/components/chat/ExtraUsageNotice";
 import { useSidebarStore } from "@/stores/sidebar-store";
 import {
   DEMO_COMPOSER_CTA,
@@ -1346,6 +1347,10 @@ export function ChatInput({
           )}
         </p>
       )}
+
+      {/* «الاستخدام الإضافي» is paying for messages right now (yearly §4).
+          Renders nothing otherwise. */}
+      <ExtraUsageNotice className="mb-2" />
 
       <div className="relative flex items-end gap-2">
         <input

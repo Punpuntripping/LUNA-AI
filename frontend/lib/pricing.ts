@@ -1,4 +1,10 @@
-import type { EarlyAdopterCampaign } from "@/types";
+import type {
+  EarlyAdopterCampaign,
+  PaymentCheckoutResponse,
+  PaymentHistoryItem,
+  YearlyPlanQuote,
+  YearlyPricingResponse,
+} from "@/types";
 import { AR_NUM_LOCALE, toLatinDigits } from "@/lib/format/numerals";
 
 /**
@@ -128,6 +134,31 @@ export interface PricingPlan {
   features: string[];
   /** The visually emphasised "most popular" card. */
   highlighted?: boolean;
+  /**
+   * The yearly term («سنوي» on /pricing — .claude/plans/yearly_and_extra_usage.md
+   * §0 + §4). Absent ⇒ the plan is not sold yearly (basic). DISPLAY ONLY, like
+   * every price in this file: `plans.yearly_price_sar` /
+   * `plans.yearly_offer_price_sar` are what checkout charges, and a signed-in
+   * reader's cards are re-priced from `GET /payments/yearly`.
+   */
+  yearly?: YearlyPricing;
+}
+
+/**
+ * One plan's yearly display data. Raw wire-shaped strings (no grouping
+ * separator) so they parse with `Number()`; ALWAYS render through `formatSar`,
+ * which adds the separator («1,490.90»).
+ */
+export interface YearlyPricing {
+  /** Yearly LIST price — what every automatic yearly renewal charges. */
+  listSar: string;
+  /** First-year offer price — once per person per plan, then `listSar`. */
+  offerSar: string;
+  /**
+   * «الاستخدام الإضافي» granted with a NEW yearly subscription: the plan's
+   * weekly points ÷ 2, valid one year. Renewals grant nothing.
+   */
+  extraPoints: number;
 }
 
 export const PRICING_PLANS: PricingPlan[] = [
@@ -161,10 +192,15 @@ export const PRICING_PLANS: PricingPlan[] = [
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
     highlighted: true,
+    // Migration 239's launch switch. Same rule as `price`: a price migration
+    // and this block move as one.
+    yearly: { listSar: "990.90", offerSar: "790.90", extraPoints: 50 },
     features: [
       "100 نقطة استخدام أسبوعياً",
       "20 نقطة لكل جلسة (5 ساعات)",
       "150 صفحة استخراج نص شهرياً",
+      "بحث شامل",
+      "وكيل لتحليل المستندات",
       "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
@@ -180,7 +216,8 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
-    // Same five lines as pro, in the same order. Its library-unlock allowance
+    yearly: { listSar: "1490.90", offerSar: "1290.90", extraPoints: 125 },
+    // Same lines as pro, in the same order. Its library-unlock allowance
     // (500) and its single parallel run are deliberately NOT bullets: no other
     // card states either (max states parallel runs only because it has more
     // than one), and /learn/usage-limits carries the unlock numbers per plan.
@@ -188,6 +225,8 @@ export const PRICING_PLANS: PricingPlan[] = [
       "250 نقطة استخدام أسبوعياً",
       "50 نقطة لكل جلسة (5 ساعات)",
       "500 صفحة استخراج نص شهرياً",
+      "بحث شامل",
+      "وكيل لتحليل المستندات",
       "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
@@ -202,11 +241,14 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
+    yearly: { listSar: "1990.90", offerSar: "1790.90", extraPoints: 250 },
     features: [
       "500 نقطة استخدام أسبوعياً",
       "100 نقطة لكل جلسة (5 ساعات)",
       "1000 صفحة استخراج نص شهرياً",
       "حتى 5 محادثات متزامنة",
+      "بحث شامل",
+      "وكيل لتحليل المستندات",
       "تقارير الباحث ومسودات الكاتب كاملة مع مشاركتها وتصديرها",
       "الوصول الكامل للمكتبة القانونية",
     ],
@@ -638,6 +680,336 @@ export function resolvePlanPricing(
     promoMonths,
   };
 }
+
+// -----------------------------------------------
+// «سنوي» — the yearly term
+// (.claude/plans/yearly_and_extra_usage.md §0 + §3 + §4)
+// -----------------------------------------------
+//
+// Yearly is a BILLING TERM, not a plan: a yearly subscriber's `plan_id` stays
+// pro / pro_plus / max, so every entitlement surface keeps working untouched.
+// What changes is the price, the term (365 days), the renewal (at the yearly
+// LIST price), the refund (100 %, no fee, within 30 days of any yearly charge)
+// and one perk: «الاستخدام الإضافي», granted with each NEW yearly purchase.
+//
+// ⚠ THE SERVER DECIDES THE PRICE, exactly as for monthly. `PricingPlan.yearly`
+// is what an anonymous reader sees; a signed-in reader's cards are re-priced
+// from `GET /payments/yearly` (the offer is once per person per plan, so a
+// used offer must show the list price), and `/pay` renders only what the
+// checkout row says.
+
+/** How long after ANY yearly charge a full, no-fee refund stays available. */
+/**
+ * Is yearly PUBLIC on the web? `false` while it is sold to the test accounts
+ * only (backend `YEARLY_ENABLED` + `YEARLY_USERS`): the «شهري | سنوي» toggle,
+ * the yearly cards and the settings link then appear ONLY for a signed-in
+ * reader whose `GET /payments/yearly` names a plan on sale — never in the
+ * static HTML, never for an anonymous visitor. `true` at the public launch
+ * (with `YEARLY_USERS` emptied): both views are server-rendered again.
+ */
+export const YEARLY_PUBLIC = false;
+
+/** `GET /payments/yearly` names at least one plan on sale for this reader. */
+export function yearlyOnSale(
+  data: YearlyPricingResponse | null | undefined,
+): boolean {
+  return Boolean(data && Object.keys(data.plans ?? {}).length > 0);
+}
+
+export const YEARLY_REFUND_DAYS = 30;
+
+/** Cadence label beside a yearly price (the monthly cards say «شهرياً»). */
+export const YEARLY_PERIOD = "سنوياً";
+
+/** The receipts / settings label of a yearly payment or subscription. */
+export const YEARLY_LABEL = "اشتراك سنوي";
+
+/** A plan that IS sold yearly. */
+export type YearlyPricingPlan = PricingPlan & { yearly: YearlyPricing };
+
+/** The plans sold yearly, in catalog order. Basic is never yearly. */
+export const YEARLY_PRICING_PLANS: YearlyPricingPlan[] = PRICING_PLANS.filter(
+  (plan): plan is YearlyPricingPlan => plan.yearly !== undefined,
+);
+
+/**
+ * `?term=yearly` → "yearly"; anything else (absent, misspelt, a second value)
+ * → "standard". The default is the monthly view everywhere (§4).
+ */
+export function billingTermFromSearch(search: string): "standard" | "yearly" {
+  try {
+    return new URLSearchParams(search).get("term") === "yearly"
+      ? "yearly"
+      : "standard";
+  } catch {
+    return "standard";
+  }
+}
+
+/**
+ * The checkout route for a plan + term. Monthly stays `/pay/{plan}` — the
+ * exact URL every existing CTA, email and `?next=` already carries.
+ */
+export function checkoutPath(
+  planId: string,
+  term: "standard" | "yearly" = "standard",
+): string {
+  return term === "yearly" ? `/pay/${planId}?term=yearly` : `/pay/${planId}`;
+}
+
+/** A wire amount («790.90» or 790.9) → a finite positive number, or null. */
+function positiveMoney(value: unknown): number | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Coerce `GET /payments/yearly` into the typed shape, or null when the body is
+ * not an object at all (a proxy's HTML, a 204).
+ *
+ * A plan entry without two valid prices is DROPPED — the same as "not on sale",
+ * which is what the endpoint means by omitting a plan. `full_refund_available`
+ * is true only on an explicit `true`: promising a full refund the server will
+ * not honour is the failure that costs money, so anything else hides the line.
+ */
+export function normalizeYearlyPricing(
+  raw: unknown,
+): YearlyPricingResponse | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const body = raw as {
+    plans?: unknown;
+    full_refund_available?: unknown;
+    extra_points?: unknown;
+  };
+
+  const plans: Record<string, YearlyPlanQuote> = {};
+  if (body.plans && typeof body.plans === "object") {
+    for (const [planId, value] of Object.entries(
+      body.plans as Record<string, unknown>,
+    )) {
+      if (!value || typeof value !== "object") continue;
+      const entry = value as Record<string, unknown>;
+      const price = positiveMoney(entry.price_sar);
+      const list = positiveMoney(entry.list_sar);
+      if (price === null || list === null) continue;
+      plans[planId] = {
+        price_sar: String(entry.price_sar),
+        list_sar: String(entry.list_sar),
+        offer: entry.offer === true,
+      };
+    }
+  }
+
+  const extraPoints: Record<string, number> = {};
+  if (body.extra_points && typeof body.extra_points === "object") {
+    for (const [planId, value] of Object.entries(
+      body.extra_points as Record<string, unknown>,
+    )) {
+      const n = Number(value);
+      if (typeof value === "number" && Number.isFinite(n) && n > 0) {
+        extraPoints[planId] = n;
+      }
+    }
+  }
+
+  return {
+    plans,
+    full_refund_available: body.full_refund_available === true,
+    extra_points: extraPoints,
+  };
+}
+
+/** What one yearly card renders once the reader's own quote is applied. */
+export interface YearlyPricingView {
+  /** Headline price, formatted («790.90», «1,290.90»). */
+  price: string;
+  /** The struck-through list price — set only while the first-year offer applies. */
+  listPrice: string | null;
+  /** What every renewal charges (the yearly list price), formatted. */
+  renewsSar: string;
+  isOffer: boolean;
+  /**
+   * False ⇒ the signed-in read says this plan is not sold yearly right now
+   * (`GET /payments/yearly` omits it). The card then shows the list price and
+   * `YEARLY_UNAVAILABLE_NOTE` instead of the billing note.
+   */
+  available: boolean;
+  /** Small line under the price: the offer + renewal, or the term + renewal. */
+  billingNote: string;
+  /** «استرداد كامل خلال 30 يوماً», or null when the reader has used theirs. */
+  refundNote: string | null;
+}
+
+/** The card line when a signed-in read says the plan is not on sale yearly. */
+export const YEARLY_UNAVAILABLE_NOTE = "الاشتراك السنوي غير متاح حالياً لهذه الباقة";
+
+/** «استرداد كامل خلال 30 يوماً» — the yearly cards' refund line (§4). */
+export const YEARLY_FULL_REFUND_CARD_NOTE = `استرداد كامل خلال ${YEARLY_REFUND_DAYS} يوماً`;
+
+/**
+ * One resolution for every yearly card (/pricing and the landing teaser).
+ *
+ * `personal` = the signed-in reader's `GET /payments/yearly` answer, or
+ * null/undefined for an anonymous reader (and for a failed read). Anonymous
+ * cards show the catalog's first-year offer with the list price struck through
+ * (§4); a personal answer replaces both numbers with the server's and drops the
+ * offer once the reader has used it. Like `resolvePlanPricing`, an offer that
+ * is not strictly below the list price is not an offer.
+ *
+ * Null for a plan that is not sold yearly at all (basic).
+ */
+export function resolveYearlyPricing(
+  plan: PricingPlan,
+  personal?: YearlyPricingResponse | null,
+): YearlyPricingView | null {
+  const yearly = plan.yearly;
+  if (!yearly) return null;
+
+  const quote = personal ? personal.plans[plan.id] : undefined;
+  const available = !personal || quote !== undefined;
+
+  let price = Number(yearly.offerSar);
+  let list = Number(yearly.listSar);
+  let offer = true;
+  if (quote) {
+    price = Number(quote.price_sar);
+    list = Number(quote.list_sar);
+    offer = quote.offer;
+  } else if (!available) {
+    // Not on sale for this reader: never advertise a discount on it.
+    price = list;
+    offer = false;
+  }
+  const isOffer = offer && price < list;
+  const renewsSar = formatSar(list);
+
+  return {
+    price: formatSar(isOffer ? price : list),
+    listPrice: isOffer ? renewsSar : null,
+    renewsSar,
+    isOffer,
+    available,
+    billingNote: isOffer
+      ? `سعر العرض للسنة الأولى، ثم ${renewsSar} ريال سنوياً — يتجدد تلقائياً`
+      : "فترة الاشتراك سنة — يتجدد تلقائياً",
+    refundNote:
+      personal && !personal.full_refund_available
+        ? null
+        : YEARLY_FULL_REFUND_CARD_NOTE,
+  };
+}
+
+/**
+ * The yearly card's extra bullet (§4):
+ * «+ 50 نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو
+ * الحدّ الأسبوعي». The leading «+» is a neutral at the START of an RTL line, so
+ * it stays on the reading side (unlike «بلس» inside a name — see `nameAr`).
+ */
+export function yearlyExtraUsageFeature(points: number): string {
+  return `+ ${Math.round(points)} نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو الحدّ الأسبوعي`;
+}
+
+/** What `/pay` renders for a yearly checkout row. Every number is the server's. */
+export interface YearlyCheckoutView {
+  /** 365 unless the row says otherwise. */
+  termDays: number;
+  /** The yearly list price, formatted. */
+  listSar: string;
+  /** What the first automatic renewal charges, formatted. */
+  renewsSar: string;
+  /** True ⇒ this row is priced at the first-year offer. */
+  offer: boolean;
+  /**
+   * The first-year offer price BEFORE any upgrade credit, formatted — derived
+   * as amount due + credit, because the row carries the charge and the credit
+   * but not the offer itself. Null without an offer.
+   */
+  offerSar: string | null;
+  /** «اشتراك سنوي · سعر العرض للسنة الأولى» — the line under the page title. */
+  headerNote: string;
+  /** «فترة الاشتراك سنة (365 يوماً)». */
+  termLine: string;
+  /** «يتجدد تلقائياً بعد سنة بـ 990.90 ريال». */
+  renewLine: string;
+}
+
+/**
+ * The yearly order summary on `/pay`, or null when the row is not yearly.
+ *
+ * ⚠ CONSENT LAYOUT. The hashed recurring disclosure (v2) deliberately carries
+ * no amount and no cadence — the PAGE discloses them, directly above it
+ * (`payment_method_service.recurring_disclosure_ar`). For a yearly row that is
+ * `termLine` + `renewLine`, which `/pay` renders as the last lines of the order
+ * summary, immediately above the disclosure. Move them and the disclosure
+ * stops disclosing.
+ */
+export function yearlyCheckoutView(
+  session: PaymentCheckoutResponse | null | undefined,
+): YearlyCheckoutView | null {
+  if (!session || session.billing_term !== "yearly" || !session.yearly) {
+    return null;
+  }
+  const yearly = session.yearly;
+  const list = positiveMoney(yearly.list_sar);
+  const renews = positiveMoney(yearly.renews_sar) ?? list;
+  if (list === null || renews === null) return null;
+
+  const days = session.term_days;
+  const termDays =
+    typeof days === "number" && Number.isInteger(days) && days > 0 ? days : 365;
+
+  const creditHalalas = Math.max(
+    0,
+    Math.round((Number(session.credit_sar) || 0) * 100),
+  );
+  const priceHalalas = session.amount_halalas + creditHalalas;
+  const offer = yearly.offer === true && priceHalalas < Math.round(list * 100);
+  const renewsSar = formatSar(renews);
+
+  return {
+    termDays,
+    listSar: formatSar(list),
+    renewsSar,
+    offer,
+    offerSar: offer ? formatHalalas(priceHalalas) : null,
+    headerNote: offer ? `${YEARLY_LABEL} · سعر العرض للسنة الأولى` : YEARLY_LABEL,
+    termLine: `فترة الاشتراك سنة (${termDays} يوماً)`,
+    renewLine: `يتجدد تلقائياً بعد سنة بـ ${renewsSar} ريال`,
+  };
+}
+
+/**
+ * The receipts row is a full, no-fee refund — the server quoted a fee of
+ * exactly 0 and the whole amount back (a yearly `full_30d` row inside its 30
+ * days). Decided from the QUOTE, never from `refund_policy` alone: a second new
+ * yearly purchase after a used full refund carries the standard 24 h + fee
+ * rule, and only the server knows which applies.
+ */
+export function isFullRefundQuote(item: PaymentHistoryItem): boolean {
+  if (item.refund_quote_fee_sar == null || item.refund_quote_amount_sar == null) {
+    return false;
+  }
+  const fee = Number(item.refund_quote_fee_sar);
+  const back = Number(item.refund_quote_amount_sar);
+  const paid = Number(item.amount_sar);
+  return (
+    Number.isFinite(fee) &&
+    fee === 0 &&
+    Number.isFinite(back) &&
+    back > 0 &&
+    back === paid
+  );
+}
+
+/**
+ * Shown in سجل المدفوعات under the standard refund note, only while a yearly
+ * `full_30d` row is listed — it is refund copy, so it lives at the refund
+ * action like `REFUND_POLICY_NOTE`. «المؤهّلة»: a second new yearly purchase
+ * after a used full refund falls back to the standard rule.
+ */
+export const YEARLY_REFUND_POLICY_NOTE = `للدفعات السنوية المؤهّلة: استرداد كامل دون أي رسوم خلال ${YEARLY_REFUND_DAYS} يوماً من الدفع.`;
 
 // -----------------------------------------------
 // Phase E — the copy that must appear before purchase

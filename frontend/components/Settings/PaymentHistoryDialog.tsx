@@ -28,12 +28,18 @@ import {
   REFUND_FEE_SAR,
   REFUND_POLICY_NOTE,
   REFUND_WINDOW_HOURS,
+  YEARLY_LABEL,
+  YEARLY_REFUND_DAYS,
+  YEARLY_REFUND_POLICY_NOTE,
   formatFeeSar,
   formatSar,
+  isFullRefundQuote,
 } from "@/lib/pricing";
 import type { PaymentHistoryItem, PaymentStatus } from "@/types";
 
 const REFUND_WINDOW_MS = REFUND_WINDOW_HOURS * 60 * 60 * 1000;
+/** Fallback window of a yearly `full_30d` row when the server sends no flag. */
+const YEARLY_REFUND_WINDOW_MS = YEARLY_REFUND_DAYS * 24 * 60 * 60 * 1000;
 
 const DATE_FORMAT = new Intl.DateTimeFormat(AR_DATE_LOCALE, {
   year: "numeric",
@@ -48,6 +54,28 @@ function formatDate(iso: string | null | undefined): string {
   const at = Date.parse(iso);
   if (Number.isNaN(at)) return "—";
   return DATE_FORMAT.format(new Date(at));
+}
+
+/**
+ * The full-refund deadline — a moment, so with the time (the server refuses a
+ * minute late), and pinned to the Gregorian calendar: `ar-SA` may resolve to
+ * Umm al-Qura, and a Hijri deadline reads as a different date than the one
+ * the receipt was stamped with.
+ */
+const DEADLINE_FORMAT = new Intl.DateTimeFormat(AR_DATE_LOCALE, {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  calendar: "gregory",
+});
+
+function formatDeadline(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return null;
+  return DEADLINE_FORMAT.format(new Date(at));
 }
 
 /** Arabic label + tone per status. `initiated` is a checkout the user never
@@ -76,7 +104,9 @@ function isRefundable(item: PaymentHistoryItem): boolean {
   if (item.status !== "paid" || !item.paid_at) return false;
   const paidAt = Date.parse(item.paid_at);
   if (Number.isNaN(paidAt)) return false;
-  return Date.now() - paidAt <= REFUND_WINDOW_MS;
+  const windowMs =
+    item.refund_policy === "full_30d" ? YEARLY_REFUND_WINDOW_MS : REFUND_WINDOW_MS;
+  return Date.now() - paidAt <= windowMs;
 }
 
 interface PaymentRowProps {
@@ -91,12 +121,29 @@ function PaymentRow({ item, onRefund, refundingId }: PaymentRowProps) {
   const credit = Number(item.upgrade_credit_sar ?? 0);
   const refundable = isRefundable(item);
   const isRefunding = refundingId === item.payment_id;
+  // Yearly 30-day full refund, as the SERVER quoted it (fee exactly 0, the
+  // whole amount back). Says its own deadline; the 24h + fee note does not
+  // apply to this row.
+  const fullRefund = refundable && isFullRefundQuote(item);
+  const fullRefundDeadline = fullRefund
+    ? formatDeadline(item.refund_deadline)
+    : null;
+  const refundFee = Number(item.refund_fee_sar ?? 0);
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
       <div className="flex items-baseline justify-between gap-3">
         <span className="text-sm font-medium text-foreground">
           باقة {item.plan_name_ar ?? item.plan_id}
+          {item.billing_term === "yearly" && (
+            <span
+              className="font-normal text-muted-foreground"
+              data-testid={`payment-yearly-${item.payment_id}`}
+            >
+              {" "}
+              · {YEARLY_LABEL}
+            </span>
+          )}
         </span>
         <span className="flex items-center gap-1 text-sm font-semibold tabular-nums text-foreground">
           {formatSar(item.amount_sar)}
@@ -122,9 +169,22 @@ function PaymentRow({ item, onRefund, refundingId }: PaymentRowProps) {
       {item.status === "refunded" && item.refunded_amount_sar != null && (
         <p className="text-xs text-muted-foreground">
           أُعيد إليك {formatSar(item.refunded_amount_sar)} ريال
-          {item.refund_fee_sar != null
+          {/* A full refund kept nothing — «رسوم معالجة 0 ريال» would read as
+              a fee that might have been charged. */}
+          {item.refund_fee_sar != null && refundFee > 0
             ? ` · رسوم معالجة ${formatFeeSar(item.refund_fee_sar)} ريال`
             : ""}
+        </p>
+      )}
+
+      {fullRefund && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid={`payment-full-refund-${item.payment_id}`}
+        >
+          {fullRefundDeadline
+            ? `استرداد كامل دون رسوم متاح حتى ${fullRefundDeadline}`
+            : "استرداد كامل دون رسوم"}
         </p>
       )}
 
@@ -179,6 +239,11 @@ export function PaymentHistoryDialog({
   const [refundError, setRefundError] = useState<string | null>(null);
 
   const payments = data?.payments ?? [];
+  // The yearly refund rule is stated only when a yearly full-refund row is
+  // actually listed — refund copy stays at the refund action (owner 2026-08-04).
+  const hasYearlyFullRefundRow = payments.some(
+    (item) => item.refund_policy === "full_30d",
+  );
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -221,12 +286,13 @@ export function PaymentHistoryDialog({
         gross,
         net: Number(confirming.refund_quote_amount_sar),
         fee: Number(confirming.refund_quote_fee_sar ?? 0),
+        full: isFullRefundQuote(confirming),
       };
     }
     // No quote (older row / server without the field): fall back to the
     // margin-only figure rather than blocking the refund outright.
     const net = Math.max(0, gross - REFUND_FEE_SAR);
-    return { gross, net, fee: REFUND_FEE_SAR };
+    return { gross, net, fee: REFUND_FEE_SAR, full: false };
   }, [confirming]);
 
   const body = (() => {
@@ -291,6 +357,14 @@ export function PaymentHistoryDialog({
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
             {REFUND_POLICY_NOTE}
           </p>
+          {hasYearlyFullRefundRow && (
+            <p
+              className="text-xs leading-relaxed text-muted-foreground"
+              data-testid="payment-yearly-refund-note"
+            >
+              {YEARLY_REFUND_POLICY_NOTE}
+            </p>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -308,19 +382,38 @@ export function PaymentHistoryDialog({
             <AlertDialogTitle>تأكيد طلب الاسترداد</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="flex flex-col gap-2 text-start">
-                {refundMath && (
-                  <span
-                    className="text-sm font-medium text-foreground"
-                    data-testid="refund-arithmetic"
-                  >
-                    سيُعاد إليك {formatSar(refundMath.net)} من أصل{" "}
-                    {formatSar(refundMath.gross)} · رسوم معالجة{" "}
-                    {formatFeeSar(refundMath.fee)} ريال
-                  </span>
-                )}
+                {refundMath &&
+                  (refundMath.full ? (
+                    // The yearly 30-day refund: the whole amount, no fee line
+                    // at all (a «رسوم معالجة 0» line invites the question).
+                    <span
+                      className="text-sm font-medium text-foreground"
+                      data-testid="refund-arithmetic"
+                    >
+                      سيُعاد إليك المبلغ كاملاً: {formatSar(refundMath.net)}{" "}
+                      ريال
+                    </span>
+                  ) : (
+                    <span
+                      className="text-sm font-medium text-foreground"
+                      data-testid="refund-arithmetic"
+                    >
+                      سيُعاد إليك {formatSar(refundMath.net)} من أصل{" "}
+                      {formatSar(refundMath.gross)} · رسوم معالجة{" "}
+                      {formatFeeSar(refundMath.fee)} ريال
+                    </span>
+                  ))}
                 <span className="text-sm text-muted-foreground">
                   سيتم إلغاء اشتراكك الحالي فور تنفيذ الاسترداد.
                 </span>
+                {/* Refunding a yearly purchase voids the extra usage it
+                    granted (§3). Worded for "any", because a renewal granted
+                    none and the receipt cannot tell which this is. */}
+                {confirming?.billing_term === "yearly" && (
+                  <span className="text-sm text-muted-foreground">
+                    كما يُلغى أي استخدام إضافي مُنح مع هذه الدفعة.
+                  </span>
+                )}
                 {refundError && (
                   <span
                     className="text-sm text-destructive"

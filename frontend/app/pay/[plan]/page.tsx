@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Smartphone,
 } from "lucide-react";
-import type { AppStore } from "@/lib/contracts";
+import type { AppStore, ErrorCode } from "@/lib/contracts";
 import { paymentsApi } from "@/lib/api";
 import { flushAnalytics, track } from "@/lib/analytics/client";
 import {
@@ -21,10 +21,13 @@ import {
 } from "@/lib/moyasar";
 import {
   PAYMENT_TRUST_NOTE,
+  YEARLY_LABEL,
+  billingTermFromSearch,
   findPricingPlan,
   formatHalalas,
   formatSar,
   promoBillingNoteFor,
+  yearlyCheckoutView,
 } from "@/lib/pricing";
 import {
   STORE_NAMES,
@@ -32,6 +35,7 @@ import {
   storeManagingPlan,
 } from "@/lib/store-billing";
 import { useCheckout, useSubscriptionState } from "@/hooks/use-payments";
+import type { BillingTerm } from "@/types";
 import { Button } from "@/components/ui/button";
 import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
@@ -64,7 +68,19 @@ import {
  *
  * The two confirmation paths (this redirect, and the server-to-server webhook)
  * are independent and both idempotent. Neither alone is sufficient.
+ *
+ * «سنوي» — `/pay/{plan}?term=yearly` (yearly_and_extra_usage.md §4). The query
+ * only decides what step 1 ASKS for (`billing_term: "yearly"`); everything on
+ * screen comes from the row the server answers with (`yearlyCheckoutView`). A
+ * row that comes back NOT yearly (an older backend ignoring the field) is
+ * never sold as one: the page refuses to mount the form rather than charge a
+ * month under a yearly heading. A running yearly term answers anything but a
+ * higher yearly plan with 409 `PAYMENT_YEARLY_ACTIVE`, whose Arabic detail is
+ * the error text.
  */
+/** 409 from checkout while a yearly term runs (yearly_and_extra_usage.md §3). */
+const PAYMENT_YEARLY_ACTIVE: ErrorCode = "PAYMENT_YEARLY_ACTIVE";
+
 // Next.js App Router requires a default export for page files.
 // eslint-disable-next-line import/no-default-export
 export default function PayPlanPage() {
@@ -74,6 +90,22 @@ export default function PayPlanPage() {
 
   const checkout = useCheckout();
   const { mutate: startCheckout, data: session } = checkout;
+
+  // `?term=yearly`, read once after mount — the idiom of /pay/callback (no
+  // useSearchParams, no Suspense bail-out). Step 1 waits for it: the checkout
+  // fires exactly once and must ask for the right term the first time.
+  const [term, setTerm] = useState<BillingTerm | null>(null);
+  useEffect(() => {
+    setTerm(billingTermFromSearch(window.location.search));
+  }, []);
+  const requestedYearly = term === "yearly";
+  // Yearly is sold for pro / pro_plus / max only (the catalog's `yearly`
+  // block). Basic with `?term=yearly` still asks the server, which refuses it
+  // in Arabic — the page never invents its own refusal.
+  const yearlyView = yearlyCheckoutView(session);
+  // The server answered with a row that is NOT yearly although yearly was
+  // asked for: do not sell it under this URL.
+  const termMismatch = Boolean(requestedYearly && session && !yearlyView);
 
   // A plan billed by the App Store / Google Play (mobile Phase 4b): this page
   // sells nothing and shows a notice instead. Either signal is enough:
@@ -120,15 +152,15 @@ export default function PayPlanPage() {
   // names a store. If a fresh read clears that, this effect runs again and
   // opens the checkout then.
   useEffect(() => {
-    if (!plan || startedRef.current || managingStore) return;
+    if (!plan || term === null || startedRef.current || managingStore) return;
     startedRef.current = true;
-    startCheckout(plan.id);
-  }, [plan, startCheckout, managingStore]);
+    startCheckout({ planId: plan.id, billingTerm: term });
+  }, [plan, term, startCheckout, managingStore]);
 
   // Steps 2–4 — mount the form once the server has answered. Never for a
   // store-managed plan: the notice below replaces the form's mount node.
   useEffect(() => {
-    if (!session || mountedRef.current || storeManaged) return;
+    if (!session || mountedRef.current || storeManaged || termMismatch) return;
     mountedRef.current = true;
 
     let cancelled = false;
@@ -315,7 +347,7 @@ export default function PayPlanPage() {
     return () => {
       cancelled = true;
     };
-  }, [session, requiresConsent, storeManaged]);
+  }, [session, requiresConsent, storeManaged, termMismatch]);
 
   if (!plan) {
     return (
@@ -362,13 +394,19 @@ export default function PayPlanPage() {
   // `offer_sar`/`offer_months` keys and falls back to the legacy first-month
   // keys of an older backend; a partial block is ignored rather than
   // half-rendered.
-  const introOfferTerms = parseOfferTerms(session?.intro_offer);
+  // A yearly row carries no promo / intro (the server never stamps one on it);
+  // ignored outright so a stray block cannot put a monthly schedule under a
+  // yearly price.
+  const introOfferTerms = yearlyView
+    ? null
+    : parseOfferTerms(session?.intro_offer);
   // Any other promotional quote (any plan, any price tier). Same rows, same
   // wording, via the same normalised terms. The profession offer wins when
   // both arrive — it is the more specific explanation of the same number.
-  const promoTerms = introOfferTerms
-    ? null
-    : termsFromCheckoutPromo(session?.promo);
+  const promoTerms =
+    introOfferTerms || yearlyView
+      ? null
+      : termsFromCheckoutPromo(session?.promo);
   const offerTerms = introOfferTerms ?? promoTerms;
   // Basic's offer is one payment and nothing after it, so the schedule rows
   // («بعد 30 يوماً، ثم كل 30 يوماً») would describe a renewal that does not exist.
@@ -377,11 +415,15 @@ export default function PayPlanPage() {
   // keeps the 24h refund unless the server says otherwise.
   const nonRefundable = Boolean(session?.non_refundable || introOfferTerms);
 
-  const headerNote = introOfferTerms
-    ? INTRO_OFFER_COPY.billingNote(introOfferTerms)
-    : promoTerms
-      ? promoBillingNoteFor(plan, promoTerms.offer_months)
-      : plan.billingNote;
+  const headerNote = yearlyView
+    ? yearlyView.headerNote
+    : requestedYearly
+      ? YEARLY_LABEL
+      : introOfferTerms
+        ? INTRO_OFFER_COPY.billingNote(introOfferTerms)
+        : promoTerms
+          ? promoBillingNoteFor(plan, promoTerms.offer_months)
+          : plan.billingNote;
 
   return (
     <div className="flex flex-col gap-8" data-testid="pay-page">
@@ -396,28 +438,67 @@ export default function PayPlanPage() {
           amount is what gets the visual weight — the catalog price is context,
           the number on the card is what the user is agreeing to. */}
       <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5">
-        <div className="flex items-baseline justify-between gap-3">
-          <span className="text-sm text-muted-foreground">سعر الباقة</span>
-          <span
-            className={
-              offerTerms
-                ? "flex items-center gap-1 text-sm tabular-nums text-muted-foreground"
-                : "flex items-center gap-1 text-sm tabular-nums text-foreground"
-            }
-          >
-            {offerTerms ? (
-              <>
-                <span className="sr-only">بدلاً من</span>
-                <span className="line-through">
-                  {formatSar(offerTerms.list_sar)}
+        {yearlyView ? (
+          <>
+            {/* Yearly: the list price (struck while the first-year offer
+                applies) and the offer, both from the row. */}
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm text-muted-foreground">
+                سعر الاشتراك السنوي
+              </span>
+              <span
+                className={
+                  yearlyView.offer
+                    ? "flex items-center gap-1 text-sm tabular-nums text-muted-foreground"
+                    : "flex items-center gap-1 text-sm tabular-nums text-foreground"
+                }
+              >
+                {yearlyView.offer && <span className="sr-only">بدلاً من</span>}
+                <span className={yearlyView.offer ? "line-through" : undefined}>
+                  {yearlyView.listSar}
                 </span>
-              </>
-            ) : (
-              plan.price
+                <RiyalSymbol className="h-3.5 w-auto" />
+              </span>
+            </div>
+            {yearlyView.offer && yearlyView.offerSar && (
+              <div
+                className="flex items-baseline justify-between gap-3"
+                data-testid="pay-yearly-offer-price"
+              >
+                <span className="text-sm font-medium text-primary">
+                  سعر العرض للسنة الأولى
+                </span>
+                <span className="flex items-center gap-1 text-sm font-medium tabular-nums text-primary">
+                  {yearlyView.offerSar}
+                  <RiyalSymbol className="h-3.5 w-auto" />
+                </span>
+              </div>
             )}
-            <RiyalSymbol className="h-3.5 w-auto" />
-          </span>
-        </div>
+          </>
+        ) : (
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-sm text-muted-foreground">سعر الباقة</span>
+            <span
+              className={
+                offerTerms
+                  ? "flex items-center gap-1 text-sm tabular-nums text-muted-foreground"
+                  : "flex items-center gap-1 text-sm tabular-nums text-foreground"
+              }
+            >
+              {offerTerms ? (
+                <>
+                  <span className="sr-only">بدلاً من</span>
+                  <span className="line-through">
+                    {formatSar(offerTerms.list_sar)}
+                  </span>
+                </>
+              ) : (
+                plan.price
+              )}
+              <RiyalSymbol className="h-3.5 w-auto" />
+            </span>
+          </div>
+        )}
 
         {offerTerms && (
           <div
@@ -518,7 +599,52 @@ export default function PayPlanPage() {
               : INTRO_OFFER_COPY.nonRefundable}
           </p>
         )}
+
+        {/* ⚠ THE CONSENT LAYOUT — keep these two lines LAST in the summary.
+            The renewal disclosure below is hashed verbatim and deliberately
+            states no amount and no cadence; the page states them, directly
+            above it (payment_method_service.recurring_disclosure_ar). For a
+            yearly row that is the term and the renewal amount. The offer's
+            conditions link sits above them, with the offer. */}
+        {yearlyView && (
+          <div
+            className="flex flex-col gap-1.5 border-t border-border pt-3"
+            data-testid="pay-yearly-term"
+          >
+            {yearlyView.offer && <PromoTermsLink className="mb-1 w-fit" />}
+            <p className="text-sm text-foreground">{yearlyView.termLine}</p>
+            <p
+              className="text-sm text-foreground"
+              data-testid="pay-yearly-renewal"
+            >
+              {yearlyView.renewLine}
+            </p>
+          </div>
+        )}
       </section>
+
+      {/* Yearly was asked for but the row is not yearly (an older backend
+          ignored `billing_term`): no form, no charge under this heading. */}
+      {termMismatch && (
+        <div
+          className="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
+          data-testid="pay-yearly-unavailable"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <div className="flex flex-col gap-2">
+            <p className="text-sm text-destructive">
+              الاشتراك السنوي غير متاح حالياً. حاول لاحقاً أو اختر الاشتراك
+              الشهري.
+            </p>
+            <Link
+              href="/pricing"
+              className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+            >
+              العودة إلى الباقات
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Checkout failed to open — the server's Arabic message is the primary
           text; the fallbacks below only cover a body we could not parse. */}
@@ -535,17 +661,26 @@ export default function PayPlanPage() {
                   ? "الدفع غير متاح حالياً. حاول مرة أخرى بعد قليل."
                   : "تعذّر بدء عملية الدفع. حاول مرة أخرى.")}
             </p>
+            {/* A running yearly term (409 PAYMENT_YEARLY_ACTIVE): the detail
+                above says only a HIGHER yearly plan can be bought now, so the
+                way out is the yearly plans, not the monthly ones. */}
             <Link
-              href="/pricing"
+              href={
+                checkout.error?.code === PAYMENT_YEARLY_ACTIVE
+                  ? "/pricing?term=yearly"
+                  : "/pricing"
+              }
               className="text-xs font-medium text-primary underline-offset-4 hover:underline"
             >
-              العودة إلى الباقات
+              {checkout.error?.code === PAYMENT_YEARLY_ACTIVE
+                ? "عرض الباقات السنوية"
+                : "العودة إلى الباقات"}
             </Link>
           </div>
         </div>
       )}
 
-      {checkout.isPending && (
+      {(checkout.isPending || term === null) && (
         <div className="flex items-center justify-center gap-3 py-10">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           <span className="text-sm text-muted-foreground">
@@ -558,7 +693,7 @@ export default function PayPlanPage() {
           Still ABOVE the card fields: the disclosure has to be readable before
           a card is entered for completing the purchase to mean anything as
           consent. Rendered verbatim; never composed here. */}
-      {session && requiresConsent && disclosure && (
+      {session && !termMismatch && requiresConsent && disclosure && (
         <p
           className="flex items-start gap-2 text-sm leading-relaxed text-muted-foreground"
           data-testid="recurring-consent-disclosure"
@@ -572,7 +707,7 @@ export default function PayPlanPage() {
           for the whole visit — re-rendering it away would drop the live form,
           so never make this subtree conditional on anything that changes
           mid-visit. A remounted form is a dead form. */}
-      {session && (
+      {session && !termMismatch && (
         <section className="flex flex-col gap-4">
           {formLoading && (
             <div className="flex items-center justify-center gap-3 py-6">

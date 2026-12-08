@@ -18,6 +18,7 @@ import type {
   SSEQuotaExceeded,
   TemplateUsed,
 } from "@/types";
+import type { ExtraUsageNotice } from "@/lib/extra-usage";
 
 const DEFAULT_SPLIT_RATIO = 50;
 const SPLIT_RATIO_KEY = "luna.workspace.splitRatio";
@@ -476,6 +477,16 @@ interface ChatState {
    * persistence, no DB column; ``reset()`` (user switch) clears it.
    */
   deepSearchSummaries: Record<string, DeepSearchSummary>;
+  /**
+   * «الاستخدام الإضافي» is paying for this user's messages right now
+   * (yearly_and_extra_usage.md §4) — the composer notice. ACCOUNT-level, not
+   * per conversation: a used-up window is the user's, whichever thread they
+   * type in. Set by the SSE `extra_usage` event and by `usage.extra.active` on
+   * load; cleared when the binding window resets, when a later usage report
+   * says inactive, and by a points refusal (the balance could not cover it).
+   * See `components/chat/ExtraUsageNotice.tsx`.
+   */
+  extraUsage: ExtraUsageNotice | null;
 
   /**
    * Claim ``conversationId`` for a new send and return its ``sendId``. A send
@@ -621,6 +632,7 @@ interface ChatState {
   startReconnect: (conversationId: string, attempts: number) => void;
   resetReconnect: (conversationId: string) => void;
   setNotice: (conversationId: string, notice: ChatNotice | null) => void;
+  setExtraUsage: (notice: ExtraUsageNotice | null) => void;
   /**
    * Fold an ``agent_progress`` SSE event into the live slice. Creates the
    * slice (stamping ``startedAt``) on the first event of a run. Counts are
@@ -738,6 +750,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   maxReconnectAttempts: 5,
   noticeByConversation: {},
   deepSearchSummaries: {},
+  extraUsage: null,
 
   beginSend: (conversationId) => {
     // Supersede ONLY this conversation's previous send. Other conversations'
@@ -1274,6 +1287,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           : { ...state.noticeByConversation, [conversationId]: notice },
     })),
 
+  setExtraUsage: (notice) => set({ extraUsage: notice }),
+
   setDeepSearchProgress: (conversationId, event) =>
     set((state) => {
       const stream = state.streams[conversationId];
@@ -1435,6 +1450,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       maxReconnectAttempts: 5,
       noticeByConversation: {},
       deepSearchSummaries: {},
+      extraUsage: null,
     });
   },
 }));

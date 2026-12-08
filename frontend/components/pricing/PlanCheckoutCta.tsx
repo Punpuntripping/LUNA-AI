@@ -4,11 +4,19 @@ import Link from "next/link";
 import { useAuthStore } from "@/stores/auth-store";
 import { buttonVariants } from "@/components/ui/button";
 import { loginHref } from "@/lib/safe-next";
+import { checkoutPath } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
+import type { BillingTerm } from "@/types";
 
 interface PlanCheckoutCtaProps {
   /** `plans.plan_id` — the /pay route segment. */
   planId: string;
+  /**
+   * `yearly` → `/pay/{plan}?term=yearly` (yearly_and_extra_usage.md §4). The
+   * query survives the signed-out detour: `safeNext` matches the PATH only and
+   * keeps the query string, so signing up resumes the YEARLY checkout.
+   */
+  term?: BillingTerm;
   highlighted?: boolean;
   label?: string;
   /** Side effect on click (analytics) — navigation is still the link's. */
@@ -34,6 +42,7 @@ interface PlanCheckoutCtaProps {
  */
 export function PlanCheckoutCta({
   planId,
+  term = "standard",
   highlighted,
   label = "اشترك الآن",
   onClick,
@@ -41,7 +50,7 @@ export function PlanCheckoutCta({
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const isLoading = useAuthStore((s) => s.isLoading);
 
-  const target = `/pay/${planId}`;
+  const target = checkoutPath(planId, term);
   const href =
     !isLoading && isAuthenticated
       ? target
@@ -54,7 +63,9 @@ export function PlanCheckoutCta({
         buttonVariants({ variant: highlighted ? "default" : "outline" }),
         "w-full font-semibold",
       )}
-      data-testid={`pricing-cta-${planId}`}
+      data-testid={
+        term === "yearly" ? `pricing-cta-${planId}-yearly` : `pricing-cta-${planId}`
+      }
       onClick={onClick}
     >
       {label}

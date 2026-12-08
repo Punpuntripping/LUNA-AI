@@ -10,6 +10,7 @@ export type { User, AuthTokens, AuthResponse } from "@/lib/contracts";
 // live in the shared contracts folder (mobile Phase 2); each section below
 // re-exports its names in place. These are the ones this file uses itself.
 import type {
+  BillingTerm,
   ConversationSummary,
   DemoKey,
   ManagedBy,
@@ -343,6 +344,7 @@ export type {
   SSEParallelLimit,
   SSEDeepSearchGated,
   SSEPaidFeatureGated,
+  SSEExtraUsage,
 } from "@/lib/contracts";
 
 /** One progress bar in the Settings → حدود الاستخدام dialog.
@@ -401,6 +403,41 @@ export interface UsageReport {
    * `maxParallelRuns()` (hooks/use-usage.ts), which defaults to 1.
    */
   max_parallel_runs?: number;
+  /**
+   * «الاستخدام الإضافي» — the yearly subscriber's extra balance
+   * (`.claude/plans/yearly_and_extra_usage.md` §3). `null` = no active grant
+   * (every monthly subscriber, every free user); the dialog then shows no
+   * third bar. Optional so a backend that predates the field reads as `null`.
+   */
+  extra?: UsageExtra | null;
+}
+
+/**
+ * `UsageReport.extra`. Points (1 USD = 100), possibly fractional. The balance is
+ * derived server-side from grants (each valid one year) minus the spend of the
+ * messages admitted on it — never a stored counter.
+ */
+export interface UsageExtra {
+  /** Σ points of the grants active now. */
+  granted_points: number;
+  /** What is left of them (≥ 0). */
+  remaining_points: number;
+  /** The earliest expiry among the grants still holding points; null when none. */
+  expires_at: string | null;
+  /**
+   * An ord window (session / weekly) is at or over its limit AND
+   * `remaining_points > 0` — i.e. messages are being paid from this balance
+   * right now. Drives the composer notice on load.
+   */
+  active: boolean;
+  /**
+   * The used-up window the balance is paying for (the gate's own binding
+   * rule), when `active`; null otherwise. Optional: a backend that predates
+   * it omits it and the web derives it from the bars (`bindingWindow`).
+   */
+  period?: "session" | "weekly" | null;
+  /** When that window frees up again (ISO UTC), when `active`; else null. */
+  resets_at?: string | null;
 }
 
 /**
@@ -975,6 +1012,9 @@ export type {
 // server-computed upgrade credit. Nothing in these shapes is a price input, and
 // nothing here should ever grow one.
 
+/** `standard` | `yearly` — shared with the app (`lib/contracts/payments.ts`). */
+export type { BillingTerm } from "@/lib/contracts";
+
 /**
  * `payment_transactions.status`. `initiated` is the row before the browser form
  * has created anything at Moyasar; `pending` is what `/verify` answers when the
@@ -1070,6 +1110,53 @@ export interface PaymentCheckoutResponse {
   promo?: CheckoutPromo | null;
   /** The first payment of the profession offer cannot be refunded. Absent = false. */
   non_refundable?: boolean;
+  /**
+   * The term this row buys (yearly_and_extra_usage.md §3). ADDITIVE: absent on
+   * an older backend = `standard`. `/pay` renders the yearly summary only when
+   * the SERVER says `yearly` — never because the URL asked for it.
+   */
+  billing_term?: BillingTerm;
+  /** Days this row buys — 365 for yearly; null/absent = the plan's own duration. */
+  term_days?: number | null;
+  /** Set on a yearly row, null otherwise. */
+  yearly?: CheckoutYearly | null;
+}
+
+/**
+ * The yearly block on a checkout row. 2-dp LATIN strings like every money
+ * field. `amount_halalas` is already the charge (offer or list, minus any
+ * upgrade credit); this only explains it and the renewal that follows.
+ */
+export interface CheckoutYearly {
+  /** This row is priced at the first-year offer (once per person per plan). */
+  offer: boolean;
+  /** The yearly list price. */
+  list_sar: string;
+  /** What the first automatic yearly renewal charges (the list price today). */
+  renews_sar: string;
+  /** `full_30d` = 100 % refund, no fee, within 30 days; null = the standard rule. */
+  refund_policy: "full_30d" | null;
+}
+
+/** One plan's entry on `GET /payments/yearly` — this reader's yearly price NOW. */
+export interface YearlyPlanQuote {
+  /** What checkout would charge (offer while unused, else list), before any credit. */
+  price_sar: string;
+  list_sar: string;
+  /** True ⇒ `price_sar` is the first-year offer. */
+  offer: boolean;
+}
+
+/**
+ * `GET /payments/yearly` (authed). A plan missing from `plans` is not on sale
+ * yearly. Read through `normalizeYearlyPricing()` (`lib/pricing.ts`).
+ */
+export interface YearlyPricingResponse {
+  plans: Record<string, YearlyPlanQuote>;
+  /** A NEW yearly purchase now would carry the 30-day full refund (once per person). */
+  full_refund_available: boolean;
+  /** «الاستخدام الإضافي» granted with a new yearly purchase, per plan. */
+  extra_points: Record<string, number>;
 }
 
 /**
@@ -1210,6 +1297,14 @@ export interface PaymentHistoryItem {
   /** The intro offer's first month — never refundable (`refundable` is false
    *  for it too; this says WHY, so the row can explain the missing button). */
   non_refundable?: boolean;
+  /** ADDITIVE (yearly): absent = `standard`. Drives the «اشتراك سنوي» label. */
+  billing_term?: BillingTerm;
+  /**
+   * `full_30d` = stamped at purchase as a 100 % / 30-day refund row. Whether it
+   * STILL refunds in full is the quote's answer (`refund_quote_fee_sar` "0.00"
+   * — see `isFullRefundQuote`), not this flag's.
+   */
+  refund_policy?: "full_30d" | null;
 }
 
 export interface PaymentHistoryResponse {
@@ -1481,6 +1576,23 @@ export interface SubscriptionState {
    * read as null by `downgradeBlockedReason()` and the POST answers for itself.
    */
   downgrade_blocked_reason?: DowngradeBlockedReason | null;
+  // ── Yearly (.claude/plans/yearly_and_extra_usage.md §3) ─────────────────────
+  // ABSENT on an older backend = a monthly (`standard`) subscription.
+  /** How the running term is billed. */
+  billing_term?: BillingTerm;
+  /**
+   * A TERM change scheduled for the next renewal — `standard` = a yearly
+   * subscriber moves to monthly (same plan, or `pending_plan_id` when lower).
+   * null = renews on the current term.
+   */
+  renewal_billing_term?: BillingTerm | null;
+  /**
+   * What a yearly term renews at (the yearly LIST price), 2-dp LATIN string.
+   * null for a monthly term — and for a yearly one whose plan is off sale
+   * yearly: that term LAPSES at its end, so null must never be filled in from
+   * the catalog (backend `subscription_service._state_payload`).
+   */
+  yearly_renewal_price_sar?: string | null;
 }
 
 /** See `SubscriptionState.downgrade_blocked_reason`. */
@@ -1498,6 +1610,12 @@ export interface ScheduleDowngradeRequest {
   plan_id: string;
   expected_price_sar: string;
   expected_promo_months: number | null;
+  /**
+   * The TERM the renewal switches to (yearly §3). Sent only by a yearly
+   * subscriber («التحويل إلى الشهري عند التجديد») as `standard`; omitted
+   * otherwise, so a monthly downgrade's body is byte-identical to before.
+   */
+  billing_term?: BillingTerm;
 }
 
 /**

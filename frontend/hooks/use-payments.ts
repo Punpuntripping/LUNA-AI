@@ -2,7 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, authApi, paymentsApi } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
 import { usageKeys } from "@/hooks/use-usage";
+import {
+  YEARLY_PUBLIC,
+  normalizeYearlyPricing,
+  yearlyOnSale,
+} from "@/lib/pricing";
 import type {
+  BillingTerm,
   PaymentCheckoutResponse,
   PaymentConsentResponse,
   PaymentHistoryResponse,
@@ -12,6 +18,7 @@ import type {
   PaymentVerifyResponse,
   ScheduleDowngradeRequest,
   SubscriptionState,
+  YearlyPricingResponse,
 } from "@/types";
 
 export const paymentKeys = {
@@ -19,6 +26,7 @@ export const paymentKeys = {
   history: () => [...paymentKeys.all, "history"] as const,
   method: () => [...paymentKeys.all, "method"] as const,
   subscription: () => [...paymentKeys.all, "subscription"] as const,
+  yearly: () => [...paymentKeys.all, "yearly"] as const,
 };
 
 /** What "no card on file" looks like — the shape `DELETE` leaves behind, and
@@ -63,12 +71,62 @@ async function refreshEntitlements(
  * trail of orphan `initiated` rows in dev, and a genuine double-mount would do
  * it in production.
  */
+export interface CheckoutRequest {
+  planId: string;
+  /** Absent = `standard`; `yearly` only from `/pay/{plan}?term=yearly`. */
+  billingTerm?: BillingTerm;
+}
+
 export function useCheckout() {
-  return useMutation<PaymentCheckoutResponse, ApiClientError, string>({
-    mutationFn: (planId: string) => paymentsApi.checkout(planId),
+  return useMutation<PaymentCheckoutResponse, ApiClientError, CheckoutRequest>({
+    mutationFn: ({ planId, billingTerm }: CheckoutRequest) =>
+      paymentsApi.checkout(planId, billingTerm),
     // A checkout inserts a row — never retried automatically.
     retry: false,
   });
+}
+
+/**
+ * `GET /payments/yearly` for the yearly cards — the SIGNED-IN reader's own
+ * yearly prices (a used first-year offer shows the list price) and whether a
+ * new yearly purchase would carry the 30-day full refund.
+ *
+ * Fails quiet to `null`, which the cards read exactly like an anonymous
+ * visitor: the catalog's display prices. Checkout prices the row itself either
+ * way, and `/pay` shows the server's numbers before any card is entered.
+ * `enabled` = a settled, authenticated session — the endpoint is authed.
+ * Invalidated with the rest of `paymentKeys` after a purchase or a refund.
+ */
+export function useYearlyPricing(enabled: boolean) {
+  return useQuery<YearlyPricingResponse | null>({
+    queryKey: paymentKeys.yearly(),
+    queryFn: async () => {
+      try {
+        return normalizeYearlyPricing(await paymentsApi.getYearly());
+      } catch {
+        return null;
+      }
+    },
+    enabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+}
+
+/**
+ * Should this reader see yearly at all? Always while `YEARLY_PUBLIC`; until
+ * then only a signed-in reader the server sells yearly to (the test
+ * accounts) — anonymous, loading, a failed read or an empty `plans` = no.
+ * Shares `useYearlyPricing`'s query, so the cards add no request.
+ */
+export function useYearlyAvailable(): boolean {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const isLoading = useAuthStore((s) => s.isLoading);
+  const { data } = useYearlyPricing(
+    !YEARLY_PUBLIC && !isLoading && isAuthenticated,
+  );
+  return YEARLY_PUBLIC || yearlyOnSale(data);
 }
 
 /**

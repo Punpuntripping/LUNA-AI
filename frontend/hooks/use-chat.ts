@@ -12,6 +12,7 @@ import { isMobileViewport } from "@/hooks/use-media-query";
 import { parseNextSteps } from "@/lib/next-steps";
 import { CHAT_SHARE_FOR_OUTPUTS, opensWithNarrowChat } from "@/lib/workspace-split";
 import { parseTemplatesUsed } from "@/lib/templates-used";
+import { extraUsageNoticeFromEvent } from "@/lib/extra-usage";
 import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
 // Chat-depth analytics (product_analytics §3b). Every call below is
 // fire-and-forget and individually guarded inside the tracker — a tracking
@@ -655,6 +656,23 @@ export function useSendMessage(): UseSendMessageReturn {
               useChatStore
                 .getState()
                 .setNotice(conversationId, { kind: "quota", info: payload });
+              // A points LIMIT refusal means «الاستخدام الإضافي» could not pay
+              // for this send either (spent, expired, or not held) — the
+              // composer's «رسائلك الآن من الاستخدام الإضافي» would now
+              // contradict the banner. A reserve refusal leaves it: the
+              // balance still pays for a single run.
+              if (payload.meter === "ord" && payload.reason !== "parallel_reserve") {
+                useChatStore.getState().setExtraUsage(null);
+              }
+              break;
+            }
+            case "extra_usage": {
+              // yearly_and_extra_usage.md §3: this send was ADMITTED on the
+              // extra balance (a window is used up). Not a refusal — the turn
+              // runs as usual; only the composer notice changes, and it is
+              // account-wide (stores/chat-store `extraUsage`).
+              const notice = extraUsageNoticeFromEvent(data, Date.now());
+              if (notice) useChatStore.getState().setExtraUsage(notice);
               break;
             }
             case "parallel_limit": {

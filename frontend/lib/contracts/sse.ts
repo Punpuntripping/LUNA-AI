@@ -149,6 +149,28 @@ export interface SSEPaidFeatureGated {
   message_ar: string;
 }
 
+/**
+ * SSE `extra_usage` — this send was ADMITTED on «الاستخدام الإضافي»
+ * (`.claude/plans/yearly_and_extra_usage.md` §3): the 5-hour session or the
+ * weekly window is used up, and the yearly subscriber's extra balance pays for
+ * the message instead. Emitted once per such send, after the user message is
+ * saved and before the pipeline starts; the turn proceeds normally (keep
+ * reading). Older app builds drop the unknown name.
+ *
+ * Points: 1 USD = 100 points. `remaining_points` / `granted_points` are the
+ * balance at admission (before this message's own spend), and may be
+ * fractional. `resets_at` = when the used-up window frees up again (ISO UTC),
+ * `expires_at` = the earliest expiry among the grants still holding points.
+ */
+export interface SSEExtraUsage {
+  /** The window that was used up. */
+  period: "session" | "weekly";
+  remaining_points: number;
+  granted_points: number;
+  expires_at: string | null;
+  resets_at: string | null;
+}
+
 export interface SSEDone {
   message_id: string;
   usage: {
@@ -410,11 +432,12 @@ export interface SSEEventMap {
   referenced_existing_item: SSEReferencedExistingItem;
   next_steps: SSENextSteps;
   templates_used: SSETemplatesUsed;
+  extra_usage: SSEExtraUsage;
 }
 
 export type SSEEventName = keyof SSEEventMap;
 
-/** Runtime list of {@link SSEEventName} (25 names) — for name guards. */
+/** Runtime list of {@link SSEEventName} (26 names) — for name guards. */
 export const SSE_EVENT_NAMES = [
   "message_start",
   "token",
@@ -441,6 +464,7 @@ export const SSE_EVENT_NAMES = [
   "referenced_existing_item",
   "next_steps",
   "templates_used",
+  "extra_usage",
 ] as const satisfies readonly SSEEventName[];
 
 /** Compile-time check: the runtime list covers every key of the map. */

@@ -76,6 +76,9 @@ export type ErrorCode =
   | "PAYMENT_PROVIDER_ERROR"
   | "PAYMENT_PRICING_UNAVAILABLE"
   | "PAYMENT_CONSENT_INVALID"
+  // 409 — a yearly term is running; checkout sells only a higher YEARLY plan
+  // (yearly_and_extra_usage.md §3). Arabic detail names the alternatives.
+  | "PAYMENT_YEARLY_ACTIVE"
   // Subscription lifecycle
   | "SUBSCRIPTION_NOT_CANCELLABLE"
   | "SUBSCRIPTION_ALREADY_CANCELLED"

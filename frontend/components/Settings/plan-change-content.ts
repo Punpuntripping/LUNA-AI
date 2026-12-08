@@ -25,6 +25,15 @@ import type {
  *   - Latin digits only (`formatSar`, and the dialog's own date formatter).
  *   - Month counts go through `offerSpan()` — the same dual/plural handling the
  *     intro offer uses («للشهر الأول» · «لأول شهرين» · «لأول 3 أشهر»).
+ *
+ * YEARLY SUBSCRIBERS (`.claude/plans/yearly_and_extra_usage.md` §3 + §4): the
+ * same machinery, one more direction. While a yearly term runs, checkout sells
+ * only a HIGHER yearly plan; everything else is scheduled here as
+ * «التحويل إلى الشهري عند التجديد» — the SAME plan monthly, or a lower plan
+ * monthly, at the next renewal, with the same price promise. Same options list
+ * (the server includes the current plan for a yearly subscriber), same POST
+ * plus `billing_term: "standard"`. The `yearly*` / `*TermSwitch*` helpers
+ * below carry that wording; the monthly sentences are unchanged.
  */
 
 /** A wire amount («59.90» or 59.9) → a finite positive number, or null. */
@@ -62,13 +71,16 @@ export function readDowngradeOptions(
 ): DowngradeOption[] {
   const raw: unknown = state?.downgrade_options;
   if (!Array.isArray(raw)) return [];
+  // A yearly subscriber may move to their OWN plan, monthly — the one case
+  // where the current plan is a real "change" (of term, not of plan).
+  const samePlanAllowed = isYearlySubscription(state);
 
   const options: DowngradeOption[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
     const e = entry as Record<string, unknown>;
     const planId = typeof e.plan_id === "string" ? e.plan_id.trim() : "";
-    if (!planId || planId === state?.plan_id) continue;
+    if (!planId || (planId === state?.plan_id && !samePlanAllowed)) continue;
     const list = money(e.price_sar);
     if (list === null) continue;
     const name =
@@ -116,12 +128,17 @@ export function expectedRenewalPromoMonths(
  */
 export function scheduleDowngradeBody(
   option: DowngradeOption,
+  toMonthly = false,
 ): ScheduleDowngradeRequest {
-  return {
+  const body: ScheduleDowngradeRequest = {
     plan_id: option.plan_id,
     expected_price_sar: expectedRenewalPriceSar(option),
     expected_promo_months: expectedRenewalPromoMonths(option),
   };
+  // Only a yearly subscriber names the term (§3 — "standard" is the server's
+  // default anyway); a monthly downgrade's body stays exactly as it was.
+  if (toMonthly) body.billing_term = "standard";
+  return body;
 }
 
 /**
@@ -328,3 +345,132 @@ export function retentionTimingSentence(termEndsAt: string | null): string {
 export function retentionButtonLabel(option: DowngradeOption): string {
   return `الانتقال إلى باقة ${option.name_ar}`;
 }
+
+// ── «التحويل إلى الشهري عند التجديد» — yearly subscribers ─────────────────────
+// (.claude/plans/yearly_and_extra_usage.md §3 + §4)
+
+/** The running term is yearly. Absent (older backend) = monthly. */
+export function isYearlySubscription(
+  state: SubscriptionState | null | undefined,
+): boolean {
+  return state?.billing_term === "yearly";
+}
+
+/** The «تغيير الباقة» button and dialog title for a yearly subscriber. */
+export const YEARLY_TO_MONTHLY_LABEL = "التحويل إلى الشهري عند التجديد";
+
+/** The confirm step's title for a yearly subscriber. */
+export const YEARLY_TO_MONTHLY_CONFIRM_TITLE = "تأكيد التحويل إلى الشهري";
+
+/**
+ * A scheduled switch of a YEARLY subscription to monthly at the next renewal —
+ * `renewal_billing_term: "standard"`. The target plan is `pending_plan_id` when
+ * it is a lower plan, else the current plan (same plan, monthly). Null when
+ * nothing of the kind is scheduled.
+ */
+export function pendingTermSwitch(
+  state: SubscriptionState | null | undefined,
+): { planId: string; planName: string } | null {
+  if (!state || !isYearlySubscription(state)) return null;
+  if (state.renewal_billing_term !== "standard") return null;
+  const planId = state.pending_plan_id || state.plan_id;
+  if (!planId) return null;
+  const planName =
+    (state.pending_plan_id ? state.pending_plan_name_ar : state.plan_name_ar) ??
+    findPricingPlan(planId)?.nameAr ??
+    planId;
+  return { planId, planName };
+}
+
+/**
+ * The picker's line for a yearly subscriber:
+ * «اختر الباقة الشهرية التي تنتقل إليها عند التجديد. يبقى اشتراكك السنوي في
+ * باقة القصوى كما هو حتى 8 ديسمبر 2027.»
+ */
+export function yearlyToMonthlyPickIntro(
+  currentPlanName: string,
+  termEndsAt: string | null,
+): string {
+  const until = termEndsAt ? `حتى ${termEndsAt}` : "حتى نهاية مدته";
+  return `اختر الباقة الشهرية التي تنتقل إليها عند التجديد. يبقى اشتراكك السنوي في باقة ${currentPlanName} كما هو ${until}.`;
+}
+
+/** An option's name in the yearly picker: «باقة القصوى — شهري». */
+export function monthlyOptionLabel(option: DowngradeOption): string {
+  return `باقة ${option.name_ar} — شهري`;
+}
+
+/**
+ * The yearly confirm sentence:
+ * «يبقى اشتراكك السنوي في باقة القصوى حتى 8 ديسمبر 2027، ثم يتحوّل إلى اشتراك
+ * شهري في باقة الاحترافية بسعر 94.90 ريال شهرياً.»
+ */
+export function yearlyToMonthlyConfirmSentence(
+  currentPlanName: string,
+  termEndsAt: string | null,
+  option: DowngradeOption,
+): string {
+  const until = termEndsAt ? `حتى ${termEndsAt}` : "حتى نهاية مدته الحالية";
+  return `يبقى اشتراكك السنوي في باقة ${currentPlanName} ${until}، ثم يتحوّل إلى اشتراك شهري في باقة ${option.name_ar} بسعر ${downgradePricePhrase(option)}.`;
+}
+
+/**
+ * The pending banner for a scheduled yearly → monthly switch:
+ * «سيتحوّل اشتراكك إلى اشتراك شهري في باقة «الاحترافية» عند التجديد في
+ * 8 ديسمبر 2027، بسعر 94.90 ريال شهرياً.» Same null rules as
+ * `pendingDowngradeSentence`.
+ */
+export function pendingTermSwitchSentence(
+  planName: string,
+  renewsOn: string | null,
+  pricePhrase: string | null,
+): string {
+  const when = renewsOn ? `عند التجديد في ${renewsOn}` : "عند التجديد";
+  const price = pricePhrase ? `، بسعر ${pricePhrase}` : "";
+  return `سيتحوّل اشتراكك إلى اشتراك شهري في باقة «${planName}» ${when}${price}.`;
+}
+
+/**
+ * The pending price for a yearly → monthly switch — `pendingPricePhrase` keyed
+ * on the TARGET plan (the current one when it is the same plan), so the
+ * «ثم …» step-up after an offer is found in the options.
+ */
+export function pendingTermSwitchPricePhrase(
+  state: SubscriptionState,
+  options: DowngradeOption[],
+): string | null {
+  const target = pendingTermSwitch(state);
+  if (!target) return null;
+  return pendingPricePhrase({ ...state, pending_plan_id: target.planId }, options);
+}
+
+/** The cancel dialog, while a yearly → monthly switch is pending. */
+export const CANCEL_DROPS_TERM_SWITCH =
+  "إلغاء الاشتراك يلغي أيضاً تحويلك المجدول إلى الاشتراك الشهري.";
+
+/**
+ * The no-card note for a yearly subscriber: nothing renews without a stored
+ * card, monthly included — «… يمكنك الاشتراك الشهري بعد انتهاء اشتراكك
+ * الحالي.»
+ */
+export function yearlyNoMethodNote(termEndsAt: string | null): string {
+  const end = termEndsAt ? `عند انتهاء مدته في ${termEndsAt}` : "عند انتهاء مدته";
+  return `لا توجد بطاقة محفوظة لتجديد اشتراكك تلقائياً، لذلك لن يُجدَّد ${end}. يمكنك الاشتراك الشهري بعد انتهاء اشتراكك الحالي.`;
+}
+
+/**
+ * The retention offer for a yearly subscriber leaving over price:
+ * «بدلاً من الإلغاء، حوّل اشتراكك إلى الشهري في باقة الاحترافية بسعر 94.90
+ * ريال شهرياً.»
+ */
+export function yearlyRetentionOfferSentence(option: DowngradeOption): string {
+  return `بدلاً من الإلغاء، حوّل اشتراكك إلى الشهري في باقة ${option.name_ar} بسعر ${downgradePricePhrase(option)}.`;
+}
+
+export function yearlyRetentionButtonLabel(option: DowngradeOption): string {
+  return `التحويل إلى الشهري في باقة ${option.name_ar}`;
+}
+
+/** Monthly subscribers' route to the yearly plans (Settings → الاشتراك). */
+export const YEARLY_PLANS_LINK_LABEL = "عرض الباقات السنوية";
+export const YEARLY_PLANS_HREF = "/pricing?term=yearly";

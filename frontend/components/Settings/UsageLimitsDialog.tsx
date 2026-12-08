@@ -12,7 +12,8 @@ import {
 import { useUsageLimits } from "@/hooks/use-usage";
 import { usageBarCopy } from "@/lib/library/gate-copy";
 import { AR_NUM_LOCALE } from "@/lib/format/numerals";
-import type { UsageBar } from "@/types";
+import { EXTRA_USAGE_LABEL, extraUsageBarView } from "@/lib/extra-usage";
+import type { UsageBar, UsageExtra } from "@/types";
 
 const HOUR_MS = 60 * 60 * 1000;
 const MIN_MS = 60 * 1000;
@@ -144,6 +145,50 @@ function BarRow({
   );
 }
 
+/**
+ * «الاستخدام الإضافي» — the third points bar, yearly subscribers only
+ * (`.claude/plans/yearly_and_extra_usage.md` §4). A BALANCE, not a window:
+ * no reset countdown, but «صالح حتى …» — the grant's own expiry (Gregorian,
+ * Latin digits). The text says what is LEFT of what was granted; the bar fills
+ * as it is spent, the same direction as every other bar here. Hidden when
+ * `extra` is null (every monthly subscriber).
+ */
+function ExtraUsageRow({ extra }: { extra: UsageExtra | null | undefined }) {
+  const view = extraUsageBarView(extra);
+  if (!view) return null;
+  const tone =
+    view.usedPct >= 100
+      ? "bg-destructive"
+      : view.usedPct >= 80
+      ? "bg-warning-fg"
+      : "bg-primary";
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="usage-extra-row">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="flex flex-col">
+          <span className="text-sm font-medium text-foreground">
+            {EXTRA_USAGE_LABEL}
+          </span>
+          {view.validUntil && (
+            <span className="text-xs text-muted-foreground">
+              {view.validUntil}
+            </span>
+          )}
+        </div>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {view.summary}
+        </span>
+      </div>
+      <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all ${tone}`}
+          style={{ width: `${Math.max(2, Math.min(100, view.usedPct))}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 interface UsageLimitsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -248,6 +293,9 @@ export function UsageLimitsDialog({
             now={now}
             fractionDigits={1}
           />
+          {/* Used automatically once the session or the weekly limit above is
+              used up — so it sits right under them. */}
+          <ExtraUsageRow extra={data.extra} />
           {/* Migration 129: the free plan's ONLY window. Its session and weekly
               limits are NULL, so the two rows above render «بلا حد» and this is
               the one that actually stops them — omitting it would leave a free

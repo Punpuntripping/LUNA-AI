@@ -136,9 +136,30 @@ test("unknown event names are dropped by toTypedSSEEvent", () => {
   assert.equal(toTypedSSEEvent({ event: "message", data: "{}", id: "" }), null);
 });
 
-test("SSE_EVENT_NAMES: 25 unique names", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 25);
-  assert.equal(new Set(SSE_EVENT_NAMES).size, 25);
+test("SSE_EVENT_NAMES: 26 unique names", () => {
+  assert.equal(SSE_EVENT_NAMES.length, 26);
+  assert.equal(new Set(SSE_EVENT_NAMES).size, 26);
+});
+
+test("extra_usage is a known event with its payload typed", () => {
+  const payload = {
+    period: "session",
+    remaining_points: 35,
+    granted_points: 50,
+    expires_at: "2027-12-08T09:00:00+00:00",
+    resets_at: "2026-12-08T14:00:00+00:00",
+  };
+  const ev = toTypedSSEEvent({
+    event: "extra_usage",
+    data: JSON.stringify(payload),
+    id: "",
+  });
+  assert.ok(ev);
+  assert.equal(ev.event, "extra_usage");
+  if (ev.event === "extra_usage") {
+    assert.equal(ev.data.period, "session");
+    assert.equal(ev.data.remaining_points, 35);
+  }
 });
 
 test("deep_search_gated is a known event with its payload typed", () => {

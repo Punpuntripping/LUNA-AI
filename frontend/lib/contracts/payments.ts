@@ -68,10 +68,19 @@ export interface AppOffersResponse {
   ends_web_plan: boolean;
 }
 
+/** How a paid term is billed (`.claude/plans/yearly_and_extra_usage.md`).
+ *  `standard` = the plan's own duration (30 days; basic 7); `yearly` = 365
+ *  days at the yearly price. Web only — the stores sell nothing yearly, but a
+ *  yearly subscriber keeps the same `plan_id`, so the app reads them as usual. */
+export type BillingTerm = "standard" | "yearly";
+
 /** `GET /api/v1/payments/subscription` (and `POST /api/v1/payments/app-sync`, app only) — the existing payload (web settings),
  *  as the app reads it. `managed_by` + `store_billing_issue` are ADDITIVE (Phase 4b);
  *  older backends omit them. `store_billing_issue` = Apple billing retry / Google
- *  account hold: the app points the user to the store's own subscription screen. */
+ *  account hold: the app points the user to the store's own subscription screen.
+ *  `billing_term` / `renewal_billing_term` / `yearly_renewal_price_sar` are ADDITIVE too
+ *  (yearly); absent = `standard` / none. `yearly_renewal_price_sar` null on a yearly
+ *  term = it does not renew (yearly off sale) — never fill it from a catalog. */
 export interface SubscriptionState {
   plan_id: string | null;
   plan_name_ar: string | null;
@@ -81,6 +90,9 @@ export interface SubscriptionState {
   renewal_cancelled_at: string | null;
   managed_by?: ManagedBy;
   store_billing_issue?: boolean;
+  billing_term?: BillingTerm;
+  renewal_billing_term?: BillingTerm | null;
+  yearly_renewal_price_sar?: string | null;
 }
 
 /** Why the paywall opened (analytics + copy). `paid_feature`: a paid-only
