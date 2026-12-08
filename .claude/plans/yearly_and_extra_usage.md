@@ -1,7 +1,8 @@
 # Yearly subscriptions + included extra usage — plan & build contract
 
-Status: **BUILDING 2026-12-08** in worktree `C:\Programming\LUNA_AI_yearly`, branch
-`feat/yearly-subscriptions` (off origin/master 8ca640b). Nothing applied, nothing deployed.
+Status: **LIVE FOR TEST ACCOUNTS 2026-12-08 22:20 Riyadh** (master 6aa25e0; 239 + 240 applied,
+yearly prices set, YEARLY_ENABLED + YEARLY_USERS on luna-backend). Public launch NOT done.
+Worktree `C:\Programming\LUNA_AI_yearly`, branch `feat/yearly-subscriptions` (off 8ca640b).
 Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-assessor.
 
 - 2026-12-08: 239 + 240 written; **prod dry-run (one transaction, ROLLBACK) ALL 32 CHECKS PASSED**
@@ -52,6 +53,22 @@ Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-
 - Legal drafts written: `terms-ar.md` §5.2 / §5.5 / new §5.11 (yearly) / §5.12 (extra usage);
   `promo-terms-ar.md` §1.5 + new §6 (yearly first-year offer; old §6 → §7). «آخر تحديث» NOT
   moved yet — set it to the launch day.
+- **GO-LIVE 2026-12-08 22:19–22:25 Riyadh** (cron fired late; 22:00 is as quiet as 20:00 — 311 vs
+  321 calls/14 d; 0 in-flight turns at both checks). 239 + 240 APPLIED (notices: 0 yearly prices,
+  0 non-default terms; 240 self-check identical for 495 users; RLS on; receipt seq 98 = max).
+  Railway luna-backend: YEARLY_ENABLED=true, YEARLY_USERS=32c10d30…,c5f4cff0… (skip-deploy).
+  Pushed 6aa25e0:master (ff from 8ca640b) → backend + frontend SUCCESS, observability sha 6aa25e0.
+  Prices 990.90/790.90 · 1490.90/1290.90 · 1990.90/1790.90 set (239b's plan UPDATEs ONLY —
+  product_docs untouched). Gate check: enterprise@ → [max, pro, pro_plus]; test@luna-legal.dev →
+  {}. Public /pricing: both new lines present, no `pricing-term-toggle` / `pricing-panel-yearly`
+  / yearly price in the HTML. xl0rch: points_session_override = 1, manual grant 50 (expires
+  2027-12-08), extra_usage_state 50/50. NOTE: with k > 0 parallel runs the reserve 5×(k+1)
+  exceeds the 1-pt limit — test one conversation at a time.
+  RESTORE after the test: `UPDATE user_subscriptions SET points_session_override = NULL WHERE
+  user_id = 'c5f4cff0-…'` + void the manual grant.
+- Same evening, unrelated: migration **241** (Pro profession offer 19.90 → 39.90 × 2) applied —
+  see the header of `shared/db/migrations/241_pro_t1_39_90.sql`. Branch commit
+  only; rides the next master push.
 
 ---
 
