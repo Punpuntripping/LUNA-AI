@@ -85,6 +85,24 @@ Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-
   toggle, yearly panel, offer prices, refund line; /terms + /promo-terms show the new clauses →
   239b applied (product_docs yearly + extra usage sections) → xl0rch restored (override NULL,
   manual grant voided 'manual_test_ended').
+- **2026-12-09 — month → year starts TODAY, credited, any plan (migration 243).** Owner: "we
+  should collect the money from the day the user accept the offer, for the upgrade or downgrade,
+  the logic is we minus the days left (if max subscribed with 160 and left 15 days then
+  1790.9-80)". Replaces the §0 default "same plan stacks, no credit". Now a MONTHLY subscriber
+  buying ANY yearly plan (same, higher, LOWER) pays the yearly price minus the unused share of
+  the cash they paid for the month (cash basis, clamped to one period), and the year starts the
+  day it is paid. Monthly → lower MONTHLY is still refused (scheduled); a running yearly term
+  still sells only a higher yearly plan. **243**: grant_plan switches (now()+365, started_at
+  now) instead of stacking when a yearly row over a running monthly same-plan term carries
+  `upgrade_credit_sar > 0` — keyed on the credit so the year never starts today without one
+  (or stacks with one), the old backend's uncredited rows keep stacking (deploy order safe), and
+  a free/code term underneath still stacks; paid days beyond one period carry onto the year.
+  stamp_payment_prior_snapshot snapshots that switch in full (prior_plan_id = same plan) so a
+  refund RESTORES the month (revoke unchanged; the assignment trigger only fires on a plan_id
+  change). product_docs.pricing + terms §11 bullet rewritten. Backend: `_upgrade_credit(new_term)`,
+  downgrade guard skips month → year, «(ترقية)» only on a move up. Prod dry-run (ROLLBACK) 13/13:
+  credited switch 365d + restore, uncredited stacks 380d, 45-day month → 380d, max → yearly pro
+  + restore, yearly renewal stacks, code grant stacks; no receipt number consumed.
 - STILL OPEN (owner): «بحث شامل» closed while on extra usage; year-2 renewals grant no extra
   usage; no renewal reminder email (SMTP broken) before a yearly renewal charges; app catalog
   lines need an OTA; Pro profession offer (39.90 × 2) still ends 2026-12-31.
@@ -127,9 +145,11 @@ Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-
   keep refreshing every 30 days.
 - While a yearly term runs, checkout sells only a **higher yearly plan** (upgrade now, credited).
   Monthly / same / lower → refused; the user schedules «التحويل إلى الشهري» at renewal instead.
-- Monthly → yearly, **same plan**: the year is added onto the running month (stacking, no credit,
-  same as today's same-plan re-purchase). Monthly → yearly **higher plan**: credited like today's
-  upgrades (cash basis).
+- ~~Monthly → yearly, **same plan**: the year is added onto the running month (stacking, no credit,
+  same as today's same-plan re-purchase).~~ SUPERSEDED 2026-12-09 (owner, migration 243): monthly →
+  yearly on ANY plan (same, higher, lower) starts the year the day it is paid and credits the
+  unused month (cash basis). Monthly → yearly **higher plan**: credited like today's upgrades
+  (cash basis).
 - Yearly purchases never claim or release early-adopter seats / promo batches.
 - Spend on extra usage does **not** count toward the session / weekly windows.
 - A message admitted while within limits that overshoots stays free (today's rule). A message

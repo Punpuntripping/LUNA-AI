@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional
 
@@ -300,10 +301,23 @@ class FakeSupabase(PromoLadderModel, YearlyModel):
             prior = None
             if row is not None and not row.get("fulfilled_at"):
                 sub = self.tables["user_subscriptions"]
-                if sub and sub[0].get("plan_id") != row.get("plan_id"):
+                # 243: a CREDITED yearly row over a running monthly term of the
+                # same plan is a switch (grant_plan starts the year now), so it
+                # is snapshotted in full like a plan change.
+                switch = bool(
+                    sub
+                    and sub[0].get("plan_id") == row.get("plan_id")
+                    and (row.get("billing_term") or "standard") == "yearly"
+                    and Decimal(str(row.get("upgrade_credit_sar") or "0")) > 0
+                    and (sub[0].get("billing_term") or "standard") != "yearly"
+                    and sub[0].get("expires_at")
+                    and ps._parse_ts(sub[0]["expires_at"]) > _now()
+                )
+                if sub and (sub[0].get("plan_id") != row.get("plan_id") or switch):
                     prior = sub[0].get("plan_id")
                     row["prior_plan_id"] = prior
                     row["prior_expires_at"] = sub[0].get("expires_at")
+                    row["prior_billing_term"] = sub[0].get("billing_term") or "standard"
             return _Rpc([{"prior_plan_id": prior}])
 
         if name == "grant_plan":
@@ -366,6 +380,8 @@ class FakeSupabase(PromoLadderModel, YearlyModel):
             elif row.get("prior_plan_id"):
                 subs[0]["plan_id"] = row["prior_plan_id"]
                 subs[0]["expires_at"] = row.get("prior_expires_at")
+                # 239: the prior term comes back with it.
+                subs[0]["billing_term"] = row.get("prior_billing_term") or "standard"
                 action = "restored"
             else:
                 action = "subtracted"
@@ -3969,12 +3985,66 @@ def test_monthly_to_a_higher_yearly_plan_is_credited_on_cash(keys):
     assert db.tables["payment_transactions"][-1]["credit_basis"] == "cash"
 
 
-def test_monthly_to_yearly_on_the_same_plan_stacks_with_no_credit(keys):
+def test_monthly_to_yearly_on_the_same_plan_is_credited(keys):
+    """243 (owner 2026-12-09): the year starts the day it is paid, so the
+    unused part of the month comes off its price — the owner's own example:
+    max bought at 160, 15 days left → 1790.90 − 80."""
+    db = FakeSupabase(sub("max", source="payment", days_left=15))
+    launch_yearly(db)
+    paid_row(db, "max", "160.00")
+    result = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+    assert result["credit_sar"] == "80.00"                 # 160 × 15 / 30
+    assert result["amount_sar"] == "1710.90"               # 1790.90 − 80
+    row = db.tables["payment_transactions"][-1]
+    assert row["credit_basis"] == "cash" and row["upgrade_credit_sar"] == "80.00"
+    assert "(ترقية)" not in result["description"]        # not a move up
+    assert "(اشتراك سنوي)" in result["description"]
+
+
+def test_monthly_to_a_lower_yearly_plan_is_sold_and_credited(keys):
+    """243: monthly max → yearly pro is no longer refused — credited like an
+    upgrade, because the year starts the day it is paid."""
+    db = FakeSupabase(sub("max", source="payment", days_left=15))
+    launch_yearly(db)
+    paid_row(db, "max", "160.00")
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert result["credit_sar"] == "80.00"
+    assert result["amount_sar"] == "710.90"                # 790.90 − 80
+    assert "(ترقية)" not in result["description"]
+
+
+def test_monthly_to_a_higher_yearly_plan_is_still_labelled_an_upgrade(keys):
     db = FakeSupabase(sub("pro", source="payment", days_left=15))
     launch_yearly(db)
     paid_row(db, "pro", "94.90")
+    result = run(ps.create_checkout(db, USER, "max", billing_term="yearly"))
+    assert "(ترقية)" in result["description"]
+
+
+def test_monthly_to_a_lower_monthly_plan_is_still_refused(keys):
+    db = FakeSupabase(sub("max", source="payment", days_left=15))
+    launch_yearly(db)
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="standard"))
+    assert err.code == ErrorCode.PAYMENT_DOWNGRADE_BLOCKED
+
+
+def test_a_free_term_of_the_same_plan_earns_no_yearly_credit(keys):
+    """A code / trial term was never paid for: no credit, and grant_plan
+    (keyed on the credit) stacks the paid year after the free days."""
+    db = FakeSupabase(sub("pro", source="code", days_left=5))
+    launch_yearly(db)
     result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
     assert result["credit_sar"] == "0.00" and result["amount_sar"] == "790.90"
+
+
+def test_a_month_bought_twice_is_credited_one_period_at_most(keys):
+    """45 days left on a 30-day plan: the credit is one month (the clamp);
+    grant_plan carries the other 15 paid days onto the year (243)."""
+    db = FakeSupabase(sub("pro", source="payment", days_left=45))
+    launch_yearly(db)
+    paid_row(db, "pro", "94.90")
+    result = run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))
+    assert result["credit_sar"] == "94.90" and result["amount_sar"] == "696.00"
 
 
 # ── fulfilment ──────────────────────────────────────────────────────────────
@@ -4084,6 +4154,35 @@ def test_a_yearly_purchase_refunds_in_full_for_30_days(keys, provider_refunds):
     assert names.index("revoke_plan_grant") < names.index("void_extra_usage_for_payment")
     # A yearly purchase never claimed a seat, so its refund releases none.
     assert "release_early_adopter_seat" not in names
+
+
+def test_a_month_to_year_switch_on_the_same_plan_refunds_back_to_the_month(
+    keys, monkeypatch, provider_refunds
+):
+    """243: the credited switch is snapshotted in full (prior plan = the same
+    plan), so a refund RESTORES the month it replaced, term included."""
+    db = FakeSupabase(sub("pro", source="payment", days_left=15))
+    launch_yearly(db)
+    db.tables["user_subscriptions"][0]["billing_term"] = "standard"
+    month_expiry = db.tables["user_subscriptions"][0]["expires_at"]
+    paid_row(db, "pro", "94.90", paid_at=_iso(_now() - timedelta(days=15)))
+    quote = yearly_checkout(db, "pro")
+    assert quote["credit_sar"] == "47.45"
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"], amount=74345))
+
+    assert run(ps.verify_payment(db, USER, MOYASAR_ID))["granted"] is True
+    row = next(r for r in db.tables["payment_transactions"] if r["payment_id"] == quote["payment_id"])
+    assert row["prior_plan_id"] == "pro" and row["prior_expires_at"] == month_expiry
+    assert row["prior_billing_term"] == "standard"
+    s = db.tables["user_subscriptions"][0]
+    assert s["billing_term"] == "yearly"
+
+    result = run(ps.refund_payment(db, USER, quote["payment_id"]))
+    assert result["full_refund"] is True
+    assert provider_refunds[-1][1] == 74345                # all of what was paid
+    s = db.tables["user_subscriptions"][0]
+    assert s["plan_id"] == "pro" and s["expires_at"] == month_expiry
+    assert s["billing_term"] == "standard"
 
 
 def test_the_full_refund_window_is_30_days(keys, provider_refunds):

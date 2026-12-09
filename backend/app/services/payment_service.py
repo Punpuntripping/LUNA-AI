@@ -344,7 +344,9 @@ CREDIT_EPSILON_SAR = Decimal("0.02")
 # pro and max, so pro → pro_plus and pro_plus → max are upgrades (credited by
 # _upgrade_credit) and max → pro_plus is refused here while max runs. A move
 # DOWN is a scheduled change at the next renewal instead
-# (subscription_service.schedule_downgrade), which reads this same ranking.
+# (subscription_service.schedule_downgrade), which reads this same ranking —
+# except month → a lower YEARLY plan (243, owner 2026-12-09), sold at checkout
+# with the unused month credited, because the year starts the day it is paid.
 PLAN_RANK: dict[str, int] = {"basic": 1, "pro": 2, "pro_plus": 3, "max": 4}
 
 # Webhook events we act on. Everything else (payment_authorized,
@@ -2429,6 +2431,7 @@ def _upgrade_credit(
     plans: dict[str, dict],
     at: datetime,
     basis: str = CREDIT_BASIS_PRICE,
+    new_term: Optional[str] = None,
 ) -> Decimal:
     """Prorated credit owed for replacing ``subscription`` with ``new_plan_id``.
 
@@ -2465,21 +2468,30 @@ def _upgrade_credit(
     'current' price over 365 days would be a fraction of what was paid. No
     yearly funding row (unreachable: yearly is only ever bought here) credits
     NOTHING rather than guess — the 30-day full refund covers the customer.
+
+    ``new_term`` (243, owner 2026-12-09): a YEARLY purchase over a running
+    MONTHLY term is credited on the SAME plan too. The year starts the day it
+    is paid — grant_plan switches instead of stacking exactly when the row
+    carries this credit — so the unused part of the month comes off its
+    price. Unset / standard = the pre-243 rule (same plan earns nothing, the
+    days stack).
     """
     current_plan_id = (subscription or {}).get("plan_id")
     expires_at = _parse_ts((subscription or {}).get("expires_at"))
+    yearly_term = _is_yearly(subscription)
+    # 243 (owner 2026-12-09): month → year is credited on the SAME plan too.
+    month_to_year = normalize_billing_term(new_term) == BILLING_TERM_YEARLY and not yearly_term
     if not (
         subscription
         and current_plan_id
         and (subscription or {}).get("source") == "payment"
-        and current_plan_id != new_plan_id
+        and (current_plan_id != new_plan_id or month_to_year)
         and expires_at is not None
         and expires_at > at
     ):
         return Decimal("0.00")
 
     old_plan = plans.get(current_plan_id) or {}
-    yearly_term = _is_yearly(subscription)
     if yearly_term:
         duration_days: Any = YEARLY_TERM_DAYS
         basis = CREDIT_BASIS_CASH
@@ -2558,7 +2570,9 @@ def _upgrade_credit(
     # 1.00 SAR minimum. With the ratio clamped and downgrades blocked the
     # ceiling cannot bind on today's catalog (the largest credit is one period
     # of the plan just below: pro 94.90 < pro_plus 149.90, pro_plus 149.90 <
-    # max 219.90) — but it BOUND before the clamp existed (that is the 1.00 SAR
+    # max 219.90; and the one downgrade sold, month → a lower YEAR (243), is
+    # at most one month of max against a year of pro) — but it BOUND before
+    # the clamp existed (that is the 1.00 SAR
     # `max` above), so it stays as the second wall rather than as a comment
     # claiming it is idle.
     ceiling = new_price - MIN_CHARGE_SAR
@@ -2587,6 +2601,11 @@ async def create_checkout(
     While a paid YEARLY term runs, only a yearly purchase of a strictly higher
     plan is sold (credited on the yearly term); anything else is 409
     PAYMENT_YEARLY_ACTIVE — the move to monthly is scheduled from the settings.
+
+    A MONTHLY subscriber may buy ANY yearly plan — the same, a higher or a
+    lower one (243, owner 2026-12-09): the year starts the day it is paid and
+    the unused part of the month is credited (cash basis). Monthly → a lower
+    monthly plan is still 409 PAYMENT_DOWNGRADE_BLOCKED (scheduled instead).
     """
     _secret, publishable = _require_keys()
     settings = get_settings()
@@ -2693,8 +2712,20 @@ async def create_checkout(
     active = bool(subscription and current_plan_id and (expires_at is None or expires_at > _now()))
 
     # ── downgrade guard (mirrors redeem_plan_code's "plan already active") ──
+    # 243 (owner 2026-12-09): a MONTHLY subscriber may move to a LOWER plan
+    # when the move is to a yearly term — the year starts the day it is paid
+    # and the unused part of the month comes off its price, like an upgrade.
+    # Monthly → lower monthly stays a change scheduled at the renewal, and a
+    # running yearly term keeps its own rule below.
     new_rank, current_rank = _plan_rank(plan_id), _plan_rank(current_plan_id)
-    if active and new_rank is not None and current_rank is not None and new_rank < current_rank:
+    month_to_year = yearly and not _is_yearly(subscription)
+    if (
+        active
+        and not month_to_year
+        and new_rank is not None
+        and current_rank is not None
+        and new_rank < current_rank
+    ):
         raise LunaHTTPException(
             status_code=409,
             code=ErrorCode.PAYMENT_DOWNGRADE_BLOCKED,
@@ -2736,6 +2767,7 @@ async def create_checkout(
     # A yearly purchase is always credited on the CASH basis (owner
     # 2026-12-08: "credited like today's upgrades (cash basis)"), and a yearly
     # running term is valued on cash inside _upgrade_credit whatever the basis.
+    # 243: month → year is credited on the same plan and on a lower one too.
     credit_basis = CREDIT_BASIS_CASH if (ladder or yearly or _is_yearly(subscription)) else CREDIT_BASIS_PRICE
     credit = await run_db(
         _upgrade_credit,
@@ -2747,6 +2779,7 @@ async def create_checkout(
         plans=plans,
         at=_now(),
         basis=credit_basis,
+        new_term=term,
     )
 
     charge = q2(price - credit)
@@ -2754,7 +2787,13 @@ async def create_checkout(
     amount_halalas = to_halalas(charge)
 
     plan_name = plan.get("name_ar") or plan_id
-    description = f"ريحان — {plan_name}" + (" (ترقية)" if credit > 0 else "")
+    # «(ترقية)» names a move UP only; a credited month → year switch on the
+    # same or a lower plan is labelled by its «(اشتراك سنوي)» suffix alone.
+    upgrade = credit > 0 and not (
+        month_to_year
+        and (new_rank is None or current_rank is None or new_rank <= current_rank)
+    )
+    description = f"ريحان — {plan_name}" + (" (ترقية)" if upgrade else "")
     if yearly:
         description += " (اشتراك سنوي)"
     if batch is not None:
@@ -3249,6 +3288,9 @@ def _revalidate_credited_charge(supabase: SupabaseClient, row: dict) -> dict:
         plans=plans,
         at=created_at,
         basis=basis,
+        # 243: the row's own term — a credited month → year switch on the same
+        # plan is re-derived exactly as it was quoted.
+        new_term=BILLING_TERM_YEARLY if yearly_row else BILLING_TERM_STANDARD,
     )
     expected = q2(price - owed)
     paid = q2(row.get("amount_sar"))
