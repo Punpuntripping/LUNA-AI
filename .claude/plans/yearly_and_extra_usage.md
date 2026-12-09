@@ -1,7 +1,8 @@
 # Yearly subscriptions + included extra usage — plan & build contract
 
-Status: **LIVE FOR TEST ACCOUNTS 2026-12-08 22:20 Riyadh** (master 6aa25e0; 239 + 240 applied,
-yearly prices set, YEARLY_ENABLED + YEARLY_USERS on luna-backend). Public launch NOT done.
+Status: **PUBLIC 2026-12-09 ~15:00 Riyadh** (master 150b682; 239 + 240 + 242 + 239b applied,
+YEARLY_ENABLED=true, YEARLY_USERS="" = everyone, web YEARLY_PUBLIC = true, legal published).
+Refund rule CHANGED by the owner at launch — see the 2026-12-09 entry below.
 Worktree `C:\Programming\LUNA_AI_yearly`, branch `feat/yearly-subscriptions` (off 8ca640b).
 Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-assessor.
 
@@ -69,6 +70,24 @@ Migrations **239** (yearly) and **240** (extra usage). 238 is claimed by search-
 - Same evening, unrelated: migration **241** (Pro profession offer 19.90 → 39.90 × 2) applied —
   see the header of `shared/db/migrations/241_pro_t1_39_90.sql`. Branch commit
   only; rides the next master push.
+- **PUBLIC LAUNCH 2026-12-09** (owner: "i have tested the usage data, u can commit and publish to
+  the whole"; xl0rch test: 2 messages on extra, 1.41 pts). Asked about the unapproved legal text →
+  owner CHANGED THE REFUND RULE: "the full month refund is on the offer only, otherwise it will
+  revert to a refund within the first week + the fees". Built: **242** (yearly_checkout_price
+  stamps full_30d on an OFFER sale only; once per person unchanged); backend — renewals never
+  stamped/never full, `YEARLY_REFUND_WINDOW` 7 days + fee for any other yearly row, list-price
+  sale never stamped full_30d even if the DB says so; web — «استرداد كامل خلال 30 يوماً» only on
+  offer cards, receipts note states both rules; 239b refund paragraph + legal §5.11 / promo §6.3
+  rewritten, «آخر تحديث» 9 ديسمبر 2026م (LEGAL_VERSION not bumped). Backend 709 pass + 4 known;
+  web 242/242. Sequence: quiet (0 in flight) → 242 applied → YEARLY_USERS "" (skip-deploy) →
+  push 150b682:master (6aa25e0..150b682: 241 file, plan, YEARLY_PUBLIC, legal, refund rule) →
+  both deploys SUCCESS on 150b682 → test@luna-legal.dev now offered all 3 plans → /pricing has the
+  toggle, yearly panel, offer prices, refund line; /terms + /promo-terms show the new clauses →
+  239b applied (product_docs yearly + extra usage sections) → xl0rch restored (override NULL,
+  manual grant voided 'manual_test_ended').
+- STILL OPEN (owner): «بحث شامل» closed while on extra usage; year-2 renewals grant no extra
+  usage; no renewal reminder email (SMTP broken) before a yearly renewal charges; app catalog
+  lines need an OTA; Pro profession offer (39.90 × 2) still ends 2026-12-31.
 
 ---
 
