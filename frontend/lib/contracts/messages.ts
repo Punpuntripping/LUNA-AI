@@ -5,6 +5,7 @@ import type { AgentFamily, WorkspaceItemKind } from "./agents";
 import type { ExtendedPlanCard, PlanChoicePayload } from "./extended-plan";
 import type { LibraryLink } from "./library-links";
 import type { QuoteRef } from "./quote-refs";
+import type { FollowUpAnswer } from "./follow-up-questions";
 
 // ==========================================
 // MESSAGES
@@ -39,6 +40,14 @@ export interface MessageMetadata {
   follow_up_question?: string;
   /** Internal: which gap/fact the follow-up question targets. Never shown. */
   question_basis?: string;
+  /**
+   * «أسئلة المتابعة» put under this reply (follow-up-questions.ts). Ids + text
+   * only — the rows themselves (status, choices) come from
+   * ``GET /conversations/{id}/questions``.
+   */
+  follow_up_questions?: { question_id: string; text: string }[];
+  /** The reply went out before its questions were ready (late path). */
+  follow_up_questions_pending?: boolean;
   /**
    * Templates a writer draft was built on. An EMPTY list means a draft was
    * produced without a template; the key is ABSENT on turns that drafted
@@ -184,4 +193,13 @@ export interface SendMessagePayload {
    * button's label. Omit for a typed message.
    */
   plan_choice?: PlanChoicePayload | null;
+  /**
+   * What this client can show — ``["follow_up_sheet"]`` (FOLLOW_UP_SHEET_FEATURE)
+   * makes the responder stop asking in the bubble. Send on EVERY message.
+   */
+  client_features?: string[] | null;
+  /** Answers from the «أسئلة المتابعة» sheet (``content`` = buildFollowUpReply). */
+  question_answers?: FollowUpAnswer[] | null;
+  /** Questions skipped in the sheet on this send → pending. */
+  skipped_question_ids?: string[] | null;
 }

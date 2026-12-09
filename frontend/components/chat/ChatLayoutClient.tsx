@@ -96,7 +96,15 @@ export function ChatLayoutClient({ children }: ChatLayoutClientProps) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      if (document.querySelector("[role='dialog'], [role='menu'], [role='listbox']")) return;
+      // The «أسئلة المتابعة» sheet is not "on top": it lives in the chat
+      // column, which full page hides. It must not swallow this key.
+      if (
+        document.querySelector(
+          "[role='dialog']:not([data-follow-up-sheet]), [role='menu'], [role='listbox']",
+        )
+      ) {
+        return;
+      }
       setWorkspaceExpanded(conversationId, false);
     };
     window.addEventListener("keydown", onKeyDown);

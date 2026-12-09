@@ -57,6 +57,11 @@ export async function openMessageStream(
     ...(payload.attachment_ids?.length ? { attachment_ids: payload.attachment_ids } : {}),
     // «بحث شامل» plan-card button: resumes the paused run with that option.
     ...(payload.plan_choice ? { plan_choice: payload.plan_choice } : {}),
+    // What this build can show (`follow_up_sheet`) — on every send.
+    ...(payload.client_features?.length ? { client_features: payload.client_features } : {}),
+    // «أسئلة المتابعة» answers: `content` is then the س/ج text.
+    ...(payload.question_answers?.length ? { question_answers: payload.question_answers } : {}),
+    ...(payload.skipped_question_ids?.length ? { skipped_question_ids: payload.skipped_question_ids } : {}),
   });
 
   const post = async (token: string) => {

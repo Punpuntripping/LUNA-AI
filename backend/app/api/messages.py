@@ -75,6 +75,10 @@ async def send_message(
             request=request,
             attachment_ids=body.attachment_ids,
             plan_choice=body.plan_choice,
+            # «أسئلة المتابعة» (search_assessor_threads.md §15.4 d/e).
+            client_features=body.client_features,
+            question_answers=body.question_answers,
+            skipped_question_ids=body.skipped_question_ids,
         ),
         media_type="text/event-stream",
         headers={

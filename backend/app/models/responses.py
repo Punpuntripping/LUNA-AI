@@ -172,6 +172,39 @@ class ConversationResponse(BaseModel):
     conversation: ConversationDetail
 
 
+# ── «أسئلة المتابعة» (search_assessor_threads.md §15) ─────
+# Wire shapes: frontend/lib/contracts/follow-up-questions.ts. Deliberately NO
+# why_open / thread / answer / closed_by — the model is the allow-list, so a
+# stray column can never reach the client.
+
+class FollowUpChoiceOut(BaseModel):
+    label: str
+    description: str = ""
+
+
+class FollowUpQuestionOut(BaseModel):
+    question_id: str
+    message_id: Optional[str] = None  # the assistant reply that asked it
+    text: str
+    kind: str                          # fact | ocr | fork | priority | document
+    priority: int                      # 3 «حاسم» · 2 «مهم»
+    options: list[FollowUpChoiceOut] = []
+    document: str = ""                 # kind document only
+    seq: int = 0
+    status: str                        # open | pending | answered | closed
+    created_at: Optional[str] = None   # ISO, passed through as stored
+
+
+class FollowUpQuestionsResponse(BaseModel):
+    """GET /api/v1/conversations/{conversation_id}/questions"""
+    questions: list[FollowUpQuestionOut]
+
+
+class UpdateQuestionsResponse(BaseModel):
+    """PATCH /api/v1/conversations/{conversation_id}/questions"""
+    updated: int
+
+
 # ── Cases ──────────────────────────────────────────────
 
 class CaseSummary(BaseModel):

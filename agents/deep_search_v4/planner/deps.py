@@ -164,6 +164,13 @@ class PlannerDeps:
     emit_sse: Callable[[dict], None] | None = None
     _events: list[dict] = field(default_factory=list)
 
+    # --- «أسئلة المتابعة» (search_assessor_threads.md §15.4 b) -------------
+    # Set by the orchestrator when the sheet is on for the user: called with
+    # ``(retrieval_query, agg_output)`` the moment the aggregator's report is
+    # ready, BEFORE the responder; returns the assessment handle
+    # (``BesideAssessment``) or None. The runner carries it on the turn result.
+    on_report_ready: Callable[[str, Any], Any] | None = None
+
     # --- fetch_article accumulator -----------------------------------------
     # Successful ``fetch_article`` calls append ``{regulation, article_number,
     # content, confidence}`` here during the decider's tool loop; the runner

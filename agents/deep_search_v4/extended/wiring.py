@@ -1218,6 +1218,70 @@ async def _run_option(
     yield {"type": "agent_run_finished", "agent_family": AGENT_FAMILY}
 
 
+def _assess_merged(
+    published: Any,
+    merged_item: Any,
+    reports: Sequence[Any],
+    *,
+    pause: ExtendedPlanPause,
+    supabase: Any,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    message_id: str | None,
+    shown: bool = False,
+) -> "asyncio.Task | None":
+    """The search assessor's merge step (.claude/plans/search_assessor_threads.md §4,
+    D17): started once the merged item is published; it waits for every search's own
+    assessment. No merged item (merger failed / one report) → nothing: the searches'
+    own assessments stand. ``shown`` — the «أسئلة المتابعة» sheet is on: its questions
+    go under the final reply (§15.4 b), which waits for the returned task.
+    Background task, flag-gated; never raises."""
+    try:
+        merged_id = getattr(published, "merged_item_id", None)
+        if not merged_id or merged_item is None:
+            return None
+        from agents.memory.search_assessor import schedule_merge_assessment
+        from backend.app.services.masking_service import encode_active
+
+        # The plan is stored decoded: its titles are encoded like the rest of the
+        # model's input. The merged answer and the merger's output are model text
+        # (already encoded); describe_query is the intake-encoded message.
+        posted = sorted((r for r in reports if getattr(r, "item_id", None)), key=lambda r: r.index)
+        return schedule_merge_assessment(
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            merged_item_id=merged_id,
+            merged_answer=str(getattr(merged_item, "synthesis_md", "") or ""),
+            merger=getattr(merged_item, "merger", None),
+            map_id=str(pause.map_id or ""),
+            request=pause.describe_query,
+            reports=[(str(r.item_id), encode_active(str(getattr(r.request, "title", "") or ""))) for r in posted],
+            message_id=message_id,
+            case_id=case_id,
+            shown=shown,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("extended_search: merge assessment not scheduled (%s)", type(exc).__name__)
+        return None
+
+
+def _follow_up_sheet(user_id: str) -> bool:
+    """The «أسئلة المتابعة» sheet is on for this turn: the flag is on for the user
+    AND the client declared it shows the sheet. Only then are the merge's
+    questions put under the reply, the reply waits for them and the summary
+    responder stops asking — an app build without the sheet (or a headless
+    caller) keeps today's reply, with no wait and no questions it cannot show.
+    Never raises."""
+    try:
+        from agents.utils.follow_up_flags import follow_up_sheet_active
+
+        return follow_up_sheet_active(user_id)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _run_plan(
     pause: ExtendedPlanPause,
     option: str,
@@ -1242,6 +1306,7 @@ async def _run_plan(
     orch = _orch()
     t0 = perf_counter()
     plan = pause.plan if option == "plan" else pause.plan.model_copy(update={"requests": list(requests)})
+    follow_up_events: list[dict] = []
     try:
         await orch._settle_memory_writer(memory_task, conversation_id, consumer="deep_planner")
         recent = history_before_card(
@@ -1338,13 +1403,23 @@ async def _run_plan(
                 query=pause.describe_query, plan=plan, detail_level=detail_level,
                 task_label=pause.task_label or None, run_id=pause.run_id,
             )
+            sheet = _follow_up_sheet(user_id)
+            merge_task = _assess_merged(
+                published, merged_item, reports, pause=pause, supabase=supabase, user_id=user_id,
+                conversation_id=conversation_id, case_id=case_id, message_id=assistant_message_id,
+                shown=sheet,
+            )
+            asking = sheet and merge_task is not None
 
             summary_deps = factory(0)
             summary_deps.emit_sse = queue.put_nowait
             box = {}
             try:
                 async for prog in _drive(
-                    _summary(answer, query=pause.describe_query, deps=summary_deps, mode=_merged_mode(requests)),
+                    _summary(
+                        answer, query=pause.describe_query, deps=summary_deps, mode=_merged_mode(requests),
+                        **({"sheet": True} if asking else {}),
+                    ),
                     queue, box,
                 ):
                     yield prog
@@ -1354,6 +1429,14 @@ async def _run_plan(
             except Exception as exc:  # noqa: BLE001 - the answer is published; say so
                 logger.error("extended_search: chat summary failed (%s)", exc, exc_info=True)
                 turn = None
+            if asking:
+                # D22: the final reply waits for the merge's questions, up to the
+                # ceiling after the summary; past it → the late path.
+                from agents.memory.search_assessor import wait_for_questions
+
+                follow_up_events = orch.follow_up_question_events(
+                    await wait_for_questions(merge_task), assistant_message_id,
+                )
 
         response = getattr(turn, "response", None)
         chat_summary = (getattr(response, "chat_summary_md", "") or "") if response is not None else ""
@@ -1373,6 +1456,7 @@ async def _run_plan(
             },
             follow_up_question=getattr(turn, "follow_up_question", None),
             question_basis=getattr(turn, "question_basis", None),
+            follow_up_events=follow_up_events,
         )
         yield orch._make_progress(
             "done",

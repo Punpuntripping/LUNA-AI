@@ -69,6 +69,9 @@ import type {
   FileMatchResponse,
   FileRefSectionResponse,
   FilesStatusResponse,
+  FollowUpAnswer,
+  FollowUpQuestionsResponse,
+  UpdateFollowUpQuestionsResponse,
   LibraryFileDetail,
   LibraryFileListResponse,
   OtpRequestResponse,
@@ -78,6 +81,7 @@ import type {
   WorkspaceItemFileRefsResponse,
   WorkspaceItemReferencesResponse,
 } from "@/lib/contracts";
+import { FOLLOW_UP_SHEET_FEATURE } from "@/lib/contracts/follow-up-questions";
 import { supabase } from "@/lib/supabase";
 import { loginHref } from "@/lib/safe-next";
 import { getLastAuthIdentity } from "@/lib/auth-identity";
@@ -743,6 +747,10 @@ export const messagesApi = {
       attachment_ids?: string[];
       /** «بحث شامل» plan-card button (SendMessagePayload.plan_choice). */
       plan_choice?: PlanChoicePayload | null;
+      /** «أسئلة المتابعة» sheet: the answers this message carries. */
+      question_answers?: FollowUpAnswer[];
+      /** «أسئلة المتابعة» sheet: the questions skipped in the same sheet. */
+      skipped_question_ids?: string[];
     }
   ): Promise<Response> => {
     const url = `${API_BASE}${API_PREFIX}/conversations/${conversationId}/messages`;
@@ -753,9 +761,22 @@ export const messagesApi = {
       if (accessToken) {
         headers["Authorization"] = `Bearer ${accessToken}`;
       }
-      const body: Record<string, unknown> = { content };
+      // `client_features` rides EVERY send (search_assessor_threads.md §15.4 d):
+      // it tells the backend this client shows the «أسئلة المتابعة» sheet, so
+      // the responder stops asking its own question in the bubble. This is the
+      // one place the web POSTs a message, so no caller can forget it.
+      const body: Record<string, unknown> = {
+        content,
+        client_features: [FOLLOW_UP_SHEET_FEATURE],
+      };
       if (options?.attachment_ids?.length) body.attachment_ids = options.attachment_ids;
       if (options?.plan_choice) body.plan_choice = options.plan_choice;
+      if (options?.question_answers?.length) {
+        body.question_answers = options.question_answers;
+      }
+      if (options?.skipped_question_ids?.length) {
+        body.skipped_question_ids = options.skipped_question_ids;
+      }
       return fetch(url, {
         method: "POST",
         headers,
@@ -777,6 +798,32 @@ export const messagesApi = {
     }
     return res;
   },
+};
+
+// -----------------------------------------------
+// «أسئلة المتابعة» API (search_assessor_threads.md §15.4 e)
+// -----------------------------------------------
+
+export const followUpQuestionsApi = {
+  /**
+   * The conversation's open + pending questions — the line under each asking
+   * reply and the «الأسئلة المعلقة» pill. `messageId` narrows it to one reply
+   * (the late path's poll).
+   */
+  list: (conversationId: string, opts?: { messageId?: string }) => {
+    const searchParams = new URLSearchParams({ status: "open,pending" });
+    if (opts?.messageId) searchParams.set("message_id", opts.messageId);
+    return api.get<FollowUpQuestionsResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/questions?${searchParams.toString()}`,
+    );
+  },
+
+  /** «تخطي» without sending anything: open → pending. */
+  park: (conversationId: string, questionIds: string[]) =>
+    api.patch<UpdateFollowUpQuestionsResponse>(
+      `/conversations/${encodeURIComponent(conversationId)}/questions`,
+      { question_ids: questionIds, status: "pending" },
+    ),
 };
 
 // -----------------------------------------------

@@ -266,6 +266,40 @@ def _row_follow_up_question(row: dict) -> str | None:
     return q if isinstance(q, str) else None
 
 
+#: Hard cap on the questions named in one follow-up-questions note.
+FOLLOW_UP_QUESTIONS_NOTE_MAX = 8
+
+
+def build_follow_up_questions_note(questions: list[dict] | None) -> str | None:
+    """One-line note naming the «أسئلة المتابعة» shown under an assistant turn
+    (search_assessor_threads.md §15.4 f) — from ``metadata.follow_up_questions``
+    (``[{question_id, text}]``). The sheet's answers come back as a user message of
+    «س: … / ج: …» pairs; without this note an agent reading history cannot tell
+    that those were the questions this reply put. ``None`` when empty."""
+    texts: list[str] = []
+    for q in questions or []:
+        text = " ".join(str(q.get("text") or "").split()) if isinstance(q, dict) else ""
+        if not text:
+            continue
+        if len(text) > FOLLOW_UP_NOTE_MAX:
+            text = text[:FOLLOW_UP_NOTE_MAX].rstrip() + "…"
+        texts.append(text)
+        if len(texts) >= FOLLOW_UP_QUESTIONS_NOTE_MAX:
+            break
+    if not texts:
+        return None
+    return f"〔[نظام] أسئلة المتابعة المعروضة تحت هذا الرد: {neutralize_system_brackets(' · '.join(texts))}〕"
+
+
+def _row_follow_up_questions(row: dict) -> list[dict] | None:
+    """``metadata.follow_up_questions`` of a message row, tolerating odd metadata."""
+    metadata = row.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    qs = metadata.get("follow_up_questions")
+    return qs if isinstance(qs, list) else None
+
+
 def append_quote_refs(content: str, row: dict) -> str:
     """``content`` with the quotes its ``[n]`` markers open, as the user can read them.
 
@@ -294,14 +328,16 @@ def append_next_steps_note(content: str, row: dict) -> str:
 
     Order mirrors the bubble: the follow-up question note
     (:func:`build_follow_up_note`, from ``metadata.follow_up_question``) first,
-    then the chips note (:func:`build_next_steps_note`). A row with neither
-    field is returned unchanged (every row written before the unified
+    then the «أسئلة المتابعة» note (:func:`build_follow_up_questions_note`),
+    then the chips note (:func:`build_next_steps_note`). A row with none of these
+    fields is returned unchanged (every row written before the unified
     responder).
     """
     notes = [
         n
         for n in (
             build_follow_up_note(_row_follow_up_question(row)),
+            build_follow_up_questions_note(_row_follow_up_questions(row)),
             build_next_steps_note(_row_next_steps(row)),
         )
         if n

@@ -60,7 +60,7 @@ export const DEMO_COMPOSER_CTA = "ابدأ محادثة جديدة";
 
 // Web ChatInput.tsx:870 (no create-on-attach handler).
 const MSG_NEEDS_CONVERSATION = "ابدأ محادثة أولاً قبل إضافة المرفقات";
-const MSG_PICKER_FAILED = "تعذّر فتح الملفات — حاول مجدداً";
+export const MSG_PICKER_FAILED = "تعذّر فتح الملفات — حاول مجدداً";
 
 export interface ComposerProps {
   value: string;

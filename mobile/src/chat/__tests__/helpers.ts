@@ -122,6 +122,12 @@ export class FakeCache implements ChatCacheAdapter {
   async lookupWorkspaceItems(_id: string, itemIds: string[]) {
     return this.workspace.filter((w) => itemIds.includes(w.item_id));
   }
+  invalidateFollowUps(id: string) {
+    this.log.push(`invalidate:follow-ups:${id}`);
+  }
+  parkFollowUps(id: string, answeredIds: string[]) {
+    this.log.push(`park:follow-ups:${id}:${answeredIds.join(",")}`);
+  }
 
   count(entry: string): number {
     return this.log.filter((l) => l === entry).length;

@@ -510,3 +510,8 @@ class SpecialistResult(BaseModel):
     # Both None on every unflagged path.
     follow_up_question: str | None = None
     question_basis: str | None = None
+    # «أسئلة المتابعة» (search_assessor_threads.md §15.4 c): the
+    # ``follow_up_questions`` / ``follow_up_questions_pending`` events of this
+    # reply, yielded after the bubble and the ``follow_up`` event, before
+    # ``next_steps`` / ``done``. Text is REAL (stored rows). Empty when off.
+    follow_up_events: list[dict] = Field(default_factory=list)

@@ -108,6 +108,10 @@ class PlannerTurnResult:
     # schema = its cached prefix) stays byte-identical. None on the old path.
     follow_up_question: str | None = None
     question_basis: str | None = None
+    # «أسئلة المتابعة» (search_assessor_threads.md §15.4 b): the assessment started
+    # beside the responder (``deps.on_report_ready``), or None. The orchestrator
+    # binds it to the published report and waits for its questions.
+    assessment: Any = None
     # paused (and extended: the run that planned it, for the card's planner cost)
     planner_result: Any = None
     deferred: "DeferredToolRequests | None" = None
@@ -259,6 +263,8 @@ async def _run_unified_responder(
     deps: PlannerDeps,
     agg_output: "AggregatorOutput",
     decision: PlannerDecision,
+    *,
+    sheet: bool = False,
 ) -> tuple[PlannerResponse, Any] | None:
     """Phase 3 on the unified responder (plan unified_responder.md §5.1).
 
@@ -312,6 +318,7 @@ async def _run_unified_responder(
         conversation_id=getattr(deps, "conversation_id", "") or "",
         wi_alias_map=dict(getattr(deps, "wi_alias_map", None) or {}),
         conversation_memory_md=getattr(deps, "conversation_memory_md", None),
+        questions_below=sheet,
     )
     out = await run_responder(inp, model_override=deps.model_override)
     if out is None:
@@ -791,6 +798,9 @@ async def _run_planner_turn(
             retrieval_query=retrieval_query,
         )
 
+    # ── «أسئلة المتابعة» — the assessor starts beside the responder (§15.4 b) ──
+    assessment = _start_assessment(deps, retrieval_query, agg_output)
+
     # ── PHASE 3 — respond ──────────────────────────────────────────────────
     # Frame the chat summary around the SAME text retrieval ran on. On resume
     # that is the composed original + question + reply, never the bare reply
@@ -800,10 +810,15 @@ async def _run_planner_turn(
     from agents.responder.wiring import responder_unified
 
     if responder_unified("deep_search"):
-        return await _phase3_unified(
+        sheet = assessment is not None and _sheet_active(deps)
+        turn = await _phase3_unified(
             retrieval_query, deps, agg_output, decision,
             decider_result=_decider_result, t2=t2,
+            **({"sheet": True} if sheet else {}),
         )
+        _reply_ready(assessment)
+        turn.assessment = assessment
+        return turn
     try:
         responder = create_planner_responder(model_override=deps.model_override)
         result = await responder.run(
@@ -868,6 +883,7 @@ async def _run_planner_turn(
             else _minimal_response(type(exc).__name__)
         )
 
+    _reply_ready(assessment)
     return PlannerTurnResult(
         kind="completed",
         response=_with_transition_line(response, agg_output),
@@ -875,7 +891,42 @@ async def _run_planner_turn(
         agg_output=agg_output,
         degraded=degraded,
         retrieval_query=retrieval_query,
+        assessment=assessment,
     )
+
+
+def _start_assessment(deps: Any, retrieval_query: str, agg_output: Any) -> Any:
+    """``deps.on_report_ready(retrieval_query, agg_output)`` — the orchestrator's
+    hook that starts the search assessor beside the responder. None when unset or
+    it fails; never raises (a turn never fails over its follow-up questions)."""
+    hook = getattr(deps, "on_report_ready", None)
+    if hook is None or agg_output is None:
+        return None
+    try:
+        return hook(retrieval_query, agg_output)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("planner: follow-up assessment not started (%s)", type(exc).__name__)
+        return None
+
+
+def _reply_ready(assessment: Any) -> None:
+    """The responder finished: the reply's wait for its questions counts from now."""
+    if assessment is not None:
+        try:
+            assessment.mark_reply_ready()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _sheet_active(deps: Any) -> bool:
+    """The client shows the «أسئلة المتابعة» sheet and the flag is on: the
+    responder stops asking (D20)."""
+    try:
+        from agents.utils.follow_up_flags import follow_up_sheet_active
+
+        return follow_up_sheet_active(getattr(deps, "user_id", ""))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 async def _phase3_unified(
@@ -886,6 +937,7 @@ async def _phase3_unified(
     *,
     decider_result: Any,
     t2: float,
+    sheet: bool = False,
 ) -> PlannerTurnResult:
     """Phase 3 when deep_search is on ``RESPONDER_UNIFIED_FAMILIES``.
 
@@ -900,7 +952,9 @@ async def _phase3_unified(
     basis: str | None = None
     unified: tuple[PlannerResponse, Any] | None = None
     try:
-        unified = await _run_unified_responder(retrieval_query, deps, agg_output, decision)
+        unified = await _run_unified_responder(
+            retrieval_query, deps, agg_output, decision, **({"sheet": True} if sheet else {}),
+        )
     except Exception as exc:  # noqa: BLE001 — run_responder never raises; belt-and-braces
         logger.error("planner: unified responder wiring raised (%s)", exc, exc_info=True)
         unified = None
@@ -914,6 +968,11 @@ async def _phase3_unified(
         response, out = unified
         follow_up = getattr(out, "follow_up_question", None)
         basis = getattr(out, "question_basis", None)
+        if sheet:
+            # D20 — the sheet asks; the responder's own question and its
+            # «answer» chips are dropped by code whatever the model wrote.
+            follow_up = basis = None
+            response.next_steps = [s for s in response.next_steps if getattr(s, "kind", "") != "answer"]
         emit(deps, {
             "event": EVENT_RESPONDED,
             "build_artifact": response.build_artifact,

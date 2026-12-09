@@ -1,28 +1,39 @@
 """
 Conversations API routes — /api/v1/conversations/
-6 endpoints: list, create, detail, update, delete, end-session
+8 endpoints: list, create, detail, update, delete, end-session, and the
+«أسئلة المتابعة» pair (GET / PATCH /{conversation_id}/questions).
 """
 from __future__ import annotations
 
 import logging
+import uuid as uuid_module
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from supabase import Client as SupabaseClient
 
 from backend.app.deps import get_current_user, get_supabase, validate_uuid
+from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.models.requests import (
     CreateConversationRequest,
     UpdateConversationRequest,
+    UpdateQuestionsRequest,
 )
 from backend.app.models.responses import (
     ConversationDetail,
     ConversationListResponse,
     ConversationResponse,
     ConversationSummary,
+    FollowUpQuestionsResponse,
     SuccessResponse,
+    UpdateQuestionsResponse,
 )
-from backend.app.services import conversation_service
+from backend.app.services import conversation_service, question_service
+from backend.app.services.case_service import get_user_id
+from backend.app.services.message_service import (
+    verify_conversation_ownership,
+    verify_conversation_read_access,
+)
 from shared.auth.jwt import AuthUser
 from shared.db.run import run_db
 
@@ -189,6 +200,95 @@ async def end_session(
     )
 
     return ConversationResponse(conversation=_to_conversation_detail(data))
+
+
+# ============================================
+# «أسئلة المتابعة» — GET / PATCH /{conversation_id}/questions
+# (.claude/plans/search_assessor_threads.md §15.4 e; wire shapes in
+# frontend/lib/contracts/follow-up-questions.ts)
+# ============================================
+
+_MSG_BAD_QUESTION_STATUS = "حالة السؤال غير صالحة"
+_MSG_BAD_MESSAGE_ID = "معرف الرسالة غير صالح"
+
+
+def _parse_statuses(raw: Optional[str]) -> list[str]:
+    """``open,pending`` → ``["open", "pending"]``. Absent / blank → the default
+    (open + pending). Any unknown status → 422 (Arabic)."""
+    parts = [p.strip() for p in (raw or "").split(",") if p.strip()]
+    if not parts:
+        return list(question_service.DEFAULT_LIST_STATUSES)
+    out: list[str] = []
+    for p in parts:
+        if p not in question_service.QUESTION_STATUSES:
+            raise LunaHTTPException(
+                status_code=422, code=ErrorCode.VALIDATION_ERROR, detail=_MSG_BAD_QUESTION_STATUS,
+            )
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _parse_message_id(raw: Optional[str]) -> Optional[str]:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return str(uuid_module.UUID(raw.strip()))
+    except (ValueError, AttributeError):
+        raise LunaHTTPException(
+            status_code=422, code=ErrorCode.VALIDATION_ERROR, detail=_MSG_BAD_MESSAGE_ID,
+        ) from None
+
+
+@router.get("/{conversation_id}/questions", response_model=FollowUpQuestionsResponse)
+async def list_follow_up_questions(
+    conversation_id: str,
+    # Parsed by hand (not Query constraints) so every refusal is the Arabic 422.
+    status: Optional[str] = Query(
+        None, description="Comma list of open,pending,answered,closed (default open,pending)",
+    ),
+    message_id: Optional[str] = Query(None, description="Only the questions this reply asked"),
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """The sheet / the line under a reply / the «الأسئلة المعلقة» pill."""
+    statuses = _parse_statuses(status)
+    wanted_message_id = _parse_message_id(message_id)
+    user_id = await run_db(get_user_id, supabase, current_user.auth_id)
+    # Read path: the owner, or a viewer of a shared demo conversation — whose
+    # list is then empty, since rows are filtered on the CALLER's user_id. Any
+    # other non-owner gets the same 404 as every conversation route.
+    await run_db(verify_conversation_read_access, supabase, conversation_id, user_id)
+    questions = await run_db(
+        question_service.list_questions,
+        supabase,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        statuses=statuses,
+        message_id=wanted_message_id,
+    )
+    return FollowUpQuestionsResponse(questions=questions)
+
+
+@router.patch("/{conversation_id}/questions", response_model=UpdateQuestionsResponse)
+async def update_follow_up_questions(
+    conversation_id: str,
+    body: UpdateQuestionsRequest,
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """«تخطي» without sending anything: open → pending. Ids not in this
+    conversation, not the caller's, or not open are simply not counted."""
+    user_id = await run_db(get_user_id, supabase, current_user.auth_id)
+    await run_db(verify_conversation_ownership, supabase, conversation_id, user_id)
+    updated = await run_db(
+        question_service.mark_pending,
+        supabase,
+        conversation_id=conversation_id,
+        user_id=user_id,
+        question_ids=body.question_ids,
+    )
+    return UpdateQuestionsResponse(updated=updated)
 
 
 # ============================================

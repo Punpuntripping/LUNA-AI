@@ -159,8 +159,11 @@ function MyBlogMenuList({ onPick }: { onPick: (token: string) => void }) {
  * «الملفات» list — mounts (and therefore fetches) only when the مرفق submenu
  * opens. Newest first, as the library returns it; a typed filter narrows long
  * libraries (the largest has ~170 files).
+ *
+ * Exported for the «أسئلة المتابعة» sheet's «من ملفاتي» (the same picker, in
+ * its own dropdown) — render it inside a `DropdownMenuContent`.
  */
-function MyFilesMenuList({ onPick }: { onPick: (pick: LibraryFilePick) => void }) {
+export function MyFilesMenuList({ onPick }: { onPick: (pick: LibraryFilePick) => void }) {
   const { data, isPending, isError } = useLibraryFiles();
   const [query, setQuery] = useState("");
 

@@ -336,12 +336,18 @@ const config: Config = {
           "0%": { opacity: "0", transform: "translateY(2px)" },
           "100%": { opacity: "1", transform: "translateY(0)" },
         },
+        // «أسئلة المتابعة» sheet: rises out of the composer it covers.
+        "follow-up-sheet-in": {
+          "0%": { opacity: "0", transform: "translateY(2.5rem)" },
+          "100%": { opacity: "1", transform: "translateY(0)" },
+        },
       },
       animation: {
         blink: "blink 1s step-end infinite",
         "bounce-dot": "bounce-dot 1.2s ease-in-out infinite",
         "ds-bar-sweep": "ds-bar-sweep 2s ease-in-out infinite",
         "ds-fade-in": "ds-fade-in 300ms var(--ease-standard) both",
+        "follow-up-sheet-in": "follow-up-sheet-in 320ms var(--ease-emphasized) both",
       },
     },
   },

@@ -3,7 +3,8 @@ Pydantic request models for API endpoints.
 """
 from __future__ import annotations
 
-from typing import Literal, Optional
+import uuid as _uuid
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
@@ -182,6 +183,61 @@ class PlanChoice(BaseModel):
     option: Literal["plan", "cheaper", "ordinary"]
 
 
+_MSG_BAD_QUESTION_ID = "معرف السؤال غير صالح"
+_MSG_BAD_DOCUMENT_ID = "معرف المستند غير صالح"
+
+
+def _canonical_uuid(v: Any, message: str) -> str:
+    """``v`` as a canonical (lower-case, hyphenated) UUID string, or ValueError
+    with the Arabic ``message``. Ids reach Postgres ``uuid`` columns: a malformed
+    one would otherwise surface as a 500 from PostgREST."""
+    if not isinstance(v, str):
+        raise ValueError(message)
+    try:
+        return str(_uuid.UUID(v.strip()))
+    except (ValueError, AttributeError):
+        raise ValueError(message) from None
+
+
+def _uuid_list(values: Optional[list], message: str) -> Optional[list[str]]:
+    """Canonical UUIDs, first occurrence kept. ``None`` stays ``None``."""
+    if values is None:
+        return None
+    out: list[str] = []
+    for v in values:
+        u = _canonical_uuid(v, message)
+        if u not in out:
+            out.append(u)
+    return out
+
+
+class QuestionAnswer(BaseModel):
+    """One answer from the «أسئلة المتابعة» sheet
+    (frontend/lib/contracts/follow-up-questions.ts ``FollowUpAnswer``; the
+    display-only ``document_names`` never reaches the backend — extra keys are
+    ignored)."""
+    question_id: str
+    choice: Optional[str] = Field(None, max_length=300)
+    text: Optional[str] = Field(None, max_length=4_000)
+    # Files attached to a document question (also sent in ``attachment_ids``).
+    document_ids: Optional[list[str]] = Field(None, max_length=10)
+
+    @field_validator("question_id", mode="before")
+    @classmethod
+    def check_question_id(cls, v):
+        return _canonical_uuid(v, _MSG_BAD_QUESTION_ID)
+
+    @field_validator("choice", "text", mode="before")
+    @classmethod
+    def check_null_bytes(cls, v):
+        return _reject_null_bytes(v) if isinstance(v, str) else v
+
+    @field_validator("document_ids")
+    @classmethod
+    def check_document_ids(cls, v):
+        return _uuid_list(v, _MSG_BAD_DOCUMENT_ID)
+
+
 class SendMessageRequest(BaseModel):
     """POST /api/v1/conversations/{conversation_id}/messages"""
     content: str = Field(..., min_length=1, max_length=10_000)
@@ -189,11 +245,56 @@ class SendMessageRequest(BaseModel):
     # Set only by a plan-card button (``content`` is then the button's label);
     # absent / null for every typed message.
     plan_choice: Optional[PlanChoice] = None
+    # What this client can show (search_assessor_threads.md §15.4 d):
+    # ``["follow_up_sheet"]`` makes the responder stop asking in the bubble.
+    # Absent on old app builds — they keep today's behaviour.
+    client_features: Optional[list[str]] = Field(None, max_length=10)
+    # «أسئلة المتابعة» sheet (§15.4 e): the answers sent with this message
+    # (``content`` is the س/ج text the client built) and the questions skipped
+    # in the same sheet. Both absent on a typed message.
+    question_answers: Optional[list[QuestionAnswer]] = Field(None, max_length=10)
+    skipped_question_ids: Optional[list[str]] = Field(None, max_length=30)
 
     @field_validator("content", mode="before")
     @classmethod
     def check_null_bytes(cls, v):
         return _reject_null_bytes(v) if isinstance(v, str) else v
+
+    @field_validator("client_features")
+    @classmethod
+    def check_client_features(cls, v):
+        if v is None:
+            return v
+        for f in v:
+            if len(f) > 40:
+                raise ValueError("اسم الميزة أطول من المسموح")
+            _reject_null_bytes(f)
+        return v
+
+    @field_validator("skipped_question_ids")
+    @classmethod
+    def check_skipped_question_ids(cls, v):
+        return _uuid_list(v, _MSG_BAD_QUESTION_ID)
+
+
+class UpdateQuestionsRequest(BaseModel):
+    """PATCH /api/v1/conversations/{conversation_id}/questions — «تخطي» without
+    sending anything. Only ``open`` → ``pending``."""
+    question_ids: list[str] = Field(..., min_length=1, max_length=50)
+    status: Literal["pending"]
+
+    @field_validator("question_ids")
+    @classmethod
+    def check_question_ids(cls, v):
+        return _uuid_list(v, _MSG_BAD_QUESTION_ID)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def check_status(cls, v):
+        # Ahead of the Literal check, so the refusal reads in Arabic.
+        if v != "pending":
+            raise ValueError("حالة السؤال غير صالحة")
+        return v
 
 
 # ── Memories ──────────────────────────────────────────

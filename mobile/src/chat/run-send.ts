@@ -1,8 +1,12 @@
 import {
+  FOLLOW_UP_SHEET_FEATURE,
+  parseFollowUpQuestions,
   parseNextSteps,
   parseTemplatesUsed,
   PLACEHOLDER_LIVE_CAP_MS,
   type Attachment,
+  type FollowUpAnswer,
+  type FollowUpQuestion,
   type Message,
   type MessageListResponse,
   type MessageMetadata,
@@ -67,10 +71,32 @@ export type OpenStream = (
   signal: AbortSignal,
 ) => Promise<ReadableStream<Uint8Array>>;
 
+/** «أسئلة المتابعة» (search_assessor_threads.md §15): where a reply's
+ *  questions go when they reach the app. Production: follow-up/controller.ts. */
+export interface FollowUpSink {
+  /** `follow_up_questions` on the live stream: into the list, the sheet slides up. */
+  questions(conversationId: string, messageId: string, questions: FollowUpQuestion[]): void;
+  /** `follow_up_questions_pending`: poll until they land. `autoOpen: false` =
+   *  only the list (a reply that arrived by poll never raises the sheet). */
+  pending(conversationId: string, messageId: string, options?: { autoOpen?: boolean }): void;
+  /** A send started here: an open sheet closes, a late one no longer opens. */
+  sendStarted(conversationId: string): void;
+  reset(): void;
+}
+
+/** What the «أسئلة المتابعة» sheet's one message carries beside its س/ج text. */
+export interface FollowUpSend {
+  /** `SendMessagePayload.question_answers`. */
+  answers: FollowUpAnswer[];
+  /** `SendMessagePayload.skipped_question_ids`. */
+  skippedIds: string[];
+}
+
 export interface ChatEngineDeps {
   openStream: OpenStream;
   cache: ChatCacheAdapter;
   store: StreamStore;
+  followUps?: FollowUpSink;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   idleTimeoutMs?: number;
@@ -99,6 +125,9 @@ export interface SendParams {
    *  is then the button's label. Sent with no attachments; a refusal hands no
    *  text back (it was never typed — the card's buttons come back instead). */
   planChoice?: PlanChoicePayload | null;
+  /** The «أسئلة المتابعة» sheet's answers: `content` is then the س/ج text it
+   *  built. A refusal hands no text back (it was never typed). */
+  followUp?: FollowUpSend | null;
 }
 
 export type RefusalReason = "quota" | "parallel_limit" | "duplicate";
@@ -204,6 +233,12 @@ function planChoiceOf(message: Message): PlanChoicePayload | null {
     : null;
 }
 
+/** The reply a follow-up event belongs to: the event's own id, else the
+ *  assistant message this stream is writing. */
+function followUpMessageId(value: unknown, assistantId: string | null): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : assistantId;
+}
+
 function arabicOr(value: unknown, fallback: string): string {
   return typeof value === "string" && ARABIC_LETTER.test(value) ? value.trim() : fallback;
 }
@@ -240,6 +275,10 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
 
   const active = new Map<string, SendCtx>();
   const watches = new Map<string, RecoveryWatch>();
+  /** The sheet payload of an answer message that failed before the server took
+   *  it, by its failed row id: «إعادة المحاولة» sends the same answers (the
+   *  questions are marked answered, not parked as an ordinary message would). */
+  const failedFollowUps = new Map<string, FollowUpSend>();
   let sendSeq = 0;
 
   const owns = (ctx: SendCtx) => active.get(ctx.conversationId) === ctx;
@@ -254,12 +293,19 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
   const committed = (ctx: SendCtx) => {
     if (ctx.committed) return;
     ctx.committed = true;
+    // The server took the message: the questions it answers are done, every
+    // other open one is parked («الأسئلة المعلقة») — shown at once, settled by
+    // the refetch when the turn ends.
+    cache.parkFollowUps(ctx.conversationId, ctx.params.followUp?.answers.map((a) => a.question_id) ?? []);
     ctx.params.onCommitted?.();
   };
 
   const fail = (ctx: SendCtx, message: string): SendResult => {
     release(ctx);
-    if (!ctx.committed) cache.setMessages(ctx.conversationId, (d) => markFailed(d, ctx.optimisticId));
+    if (!ctx.committed) {
+      cache.setMessages(ctx.conversationId, (d) => markFailed(d, ctx.optimisticId));
+      if (ctx.params.followUp) failedFollowUps.set(ctx.optimisticId, ctx.params.followUp);
+    }
     store.setError(ctx.conversationId, message);
     return { status: "failed", message };
   };
@@ -270,8 +316,10 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     release(ctx);
     cache.setMessages(ctx.conversationId, (d) => removeMessage(d, ctx.optimisticId));
     store.setNotice(ctx.conversationId, notice);
-    // A plan-card click was never typed: nothing goes back into the composer.
-    const restoreText = ctx.params.content.trim() && !ctx.params.planChoice ? ctx.params.content : null;
+    // A plan-card click or the sheet's answers were never typed: nothing goes
+    // back into the composer.
+    const typed = !ctx.params.planChoice && !ctx.params.followUp;
+    const restoreText = ctx.params.content.trim() && typed ? ctx.params.content : null;
     return { status: "refused", reason, notice, restoreText };
   };
 
@@ -301,6 +349,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     cache.invalidateMessages(ctx.conversationId);
     cache.invalidateConversationLists();
+    if (ctx.committed) cache.invalidateFollowUps(ctx.conversationId);
     return { status: "stopped" };
   };
 
@@ -328,6 +377,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
     }
     cache.invalidateMessages(ctx.conversationId);
     cache.invalidateConversationLists();
+    cache.invalidateFollowUps(ctx.conversationId);
     return { status: "detached" };
   };
 
@@ -439,6 +489,7 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         if (ctx.committed) {
           cache.invalidateMessages(conv);
           cache.invalidateConversationLists();
+          cache.invalidateFollowUps(conv);
         }
         return true;
       }
@@ -467,6 +518,9 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         release(ctx);
         cache.invalidateMessages(conv);
         cache.invalidateConversationLists();
+        // «أسئلة المتابعة»: the rows as the server now has them (answered,
+        // parked, closed by this turn's search, newly asked).
+        cache.invalidateFollowUps(conv);
         if (d.artifact_ids?.length) cache.invalidateWorkspace(conv);
         ctx.outcome = ctx.paused || !assistantId ? { status: "paused" } : { status: "done", assistantMessageId: assistantId };
         return true;
@@ -526,6 +580,22 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         if (items !== undefined) ctx.templatesUsed = items;
         return false;
       }
+      case "follow_up_questions": {
+        // «أسئلة المتابعة» of this reply, ready with it (after its tokens,
+        // before `done`): into the list, and the sheet slides up on its own.
+        // Malformed rows are dropped by the parser — never worth a render.
+        const messageId = followUpMessageId(ev.data.message_id, ctx.assistantId);
+        const questions = parseFollowUpQuestions(ev.data.questions);
+        if (messageId && questions.length > 0) deps.followUps?.questions(conv, messageId, questions);
+        return false;
+      }
+      case "follow_up_questions_pending": {
+        // Still being drafted: poll for them (the sheet opens when they land,
+        // unless the user has sent another message by then).
+        const messageId = followUpMessageId(ev.data.message_id, ctx.assistantId);
+        if (messageId) deps.followUps?.pending(conv, messageId);
+        return false;
+      }
       case "heartbeat":
       case "agent_selected":
         return false;
@@ -567,8 +637,14 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       const payload: SendMessagePayload = {
         content: ctx.content,
         attachment_ids: ctx.params.attachmentIds?.length ? ctx.params.attachmentIds : null,
+        // EVERY send says this build shows the «أسئلة المتابعة» sheet — the
+        // responder then stops asking in the bubble (older builds keep it).
+        client_features: [FOLLOW_UP_SHEET_FEATURE],
       };
       if (ctx.params.planChoice) payload.plan_choice = ctx.params.planChoice;
+      const followUp = ctx.params.followUp;
+      if (followUp?.answers.length) payload.question_answers = followUp.answers;
+      if (followUp?.skippedIds.length) payload.skipped_question_ids = followUp.skippedIds;
       body = await openStream(conv, payload, ctx.stream.signal);
     } catch (err) {
       if (ctx.cancelled) return onCancelled(ctx);
@@ -645,6 +721,9 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       };
       active.set(conv, ctx);
       store.begin(conv, ctx.sendId);
+      // Any send moves the conversation on: its «أسئلة المتابعة» sheet closes
+      // and a late one no longer opens over the new turn.
+      deps.followUps?.sendStarted(conv);
       try {
         return await run(ctx);
       } finally {
@@ -666,6 +745,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       cache.setMessages(conversationId, (d) => removeMessage(d, messageId));
       store.setError(conversationId, null);
       const ids = failed.attachments.map((a) => a.document_id).filter(Boolean);
+      const followUp = failedFollowUps.get(messageId) ?? null;
+      failedFollowUps.delete(messageId);
       const result = await engine.send({
         conversationId,
         content: failed.content,
@@ -673,10 +754,13 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         optimisticAttachments: failed.attachments,
         // A failed plan-card click retries as the same choice.
         planChoice: planChoiceOf(failed),
+        // A failed «أسئلة المتابعة» answer retries with the same answers.
+        followUp,
       });
       if (result.status !== "refused" || result.reason === "duplicate") return result;
       // Not optimistic (same as markFailed): an adopt merge drops optimistic rows.
       cache.setMessages(conversationId, (d) => addOptimistic(d, { ...failed, isOptimistic: false, isFailed: true }));
+      if (followUp) failedFollowUps.set(messageId, followUp);
       return { ...result, restoreText: null };
     },
 
@@ -735,6 +819,12 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       watches.delete(conversationId);
       // Answered while detached: the frozen tracker becomes the summary chip.
       store.unpark(conversationId, w.assistantId, true);
+      // Its «أسئلة المتابعة» show as the line under it (the sheet slides up
+      // only with a live reply, never with one that arrived by poll).
+      cache.invalidateFollowUps(conversationId);
+      if (row.metadata?.follow_up_questions_pending === true) {
+        deps.followUps?.pending(conversationId, w.assistantId, { autoOpen: false });
+      }
       const ids = row.artifact_ids ?? [];
       if (ids.length === 0) return;
       cache
@@ -765,6 +855,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       }
       active.clear();
       watches.clear();
+      failedFollowUps.clear();
+      deps.followUps?.reset();
       store.reset();
     },
   };

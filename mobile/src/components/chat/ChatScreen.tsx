@@ -42,6 +42,7 @@ import {
   keyboardFrozenAfter,
   type KeyboardFreezeEvent,
 } from "@/chat/keyboard-freeze";
+import { useFollowUps } from "@/follow-up/use-follow-ups";
 import { modalCoordinator, useAnyModalOpen } from "@/lib/modal-coordinator";
 import { clearVisibleConversation, setVisibleConversation } from "@/push/handling";
 import { useArtifactInfo, useArtifactKinds } from "@/chat/use-workspace-lookup";
@@ -60,6 +61,8 @@ import { useTheme } from "@/theme/ThemeProvider";
 import { ChatRowProvider, type ChatRowActions } from "./ChatContext";
 import { Composer } from "./Composer";
 import { ConversationMenu, conversationTitle, DEFAULT_TITLE } from "./ConversationMenu";
+import { FollowUpSheet } from "./follow-up/FollowUpSheet";
+import { PendingQuestionsPill } from "./follow-up/PendingQuestionsPill";
 import { MessageRow } from "./MessageRow";
 import { NoticeBanner } from "./NoticeBanner";
 import { OutputsButton } from "./OutputsButton";
@@ -85,6 +88,13 @@ import { ScrollToBottom } from "./ScrollToBottom";
 // Layout (top → bottom): header · FlashList (NOT inverted, plan M2) · notices
 // + composer + AI footer in a KeyboardStickyView. The list's scroll view is a
 // KeyboardChatScrollView, so the newest messages lift with the keyboard.
+//
+// «أسئلة المتابعة» (search_assessor_threads.md §15): the «الأسئلة المعلقة (n)»
+// pill sits over the composer, and the sheet that asks the questions takes the
+// composer's place in the sticky bar while it is up (the composer stays
+// mounted underneath — its text and chips are untouched). The sheet slides up
+// on its own with a live reply only; the line under a reply and the pill
+// reopen it.
 
 const SCROLL_PILL_DISTANCE = 400;
 /** Opening a conversation keeps it pinned to the newest message until its
@@ -93,6 +103,8 @@ const OPEN_PIN_SETTLE_MS = 1_200;
 /** A keyboard dismissed for a modal that does not report hidden by then is
  *  frozen over anyway. */
 const KEYBOARD_DISMISS_WAIT_MS = 1_000;
+/** StackHeader's row — what the «أسئلة المتابعة» sheet must stay clear of. */
+const HEADER_HEIGHT = 56;
 
 /** While a user bubble is edited inline the list must NOT lift with the
  *  keyboard (QA F3) — read by the scroll component, whose identity must stay
@@ -142,6 +154,9 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
   const streamingId = useStreamingMessageId(conversationId ?? "");
   const running = useIsConversationRunning(conversationId ?? "");
   const parallel = useParallelGate(conversationId);
+  // The demo conversation refuses sends: no questions to answer there.
+  const followUps = useFollowUps({ conversationId, enabled: !isDemo });
+  const { close: closeFollowUps, send: sendFollowUps } = followUps;
 
   // chronological() reads only `pages` (newest page first, newest row first).
   const messages = useMemo(() => chronological(data ? { pages: data.pages, pageParams: [] } : undefined), [data]);
@@ -211,11 +226,19 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
   // end-autoscroll, and once the keyboard is up the row is scrolled to the top
   // of the visible area (its input + «حفظ وإرسال» sit right under it).
   const [editingId, setEditingId] = useState<string | null>(null);
-  const setEditingMessage = useCallback((messageId: string, editing: boolean) => {
-    // An edit is a deliberate scroll position: the open-pin (N7) never fights it.
-    if (editing) pinToEnd.current = false;
-    setEditingId((current) => (editing ? messageId : current === messageId ? null : current));
-  }, []);
+  const setEditingMessage = useCallback(
+    (messageId: string, editing: boolean) => {
+      if (editing) {
+        // An edit is a deliberate scroll position: the open-pin (N7) never fights it.
+        pinToEnd.current = false;
+        // The user turned to something else: the questions sheet makes room
+        // (its questions stay open under their reply).
+        closeFollowUps();
+      }
+      setEditingId((current) => (editing ? messageId : current === messageId ? null : current));
+    },
+    [closeFollowUps],
+  );
   const itemsRef = useRef<ChatItem[]>([]);
   useEffect(() => {
     itemsRef.current = items;
@@ -479,6 +502,8 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
       artifactKinds,
       artifactInfo,
       pasteIntoComposer: (text) => {
+        // The questions sheet covers the composer: it makes room first.
+        closeFollowUps();
         setDraft(draftKey, text);
         setTimeout(() => inputRef.current?.focus(), 50);
       },
@@ -510,6 +535,8 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
         scrollToEnd();
         await sending.catch(() => undefined);
       },
+      followUpQuestions: followUps.questions,
+      openFollowUps: followUps.openForMessage,
     }),
     [
       conversationId,
@@ -523,6 +550,9 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
       onInputBlur,
       startSend,
       scrollToEnd,
+      closeFollowUps,
+      followUps.questions,
+      followUps.openForMessage,
     ],
   );
 
@@ -589,11 +619,21 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
     pinTimer.current = setTimeout(releasePin, OPEN_PIN_SETTLE_MS);
   }, [releasePin]);
   const [showPill, setShowPill] = useState(false);
+  const nearEnd = useRef(true);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distance = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    nearEnd.current = distance <= SCROLL_PILL_DISTANCE;
     setShowPill(distance > SCROLL_PILL_DISTANCE);
   }, []);
+  // ---- «أسئلة المتابعة» sheet ----
+  // It takes the bottom of the screen when it slides up with a reply: a reader
+  // who was at the end keeps the end of that reply in view.
+  const followUpSheet = followUps.sheet;
+  const liveSheetSeq = followUpSheet?.origin === "live" ? followUpSheet.seq : null;
+  useEffect(() => {
+    if (liveSheetSeq !== null && nearEnd.current) scrollToEnd();
+  }, [liveSheetSeq, scrollToEnd]);
   const onStartReached = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
@@ -711,30 +751,55 @@ export function ChatScreen({ conversationId, onMoveTo }: ChatScreenProps) {
         <View style={styles.bottom}>
           <NoticeBanner conversationId={conversationId ?? NEW_CHAT_DRAFT} />
           {createError ? <ErrorBanner message={createError} /> : null}
+          {followUpSheet ? null : (
+            <PendingQuestionsPill count={followUps.pendingCount} disabled={running} onPress={followUps.openPending} />
+          )}
         </View>
-        <Composer
-          ref={inputRef}
-          value={draft}
-          onChangeText={(text) => setDraft(draftKey, text)}
-          onFocus={onInputFocus}
-          onPressIn={onInputFocus}
-          onBlur={onInputBlur}
-          onSend={() => void onSend()}
-          onStop={onStop}
-          running={running}
-          atParallelCap={parallel.atCap}
-          parallelCap={parallel.cap}
-          busy={create.isPending}
-          demo={isDemo}
-          onStartNewChat={() => router.replace("/c/new")}
-          conversationId={conversationId}
-          onRequireConversation={conversationId ? undefined : requireConversation}
-          attachActions={extras.actions}
-          extraChips={extras.chips}
-          sendableWithoutText={extras.sendableWithoutText}
-          blockSend={extras.blocksSend}
-          errorResetKey={extras.errorResetKey}
-        />
+        {followUpSheet && conversationId ? (
+          <FollowUpSheet
+            key={followUpSheet.seq}
+            conversationId={conversationId}
+            questions={followUpSheet.questions}
+            running={running}
+            onClose={closeFollowUps}
+            onSend={(outcome, files) => {
+              sendFollowUps(outcome, files);
+              scrollToEnd();
+            }}
+            onPark={followUps.park}
+            onInputFocus={onInputFocus}
+            onInputBlur={onInputBlur}
+            topReserve={insets.top + HEADER_HEIGHT}
+            bottomInset={bottomInset}
+          />
+        ) : null}
+        {/* Hidden, not unmounted, under the sheet: its text, chips and the
+            uploads behind them carry on. */}
+        <View style={followUpSheet ? styles.hidden : undefined}>
+          <Composer
+            ref={inputRef}
+            value={draft}
+            onChangeText={(text) => setDraft(draftKey, text)}
+            onFocus={onInputFocus}
+            onPressIn={onInputFocus}
+            onBlur={onInputBlur}
+            onSend={() => void onSend()}
+            onStop={onStop}
+            running={running}
+            atParallelCap={parallel.atCap}
+            parallelCap={parallel.cap}
+            busy={create.isPending}
+            demo={isDemo}
+            onStartNewChat={() => router.replace("/c/new")}
+            conversationId={conversationId}
+            onRequireConversation={conversationId ? undefined : requireConversation}
+            attachActions={extras.actions}
+            extraChips={extras.chips}
+            sendableWithoutText={extras.sendableWithoutText}
+            blockSend={extras.blocksSend}
+            errorResetKey={extras.errorResetKey}
+          />
+        </View>
         <View style={{ height: bottomInset }} />
       </KeyboardStickyView>
 
@@ -791,6 +856,7 @@ const styles = StyleSheet.create({
   listContent: { paddingTop: 16, paddingBottom: 8 },
   older: { paddingVertical: 12 },
   bottom: { paddingHorizontal: 12 },
+  hidden: { display: "none" },
   empty: { flexGrow: 1, justifyContent: "center", padding: 24, gap: 12 },
   emptyLogo: { alignSelf: "center", marginBottom: 12 },
   disclaimer: { padding: 14, marginTop: 8 },

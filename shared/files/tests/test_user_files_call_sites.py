@@ -27,6 +27,9 @@ READS_THROUGH_FILES: dict[str, str] = {
     "agents/memory/attachment_segmenter/runner.py": "S2 _load_item, _load_items",
     "agents/memory/attachment_segmenter/store.py": "S2 _content_lengths (content_chars)",
     "agents/memory/item_analyzer/runner.py": "S2 _load_workspace_items",
+    "agents/memory/search_assessor/threads.py": "conversation_attachments (the attachments' titles + "
+                                                "summaries the search assessor reads, with_file_id + "
+                                                "overlay_files); maps through the angle mapper's loaders",
     "agents/memory/ocr_extractor/runner.py": "S2 candidates / has_unread; S3 status + text",
     "agents/memory/summarize.py": "S2 fetch; S3 attempt marker + attachment summary",
     "agents/memory/template_ingester/runner.py": "S2 _load_content_md",
@@ -129,6 +132,8 @@ TEXT_CORRECTIONS_NOT_APPLIED: dict[str, str] = {
     "backend/app/services/message_service.py": "page counts only",
     "backend/app/services/upload_reconciler.py": "promote / soft-delete, no text shown",
     "backend/app/services/writer_planner_context.py": "summaries only, never content_md",
+    "agents/memory/search_assessor/threads.py": "titles + summaries only, never content_md — a fix rewrites "
+                                                "them in place (shared/attachments/derived.py)",
     "scripts/angle_map_preview.py": "dev tool",
     "scripts/my_files_type_backfill.py": "dev tool (labels)",
     "shared/files/flags.py": "the schema probe",

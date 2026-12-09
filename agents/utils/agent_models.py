@@ -389,6 +389,13 @@ AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     # (2026-11-11). Also the model of the prior-report reply
     # (agents/responder/prior_report.py passes this policy as its override).
     "artifact_analyzer":          _WAFER_V41_DEFAULT,
+    # Tier_2 DeepSeek-primary — Layer-4 search assessor
+    # (.claude/plans/search_assessor_threads.md): after each deep-search report,
+    # scores the request and the file's threads (1–5) and drafts follow-up
+    # questions; a merge mode unifies a «بحث شامل». The same judging job as the
+    # artifact_analyzer (is it answered, what is missing), so the same V4.1 policy.
+    # Runs in the background after the reply; nothing waits for it.
+    "search_assessor":            _WAFER_V41_DEFAULT,
     # Tier_2 DeepSeek-primary — Layer-4 memory agent that compacts the oldest span
     # of a conversation into a single carry-forward summary (user intent + produced
     # WIs + open threads). One LLM call per compaction, fires at most once per turn

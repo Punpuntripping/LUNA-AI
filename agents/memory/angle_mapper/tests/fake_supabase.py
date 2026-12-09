@@ -114,6 +114,10 @@ class _Query:
         self.filters.append(lambda r: r.get(k) is not None and str(r.get(k)) < str(v))
         return self
 
+    def gt(self, k: str, v: Any) -> "_Query":
+        self.filters.append(lambda r: r.get(k) is not None and str(r.get(k)) > str(v))
+        return self
+
     def gte(self, k: str, v: Any) -> "_Query":
         self.filters.append(lambda r: r.get(k) is not None and str(r.get(k)) >= str(v))
         return self

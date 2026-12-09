@@ -32,6 +32,7 @@ OPENROUTER = "or-deepseek-v4-flash"
 SYNTHESIS = ("aggregator", "agent_writer")
 WAFER_HEADED = (
     "router", "artifact_analyzer", *SYNTHESIS, "extended_merger", "extended_merger_many",
+    "search_assessor",
 )
 # Back on Baseten V4.1 with Wafer as backup (owner, 2026-12-03): Wafer's serving
 # produced runaway case sub-queries and foreign-script leaks.

@@ -458,6 +458,10 @@ class ResponderInput:
     case_id: str | None = None
     wi_alias_map: dict[int, str] = field(default_factory=dict)
     conversation_memory_md: str | None = None
+    #: «أسئلة المتابعة» (search_assessor_threads.md §15.4 d, D20): the follow-up
+    #: questions go under the reply in their own sheet, so this reply asks
+    #: nothing. The turn message says so; the caller also drops any question.
+    questions_below: bool = False
 
     def effective_follow_up_status(self) -> str | None:
         """Explicit ``follow_up_status`` wins; else the router context's."""

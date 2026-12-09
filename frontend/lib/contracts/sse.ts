@@ -4,6 +4,7 @@
 
 import type { AgentFamily, WorkspaceCreator, WorkspaceItemKind } from "./agents";
 import type { NextStep, TemplateUsed } from "./messages";
+import type { SSEFollowUpQuestions, SSEFollowUpQuestionsPending } from "./follow-up-questions";
 
 // ==========================================
 // SSE EVENTS
@@ -433,11 +434,13 @@ export interface SSEEventMap {
   next_steps: SSENextSteps;
   templates_used: SSETemplatesUsed;
   extra_usage: SSEExtraUsage;
+  follow_up_questions: SSEFollowUpQuestions;
+  follow_up_questions_pending: SSEFollowUpQuestionsPending;
 }
 
 export type SSEEventName = keyof SSEEventMap;
 
-/** Runtime list of {@link SSEEventName} (26 names) — for name guards. */
+/** Runtime list of {@link SSEEventName} (28 names) — for name guards. */
 export const SSE_EVENT_NAMES = [
   "message_start",
   "token",
@@ -465,6 +468,8 @@ export const SSE_EVENT_NAMES = [
   "next_steps",
   "templates_used",
   "extra_usage",
+  "follow_up_questions",
+  "follow_up_questions_pending",
 ] as const satisfies readonly SSEEventName[];
 
 /** Compile-time check: the runtime list covers every key of the map. */

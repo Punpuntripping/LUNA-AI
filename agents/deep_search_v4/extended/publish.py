@@ -203,11 +203,24 @@ async def publish_report(
             per_executor_stats=dict(report.per_executor_stats or {}),
             task_label=report.request.title,
             describe_query=query,
+            search_request=_search_request(report.request),
+            in_extended=True,
         ),
         SearchPublishDeps(supabase=supabase, logger=logger),
     )
     report.item_id = out.item_id
     return list(out.sse_events)
+
+
+def _search_request(request: Any) -> str:
+    """What this search of the plan was asked — its title and focus — for the search
+    assessor. The plan is stored DECODED, so this encodes it with the turn codec
+    (pipeline text, like the search's own brief). Empty when it has neither."""
+    from backend.app.services.masking_service import encode_active
+
+    title = str(getattr(request, "title", "") or "").strip()
+    focus = str(getattr(request, "focus", "") or "").strip()
+    return encode_active(" — ".join(part for part in (title, focus) if part))
 
 
 async def publish_extended(
@@ -298,6 +311,7 @@ async def write_chat_summary(
     query: str,
     deps: Any,
     mode: str = "full",
+    sheet: bool = False,
 ) -> Any:
     """The chat bubble for an extended search — the responder today's path would run
     (unified or legacy), fed with the merged answer instead of one aggregator output.
@@ -338,7 +352,12 @@ async def write_chat_summary(
     t2 = time.perf_counter()
 
     if responder_unified("deep_search"):
-        return await _phase3_unified(query, deps, agg, decision, decider_result=None, t2=t2)
+        # ``sheet``: the merge assessment's questions go under the reply in the
+        # «أسئلة المتابعة» sheet — the responder asks nothing (§15.4 d, D20).
+        # Off → exactly today's call.
+        return await _phase3_unified(
+            query, deps, agg, decision, decider_result=None, t2=t2, **({"sheet": True} if sheet else {}),
+        )
 
     from agents.deep_search_v4.planner.agent import PLANNER_RESPONDER_LIMITS, create_planner_responder
     from agents.deep_search_v4.planner.prompts import build_responder_user_message

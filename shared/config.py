@@ -600,6 +600,27 @@ class Settings(BaseSettings):
     LIBRARY_FILE_MAPS_ENABLED: bool = False
     LIBRARY_FILE_MAPS_USERS: Optional[str] = None
 
+    # ── Search assessor + conversation threads — .claude/plans/search_assessor_threads.md
+    # After every deep-search report (ordinary or inside a «بحث شامل») a Layer-4
+    # agent scores the user's request and the file's threads (1–5) and drafts up to
+    # 5 follow-up questions; after a «بحث شامل» merger, a merge-mode run unifies
+    # them. Writes search_assessments + conversation_threads (migration 238 must
+    # be applied first). Nobody reads them yet (shadow, D19). Billed to the user.
+    # *_USERS: comma-separated users.user_id; empty = everyone. Env var name ==
+    # field name (no validation_alias).
+    SEARCH_ASSESSOR_ENABLED: bool = False
+    SEARCH_ASSESSOR_USERS: Optional[str] = None
+
+    # ── Follow-up questions sheet — search_assessor_threads.md §15 ───────────
+    # On (and SEARCH_ASSESSOR on for the user): the assessor runs beside the
+    # deep-search responder, its questions go out under the reply as the
+    # «أسئلة المتابعة» sheet, and — for a client that declares
+    # ``client_features: ["follow_up_sheet"]`` — the responder stops asking.
+    # Off: today's behaviour. *_USERS: comma-separated users.user_id; empty =
+    # everyone. Env var name == field name (no validation_alias).
+    FOLLOW_UP_QUESTIONS_ENABLED: bool = False
+    FOLLOW_UP_QUESTIONS_USERS: Optional[str] = None
+
     # ── «بحث شامل» (extended search) — .claude/plans/extended_search.md §4.8 ─
     # On: an eligible deep-search turn (Pro / Pro Plus / Max, a fresh angle map
     # of the turn's attachments, ≥ 10 points left) is planned by the angle-aware

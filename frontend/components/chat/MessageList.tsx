@@ -16,6 +16,11 @@ import { useConversationWorkspace } from "@/hooks/use-workspace";
 import { useIsDemoConversation } from "@/hooks/use-demo-conversation";
 import { parseNextSteps } from "@/lib/next-steps";
 import { parseTemplatesUsed } from "@/lib/templates-used";
+import { useFollowUpQuestions } from "@/hooks/use-follow-up-questions";
+import {
+  questionsForMessage,
+  type FollowUpQuestion,
+} from "@/lib/contracts/follow-up-questions";
 import { useChatStore, useIsStreaming } from "@/stores/chat-store";
 import {
   MessageBubble,
@@ -237,6 +242,36 @@ export function MessageList({
     return out;
   }, [messages, templatesUsedByMessage]);
 
+  // «أسئلة المتابعة» (search_assessor_threads.md §15): the conversation's open
+  // + pending questions, grouped by the reply that asked them — the line under
+  // that reply shows while it has any. Built from the questions alone (not the
+  // message list) so each reply's array keeps its identity across message
+  // refetches and memo(MessageBubble) stays a cache hit.
+  //
+  // `awaitReplyId`: the page was (re)loaded while the latest reply's questions
+  // were still being prepared (the backend clears the flag once they land, or
+  // when there are none) — refetch for a while, counted from now, until they
+  // show up. That only makes the line appear; a sheet never opens on its own
+  // outside a live arrival.
+  const awaitsLateQuestions =
+    lastMessage !== null &&
+    lastMessage.role === "assistant" &&
+    lastMessage.metadata?.follow_up_questions_pending === true;
+  const { questions: followUpQuestions } = useFollowUpQuestions(conversationId, {
+    enabled: !isDemo,
+    awaitReplyId: awaitsLateQuestions ? lastMessage.message_id : null,
+  });
+  const followUpByMessage = useMemo(() => {
+    const out: Record<string, FollowUpQuestion[]> = {};
+    for (const q of followUpQuestions) {
+      const messageId = q.message_id;
+      if (!messageId || messageId in out) continue;
+      const own = questionsForMessage(followUpQuestions, messageId);
+      if (own.length > 0) out[messageId] = own;
+    }
+    return out;
+  }, [followUpQuestions]);
+
   // -----------------------------------------------
   // Scroll position tracking (throttled via rAF)
   // -----------------------------------------------
@@ -351,6 +386,40 @@ export function MessageList({
     viewport.addEventListener("resize", handleViewportResize);
     return () => viewport.removeEventListener("resize", handleViewportResize);
   }, []);
+
+  // The list itself changed height — the «أسئلة المتابعة» sheet opened or
+  // closed over the composer, the composer grew a line, the window resized.
+  // A shorter list would otherwise hide the reply that was at the bottom.
+  // Same rule as above: only a reader who was at the bottom is kept there.
+  //
+  // "Was at the bottom" is measured here against the height the list had
+  // BEFORE the change. `isNearBottomRef` cannot answer that: a shrinking list
+  // can fire a scroll event of its own in the same frame (the browser settling
+  // an earlier smooth scroll), and the handler above has by then measured
+  // against the new height and said "scrolled up".
+  const hasScrollContainer = !isLoading && (messages.length > 0 || isStreaming);
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!hasScrollContainer || !container) return;
+    if (typeof ResizeObserver === "undefined") return;
+    let lastHeight = container.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const height = container.clientHeight;
+      if (height === lastHeight) return;
+      const wasNearBottom =
+        container.scrollHeight - container.scrollTop - lastHeight <=
+        NEAR_BOTTOM_THRESHOLD;
+      lastHeight = height;
+      if (!wasNearBottom) return;
+      container.scrollTop = container.scrollHeight;
+      if (!isNearBottomRef.current) {
+        isNearBottomRef.current = true;
+        setIsNearBottom(true);
+      }
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [hasScrollContainer]);
 
   // Reset initial load flag when conversation changes
   useEffect(() => {
@@ -572,6 +641,7 @@ export function MessageList({
                 onCitationNavigate={handleCitationNavigate}
                 referencedItemIds={referencedIds}
                 templatesUsed={templatesUsedById[msg.message_id]}
+                followUpQuestions={followUpByMessage[msg.message_id]}
                 isLatestAssistant={msg.message_id === latestAssistantId}
                 nextSteps={
                   msg.message_id === latestAssistantId

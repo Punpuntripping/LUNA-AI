@@ -1,11 +1,15 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import type { FollowUpQuestion } from "@contracts";
+
 import { listMessages, MESSAGE_PAGE_SIZE } from "@/api/messages";
 import { openMessageStream } from "@/api/stream";
 import { listConversationWorkspace } from "@/api/workspace";
+import { parkAfterMessage } from "@/follow-up/model";
+import { followUps } from "@/follow-up/runtime";
 import { queryClient } from "@/lib/query-client";
 
-import { conversationKeys, messageKeys, workspaceKeys } from "./keys";
+import { conversationKeys, followUpKeys, messageKeys, workspaceKeys } from "./keys";
 import type { ChatCacheAdapter, MessagesData } from "./message-cache";
 import { createChatEngine, type ChatEngine } from "./run-send";
 import { streamStore } from "./stream-store";
@@ -46,6 +50,12 @@ export function createQueryCacheAdapter(qc: QueryClient): ChatCacheAdapter {
         .filter((item) => wanted.has(item.item_id))
         .map((item) => ({ item_id: item.item_id, kind: item.kind ?? null, title: item.title ?? "" }));
     },
+    invalidateFollowUps: (id) => {
+      void qc.invalidateQueries({ queryKey: followUpKeys.list(id), exact: true });
+    },
+    parkFollowUps: (id, answeredIds) => {
+      qc.setQueryData<FollowUpQuestion[]>(followUpKeys.list(id), (old) => parkAfterMessage(old, answeredIds));
+    },
   };
 }
 
@@ -53,4 +63,5 @@ export const chatEngine: ChatEngine = createChatEngine({
   openStream: openMessageStream,
   cache: createQueryCacheAdapter(queryClient),
   store: streamStore,
+  followUps,
 });

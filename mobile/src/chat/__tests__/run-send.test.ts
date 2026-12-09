@@ -5,11 +5,11 @@ import { describe, test } from "node:test";
 import { ApiError } from "@/api/errors";
 import { StreamNotSentError } from "@/api/stream-errors";
 
-import { placeholderPollMs } from "@contracts";
+import { FOLLOW_UP_SHEET_FEATURE, placeholderPollMs, type FollowUpQuestion } from "@contracts";
 
 import { buildChatItems } from "../chat-items";
 import { chronological } from "../message-cache";
-import { MSG_SEND_FAILED } from "../run-send";
+import { MSG_SEND_FAILED, type FollowUpSink } from "../run-send";
 import { selectDeepSearchProgress, selectExtracting, selectRunningAgent } from "../stream-store";
 import { frame, harness, msg, tick } from "./helpers";
 
@@ -1111,7 +1111,12 @@ describe("send — «بحث شامل» plan choice", () => {
     const h = harness();
     const promise = h.engine.send({ conversationId: C1, content: "نفّذ الخطة", planChoice: CHOICE });
     await tick();
-    assert.deepEqual(h.posts[0].payload, { content: "نفّذ الخطة", attachment_ids: null, plan_choice: CHOICE });
+    assert.deepEqual(h.posts[0].payload, {
+      content: "نفّذ الخطة",
+      attachment_ids: null,
+      client_features: [FOLLOW_UP_SHEET_FEATURE],
+      plan_choice: CHOICE,
+    });
     assert.deepEqual(h.cache.rows(C1)[0].metadata, TAG);
     h.streams[0].push(frame("message_start", START));
     await tick();
@@ -1174,6 +1179,280 @@ describe("send — «بحث شامل» plan choice", () => {
     assert.deepEqual(selectDeepSearchProgress(h.store.getState(), C1)?.searches, { total: 4, done: 2 });
     s.push(frame("done", DONE));
     await promise;
+  });
+});
+
+describe("«أسئلة المتابعة» (search_assessor_threads.md §15)", () => {
+  /** Records what the engine hands the follow-up controller. */
+  function sink() {
+    const calls: string[] = [];
+    const questions: { conversationId: string; messageId: string; questions: FollowUpQuestion[] }[] = [];
+    const followUps: FollowUpSink = {
+      questions: (conversationId, messageId, qs) => {
+        calls.push(`questions:${conversationId}:${messageId}:${qs.length}`);
+        questions.push({ conversationId, messageId, questions: qs });
+      },
+      pending: (conversationId, messageId, options) => {
+        calls.push(`pending:${conversationId}:${messageId}:${options?.autoOpen === false ? "list" : "open"}`);
+      },
+      sendStarted: (conversationId) => {
+        calls.push(`send:${conversationId}`);
+      },
+      reset: () => {
+        calls.push("reset");
+      },
+    };
+    return { followUps, calls, questions };
+  }
+
+  const Q1 = "11111111-1111-4111-8111-111111111111";
+  const Q2 = "22222222-2222-4222-8222-222222222222";
+  // The event's rows as the wire carries them: each with its own `message_id`
+  // and `created_at`.
+  const ASKED_AT = "2026-12-09T10:00:00Z";
+  const ROWS = [
+    {
+      question_id: Q1,
+      message_id: "a1",
+      text: "ما تاريخ التبليغ؟",
+      kind: "fact",
+      priority: 3,
+      options: [],
+      document: "",
+      seq: 1,
+      status: "open",
+      created_at: ASKED_AT,
+    },
+    {
+      question_id: Q2,
+      message_id: "a1",
+      text: "أي المسارين تريد؟",
+      kind: "fork",
+      priority: 2,
+      options: [
+        { label: "الفسخ", description: "ينهي العقد" },
+        { label: "التنفيذ", description: "يُلزم الطرف الآخر" },
+      ],
+      document: "",
+      seq: 2,
+      status: "open",
+      created_at: ASKED_AT,
+    },
+  ];
+  /** Rows straight off the wire — untyped until the parser has seen them. */
+  const wire = (rows: unknown[]) => rows as unknown as FollowUpQuestion[];
+
+  test("EVERY send declares the sheet (`client_features`), typed or not", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    assert.deepEqual(h.posts[0].payload.client_features, [FOLLOW_UP_SHEET_FEATURE]);
+    assert.equal("question_answers" in h.posts[0].payload, false);
+    assert.equal("skipped_question_ids" in h.posts[0].payload, false);
+    h.streams[0].push(frame("message_start", START));
+    h.streams[0].push(frame("token", { text: "جواب" }));
+    h.streams[0].push(frame("done", DONE));
+    await promise;
+
+    // A regenerate is a send too.
+    h.cache.seed(C1, [
+      msg({ message_id: "a1", role: "assistant", content: "جواب" }),
+      msg({ message_id: "u1", role: "user", content: "ما حكم الشفعة؟" }),
+    ]);
+    const again = h.engine.regenerate(C1, "a1");
+    await tick();
+    assert.deepEqual(h.posts[1].payload.client_features, [FOLLOW_UP_SHEET_FEATURE]);
+    h.streams[1].push(frame("quota_exceeded", { meter: "ord", period: "daily", used: 1, limit: 1, resets_at: "", message_ar: "حد" }));
+    await again;
+  });
+
+  test("`follow_up_questions` after the tokens → parsed rows go to the sink with the reply's id; the turn still ends normally", async () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    const { promise } = await startSend(h);
+    assert.deepEqual(s.calls, [`send:${C1}`]);
+    const stream = h.streams[0];
+    stream.push(frame("message_start", START));
+    stream.push(frame("token", { text: "الخلاصة" }));
+    stream.push(frame("follow_up_questions", { message_id: "a1", questions: wire([...ROWS, { text: "بلا معرّف" }, null]) }));
+    stream.push(frame("next_steps", { items: [{ kind: "draft", label: "صياغة مذكرة", prompt: "اكتب مذكرة" }] }));
+    stream.push(frame("done", DONE));
+    const result = await promise;
+
+    assert.deepEqual(result, { status: "done", assistantMessageId: "a1" });
+    assert.deepEqual(s.calls, [`send:${C1}`, `questions:${C1}:a1:2`]);
+    // «حاسم» first; the malformed rows were dropped, the choices kept.
+    assert.deepEqual(
+      s.questions[0].questions.map((q) => [q.question_id, q.priority, q.status, q.options.length]),
+      [
+        [Q1, 3, "open", 0],
+        [Q2, 2, "open", 2],
+      ],
+    );
+    // Each row keeps its own reply id and date.
+    assert.deepEqual(
+      s.questions[0].questions.map((q) => [q.message_id, q.created_at]),
+      [
+        ["a1", ASKED_AT],
+        ["a1", ASKED_AT],
+      ],
+    );
+    assert.equal(h.cache.rows(C1)[0].content, "الخلاصة");
+    assert.equal(h.cache.rows(C1)[0].metadata?.next_steps?.length, 1);
+    // The list is refetched when the turn ends.
+    assert.equal(h.cache.count(`invalidate:follow-ups:${C1}`), 1);
+  });
+
+  test("an event without a message id belongs to the reply being written; an empty list opens nothing", async () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    const { promise } = await startSend(h);
+    const stream = h.streams[0];
+    stream.push(frame("message_start", START));
+    stream.push(frame("follow_up_questions", { message_id: "", questions: wire([]) }));
+    stream.push(frame("follow_up_questions", { message_id: "", questions: wire([ROWS[0]]) }));
+    stream.push(frame("done", DONE));
+    await promise;
+    assert.deepEqual(s.calls, [`send:${C1}`, `questions:${C1}:a1:1`]);
+  });
+
+  test("`follow_up_questions_pending` → the sink polls for that reply", async () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    const { promise } = await startSend(h);
+    const stream = h.streams[0];
+    stream.push(frame("message_start", START));
+    stream.push(frame("token", { text: "الخلاصة" }));
+    stream.push(frame("follow_up_questions_pending", { message_id: "a1" }));
+    stream.push(frame("done", DONE));
+    await promise;
+    assert.deepEqual(s.calls, [`send:${C1}`, `pending:${C1}:a1:open`]);
+  });
+
+  test("an engine without a sink ignores both events (and unknown event names never reach it)", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const stream = h.streams[0];
+    stream.push(frame("message_start", START));
+    stream.push(frame("follow_up_questions", { message_id: "a1", questions: wire(ROWS) }));
+    stream.push(frame("follow_up_questions_pending", { message_id: "a1" }));
+    stream.push('event: some_future_event\ndata: {"x":1}\n\n');
+    stream.push(frame("token", { text: "جواب" }));
+    stream.push(frame("done", DONE));
+    assert.deepEqual(await promise, { status: "done", assistantMessageId: "a1" });
+    assert.equal(h.cache.rows(C1)[0].content, "جواب");
+  });
+
+  test("the sheet's message: answers + skipped ids ride on the POST; the list is parked when the server takes it", async () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    let released = 0;
+    const promise = h.engine.send({
+      conversationId: C1,
+      content: "س: أي المسارين تريد؟\nج: الفسخ",
+      attachmentIds: ["doc1"],
+      followUp: { answers: [{ question_id: Q2, choice: "الفسخ" }], skippedIds: [Q1] },
+      onCommitted: () => (released += 1),
+    });
+    await tick();
+    const payload = h.posts[0].payload;
+    assert.deepEqual(payload.question_answers, [{ question_id: Q2, choice: "الفسخ" }]);
+    assert.deepEqual(payload.skipped_question_ids, [Q1]);
+    assert.deepEqual(payload.attachment_ids, ["doc1"]);
+    assert.deepEqual(payload.client_features, [FOLLOW_UP_SHEET_FEATURE]);
+    // Nothing is touched before the server took the message.
+    assert.equal(h.cache.log.some((l) => l.startsWith("park:follow-ups")), false);
+
+    h.streams[0].push(frame("message_start", START));
+    await tick();
+    assert.equal(released, 1);
+    assert.equal(h.cache.count(`park:follow-ups:${C1}:${Q2}`), 1);
+    h.streams[0].push(frame("token", { text: "نكمل" }));
+    h.streams[0].push(frame("done", DONE));
+    await promise;
+    assert.equal(h.posts.length, 1);
+  });
+
+  test("any message parks the open questions (no answers → nothing leaves the list)", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    h.streams[0].push(frame("message_start", START));
+    await tick();
+    assert.equal(h.cache.count(`park:follow-ups:${C1}:`), 1);
+    h.streams[0].push(frame("done", DONE));
+    await promise;
+  });
+
+  test("a refused answer message hands no text back and parks nothing", async () => {
+    const h = harness();
+    const promise = h.engine.send({
+      conversationId: C1,
+      content: "س: أي المسارين تريد؟\nج: الفسخ",
+      followUp: { answers: [{ question_id: Q2, choice: "الفسخ" }], skippedIds: [] },
+    });
+    await tick();
+    h.streams[0].push(frame("quota_exceeded", { meter: "ord", period: "daily", used: 1, limit: 1, resets_at: "", message_ar: "حد" }));
+    const result = await promise;
+    assert.equal(result.status, "refused");
+    assert.equal(result.status === "refused" ? result.restoreText : "?", null);
+    assert.equal(h.cache.log.some((l) => l.startsWith("park:follow-ups")), false);
+    assert.equal(h.cache.rows(C1).length, 0);
+  });
+
+  test("«إعادة المحاولة» on a failed answer message sends the same answers again", async () => {
+    const followUp = { answers: [{ question_id: Q2, choice: "الفسخ" }], skippedIds: [Q1] };
+    const h = harness({
+      openStream: async () => {
+        throw new StreamNotSentError(new ApiError({ kind: "http", status: 422, message: "تعذّر" }));
+      },
+    });
+    const first = await h.engine.send({ conversationId: C1, content: "س: أي المسارين تريد؟\nج: الفسخ", followUp });
+    assert.equal(first.status, "failed");
+    const failed = h.cache.rows(C1)[0];
+    assert.equal(failed.isFailed, true);
+
+    // Still refused by the transport: the failed row is new, its payload kept.
+    const second = await h.engine.retry(C1, failed.message_id);
+    assert.equal(second.status, "failed");
+    assert.deepEqual(h.posts[1].payload.question_answers, followUp.answers);
+    assert.deepEqual(h.posts[1].payload.skipped_question_ids, followUp.skippedIds);
+    const failedAgain = h.cache.rows(C1)[0];
+    await h.engine.retry(C1, failedAgain.message_id);
+    assert.deepEqual(h.posts[2].payload.question_answers, followUp.answers);
+
+    // A typed message that failed carries none.
+    const typed = await h.engine.send({ conversationId: C2, content: "سؤال" });
+    assert.equal(typed.status, "failed");
+    await h.engine.retry(C2, h.cache.rows(C2)[0].message_id);
+    assert.equal("question_answers" in h.posts[h.posts.length - 1].payload, false);
+  });
+
+  test("a reply that arrives by poll (stream lost) refreshes the list and never raises the sheet", async () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    const { promise } = await startSend(h);
+    h.streams[0].push(frame("message_start", START));
+    await tick();
+    h.streams[0].fail();
+    assert.deepEqual(await promise, { status: "detached" });
+    const before = h.cache.count(`invalidate:follow-ups:${C1}`);
+
+    h.engine.noteMessagesPage(C1, {
+      messages: [
+        msg({ message_id: "a1", role: "assistant", content: "الخلاصة", metadata: { follow_up_questions_pending: true } }),
+        msg({ message_id: "u1", role: "user", content: "ما حكم الشفعة؟" }),
+      ],
+      has_more: false,
+    });
+    assert.equal(h.cache.count(`invalidate:follow-ups:${C1}`), before + 1);
+    // Still being drafted server-side: polled into the list only.
+    assert.deepEqual(s.calls, [`send:${C1}`, `pending:${C1}:a1:list`]);
+  });
+
+  test("reset (sign-out) resets the sink", () => {
+    const s = sink();
+    const h = harness({ followUps: s.followUps });
+    h.engine.reset();
+    assert.deepEqual(s.calls, ["reset"]);
   });
 });
 

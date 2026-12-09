@@ -7,6 +7,7 @@ import {
   useEffect,
   type ClipboardEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import TextareaAutosize from "react-textarea-autosize";
 import Link from "next/link";
@@ -57,6 +58,11 @@ import {
 } from "@/hooks/use-resumable-upload";
 import { fileKeys, useFilesEnabled } from "@/hooks/use-files";
 import { useFileMatchQueue } from "@/hooks/use-file-match-queue";
+import {
+  ATTACHMENT_INPUT_ACCEPT,
+  MAX_ATTACHMENT_FILES,
+  attachmentBatchError,
+} from "@/lib/attachment-limits";
 import { FileMatchDialog } from "@/components/files/FileMatchDialog";
 import {
   fileMatchRequestFor,
@@ -91,6 +97,12 @@ interface ChatInputProps {
    * without a ``conversationId``.
    */
   onRequireConversation?: (files: File[]) => void;
+  /**
+   * Rendered at the top of the composer's rail, above the chips and the text
+   * box — «الأسئلة المعلقة (n)» (`PendingQuestionsPill`). Not shown on the
+   * read-only demo conversation.
+   */
+  topSlot?: ReactNode;
 }
 
 /**
@@ -104,13 +116,9 @@ interface ChatInputProps {
 const COMPOSER_SAFE_AREA = "pb-[calc(0.75rem+env(safe-area-inset-bottom))]";
 
 const MAX_CHARS = 10_000;
-const MAX_FILES = 15;
-// Chat attachments up to 250 MB (ocr_page_budget.md §10): OCR cuts out only
-// the pages it reads, so Mistral's 50 MB limit no longer applies to the file.
-// Matches upload_session_service.ATTACHMENT_MAX_FILE_SIZE and the `documents`
-// bucket limit (migration 217).
-const MAX_FILE_SIZE = 250 * 1024 * 1024;
-const ACCEPTED_TYPES = ["application/pdf", "image/png", "image/jpeg"];
+// File count, size and type limits live in lib/attachment-limits (shared with
+// the «أسئلة المتابعة» sheet, which uploads through the same path).
+const MAX_FILES = MAX_ATTACHMENT_FILES;
 // Blog paste-chips (blog_import plan §D4): max pasted blogs held in the
 // composer at once. A blog token is 32 lowercase hex chars.
 const MAX_BLOG_CHIPS = 3;
@@ -128,6 +136,7 @@ export function ChatInput({
   className,
   conversationId,
   onRequireConversation,
+  topSlot,
 }: ChatInputProps) {
   const [content, setContent] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -1140,15 +1149,10 @@ export function ChatInput({
         setValidationError(`الحد الأقصى ${MAX_FILES} ملفًا`);
         return;
       }
-      for (const file of picked) {
-        if (!ACCEPTED_TYPES.includes(file.type)) {
-          setValidationError("الملفات المقبولة: PDF، PNG، JPG فقط");
-          return;
-        }
-        if (file.size > MAX_FILE_SIZE) {
-          setValidationError("الحد الأقصى لحجم الملف 250 ميجابايت");
-          return;
-        }
+      const batchError = attachmentBatchError(picked);
+      if (batchError) {
+        setValidationError(batchError);
+        return;
       }
 
       // Brand-new chat with no conversation yet: hand the validated files to the
@@ -1290,6 +1294,8 @@ export function ChatInput({
     >
       {/* Same column rail as MessageList so the composer aligns with the thread */}
       <div className="mx-auto w-full max-w-3xl">
+      {topSlot}
+
       {pendingFiles.length > 0 && (
         <FilePreview
           files={pendingFiles}
@@ -1357,7 +1363,7 @@ export function ChatInput({
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".pdf,.png,.jpg,.jpeg"
+          accept={ATTACHMENT_INPUT_ACCEPT}
           className="hidden"
           onChange={handleFileSelect}
         />

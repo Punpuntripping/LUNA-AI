@@ -349,6 +349,22 @@ export type ChatNotice =
   | { kind: "deep_search_gated"; info: SSEDeepSearchGated }
   | { kind: "paid_feature_gated"; info: SSEPaidFeatureGated };
 
+/**
+ * What opened the «أسئلة المتابعة» sheet: `live` — the questions just arrived
+ * (the `follow_up_questions` SSE event, or the late path's poll); `line` — the
+ * line under the asking reply; `pill` — «الأسئلة المعلقة» above the composer.
+ */
+export type FollowUpSheetSource = "live" | "line" | "pill";
+
+/** One conversation's open «أسئلة المتابعة» sheet (search_assessor_threads.md §15). */
+export interface FollowUpSheetState {
+  /** The questions it walks through, in order. */
+  questionIds: string[];
+  source: FollowUpSheetSource;
+  /** Bumps on every open, so a reopened sheet starts from its first question. */
+  nonce: number;
+}
+
 interface ChatState {
   /**
    * In-flight sends keyed by conversation id. EVERY read of live stream state
@@ -487,6 +503,26 @@ interface ChatState {
    * See `components/chat/ExtraUsageNotice.tsx`.
    */
   extraUsage: ExtraUsageNotice | null;
+  /**
+   * The open «أسئلة المتابعة» sheets, keyed by conversation id (absent = closed).
+   * Session-only on purpose: a sheet opens by itself ONLY when its questions
+   * arrive live in this tab (``openFollowUpSheet(…, "live")``), so a reload —
+   * which starts from an empty map — never auto-opens one. The questions
+   * themselves live in the TanStack cache (hooks/use-follow-up-questions).
+   */
+  followUpSheetByConversation: Record<string, FollowUpSheetState>;
+
+  /**
+   * Open the conversation's sheet on ``questionIds``. A ``live`` open never
+   * replaces a sheet the user already has open there (they may be mid-answer);
+   * the new questions stay reachable from the line under their reply.
+   */
+  openFollowUpSheet: (
+    conversationId: string,
+    questionIds: string[],
+    source: FollowUpSheetSource,
+  ) => void;
+  closeFollowUpSheet: (conversationId: string) => void;
 
   /**
    * Claim ``conversationId`` for a new send and return its ``sendId``. A send
@@ -678,6 +714,9 @@ const HIGHLIGHT_ITEM_MS = 2500;
 /** Monotonic ``sendId`` source — module-level, never reset (ids stay unique). */
 let sendIdSeq = 0;
 
+/** Monotonic source of ``FollowUpSheetState.nonce`` — never reset. */
+let followUpSheetNonce = 0;
+
 function newStreamState(sendId: number): StreamState {
   return {
     sendId,
@@ -751,6 +790,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
   noticeByConversation: {},
   deepSearchSummaries: {},
   extraUsage: null,
+  followUpSheetByConversation: {},
+
+  openFollowUpSheet: (conversationId, questionIds, source) =>
+    set((state) => {
+      if (questionIds.length === 0) return state;
+      const current = state.followUpSheetByConversation[conversationId];
+      if (current && source === "live") return state;
+      followUpSheetNonce += 1;
+      return {
+        followUpSheetByConversation: {
+          ...state.followUpSheetByConversation,
+          [conversationId]: { questionIds, source, nonce: followUpSheetNonce },
+        },
+      };
+    }),
+
+  closeFollowUpSheet: (conversationId) =>
+    set((state) => ({
+      followUpSheetByConversation: withoutKey(
+        state.followUpSheetByConversation,
+        conversationId,
+      ),
+    })),
 
   beginSend: (conversationId) => {
     // Supersede ONLY this conversation's previous send. Other conversations'
@@ -1451,6 +1513,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       noticeByConversation: {},
       deepSearchSummaries: {},
       extraUsage: null,
+      followUpSheetByConversation: {},
     });
   },
 }));

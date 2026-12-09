@@ -34,6 +34,12 @@ export interface ChatCacheAdapter {
   fetchLatestMessages(conversationId: string): Promise<MessageListResponse>;
   /** The conversation's workspace items with these ids (kind + title). */
   lookupWorkspaceItems(conversationId: string, itemIds: string[]): Promise<WorkspaceItemRef[]>;
+  /** «أسئلة المتابعة»: refetch the conversation's open + pending questions. */
+  invalidateFollowUps(conversationId: string): void;
+  /** The server took a message: in the cached list the questions it answers
+   *  leave, every other open one turns pending (no request — the server's own
+   *  rule, shown at once). */
+  parkFollowUps(conversationId: string, answeredIds: string[]): void;
 }
 
 export interface WorkspaceItemRef {

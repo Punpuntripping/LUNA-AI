@@ -30,7 +30,13 @@ import {
 } from "./limits";
 import { createPdfPageCounter } from "./pdf-pages";
 import { TusAbortedError, TusError, tusUpload, type TusDeps } from "./tus";
-import { AttachmentFailure, createUploadManager, type PreparedFile, type UploadManager } from "./upload-manager";
+import {
+  AttachmentFailure,
+  createUploadManager,
+  type PreparedFile,
+  type UploadManager,
+  type UploadManagerDeps,
+} from "./upload-manager";
 
 // Production wiring of the attachment manager: expo-file-system byte ranges,
 // expo-image-manipulator (HEIC/WebP → JPEG), expo/fetch for TUS, the app's
@@ -248,7 +254,7 @@ function refreshAfterReplace(conversationId: string): void {
   setTimeout(refresh, REPLACED_REFRESH_AGAIN_MS);
 }
 
-export const attachmentUploads: UploadManager = createUploadManager({
+const uploadDeps: UploadManagerDeps = {
   prepare,
   initAttachment,
   async upload(prepared, init, signal, onProgress) {
@@ -276,9 +282,42 @@ export const attachmentUploads: UploadManager = createUploadManager({
   attachErrorText,
   deleteItem: deleteWorkspaceItem,
   onReplaced: refreshAfterReplace,
+};
+
+export const attachmentUploads: UploadManager = createUploadManager(uploadDeps);
+
+// --- «أسئلة المتابعة» — the files of a document question ------------------------
+// Same upload path (prepare → init → TUS → finalize, same limits, same OCR page
+// budget), but chips of their OWN: they belong to one question of the sheet,
+// never to the composer, and ride on the sheet's answer message. The manager
+// is keyed per question (`followUpUploadScope`); the conversation is read back
+// out of the key for the calls that need it.
+
+const SCOPE_SEPARATOR = "::";
+
+/** The chip list of one document question. */
+export function followUpUploadScope(conversationId: string, questionId: string): string {
+  return `${conversationId}${SCOPE_SEPARATOR}${questionId}`;
+}
+
+function conversationOfScope(scope: string): string {
+  const at = scope.indexOf(SCOPE_SEPARATOR);
+  return at === -1 ? scope : scope.slice(0, at);
+}
+
+export const followUpUploads: UploadManager = createUploadManager({
+  ...uploadDeps,
+  initAttachment: (scope, body) => initAttachment(conversationOfScope(scope), body),
+  onCompleted: (scope) => uploadDeps.onCompleted?.(conversationOfScope(scope)),
+  // No «من ملفاتي» and no same-file popup in the sheet (owner: mobile later).
+  attachFromFile: undefined,
+  onReplaced: undefined,
 });
 
 // Nothing of one account may survive into the next (session-store signedOut).
 useSession.subscribe((state, previous) => {
-  if (state.status === "signedOut" && previous.status !== "signedOut") attachmentUploads.reset();
+  if (state.status === "signedOut" && previous.status !== "signedOut") {
+    attachmentUploads.reset();
+    followUpUploads.reset();
+  }
 });

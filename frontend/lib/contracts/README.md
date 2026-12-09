@@ -51,10 +51,11 @@ Tests may use Node APIs (`node:test`, `TextDecoder`); the modules may not.
 | `conversations.ts` | `ConversationSummary`, `ConversationDetail`, list/create shapes (moved) + `DemoKey`, `DEMO_KEYS`, `isDemoKey`, `conversationDemoKey` (added — `demo_key`, shamil_demo_tour.md) | `@/types` (re-export) |
 | `messages.ts` | `Message`, `MessageMetadata`, `NextStep`, `TemplateUsed`, `MessageListResponse` (incl. `run_active`), `SendMessagePayload` (moved) | `@/types` (re-export) |
 | `references.ts` | `Reference`, `SourceView`, `ReferenceSourceResponse`, unlock/balance shapes (moved) | `@/types` (re-export) |
-| `sse.ts` | every SSE payload (moved) + `SSEError`, `SSEHeartbeat`, `SSEAgentSelected`, `SSEDeepSearchGated` (added — deep-search plan gate, migration 197), `SSEExtraUsage` (added — yearly «الاستخدام الإضافي»), `SSEEventMap`, `SSEEventName`, `SSE_EVENT_NAMES` (26), `isSSEEventName` | `@/types` (re-export) |
+| `sse.ts` | every SSE payload (moved) + `SSEError`, `SSEHeartbeat`, `SSEAgentSelected`, `SSEDeepSearchGated` (added — deep-search plan gate, migration 197), `SSEExtraUsage` (added — yearly «الاستخدام الإضافي»), `SSEEventMap`, `SSEEventName`, `SSE_EVENT_NAMES` (28), `isSSEEventName` | `@/types` (re-export) |
 | `sse-parser.ts` | `createSSEParser` (feed/end), `parseSSEData` (never throws), `toTypedSSEEvent` | — (native only) |
 | `utf8.ts` | `createUtf8Decoder` — streaming UTF-8 fallback (WHATWG-exact) | — (native only) |
 | `markdown/plain-text.ts`, `markdown/images.ts`, `markdown/streaming.ts` | `markdownToPlainText` (النسخ لناجز), `stripMarkdownImages`, `splitStreamingContent` (moved) | `@/lib/markdown/*` (re-export) |
+| `follow-up-questions.ts` | «أسئلة المتابعة» sheet (search_assessor_threads.md §15): `FollowUpQuestion`, `FollowUpAnswer`, SSE `follow_up_questions` / `follow_up_questions_pending`, GET/PATCH questions shapes, `FOLLOW_UP_SHEET_FEATURE`, `FOLLOW_UP_COPY`, `parseFollowUpQuestions`, `buildFollowUpReply`, `toQuestionAnswers`, `answerAttachmentIds` | — (added) |
 | `next-steps.ts`, `templates-used.ts` | zod-free `parseNextSteps` / `parseTemplatesUsed` (URL check injectable) | `@/lib/next-steps`, `@/lib/templates-used` (re-export / wrap) |
 | `citations.ts` | `CITATION_RE`, `toAsciiDigits`, `splitCitations`, `linkifyCitations` | — (web keeps its remark plugin) |
 | `placeholder.ts` | `PLACEHOLDER_MAX_AGE_MS`, `placeholderPollMs`, `isDeadPlaceholder` | — (web keeps its own copy in use-messages / MessageList) |

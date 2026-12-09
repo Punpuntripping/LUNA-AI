@@ -24,6 +24,7 @@ tests/
 !backend/tests/
 backend/tests/*
 !backend/tests/test_masking_wiring.py
+!backend/tests/test_follow_up_questions.py
 # the audit request-context suite is durable: audit_logs.ip_address/user_agent
 # are filled from a ContextVar rather than from arguments, so NOTHING at a call
 # site would fail if that plumbing silently stopped working — the rows would
@@ -96,12 +97,21 @@ agents/tests/*
 !agents/tests/test_resume_keeps_attachments.py
 # report readers never see a raw [F3·S7] tag (aggregator_file_refs.md §4.7)
 !agents/tests/test_file_refs_readers.py
+# the «أسئلة المتابعة» sheet (search_assessor_threads.md §15, 2026-12-09): a reply
+# that silently stops waiting, a responder that keeps asking under the sheet, a
+# question answered but left open — none of it raises; the user just sees wrong
+# questions
+!agents/tests/test_follow_up_questions_wiring.py
 !agents/helpers/tests/
 !agents/memory/attachment_segmenter/tests/
 # the angle map (relationship_map.md §4, 2026-11-21): masking round trip, section-id
 # drops, coverage repair, contract-party labels and the store's rollback all fail
 # silently in production — same reason as the segmenter's suite
 !agents/memory/angle_mapper/tests/
+# the search assessor (search_assessor_threads.md, 2026-12-01): a merge that never
+# finds its searches' assessments, or a store that writes masked text, fails
+# silently in the background — nothing reads the rows yet
+!agents/memory/search_assessor/tests/
 # the attachment summarizer's signature + cover-email rules (2026-11-27): OCR text
 # never shows a signature, and a forwarded document's text is not in the file
 !agents/memory/artifact_summarizer/tests/

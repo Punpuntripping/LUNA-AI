@@ -14,6 +14,18 @@ import { CHAT_SHARE_FOR_OUTPUTS, opensWithNarrowChat } from "@/lib/workspace-spl
 import { parseTemplatesUsed } from "@/lib/templates-used";
 import { extraUsageNoticeFromEvent } from "@/lib/extra-usage";
 import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
+import type {
+  FollowUpAnswer,
+  SSEFollowUpQuestions,
+  SSEFollowUpQuestionsPending,
+} from "@/lib/contracts/follow-up-questions";
+import {
+  applyFollowUpSend,
+  invalidateFollowUpQuestions,
+  quietFollowUpPolls,
+  receiveLiveFollowUpQuestions,
+  startFollowUpPoll,
+} from "@/hooks/use-follow-up-questions";
 // Chat-depth analytics (product_analytics §3b). Every call below is
 // fire-and-forget and individually guarded inside the tracker — a tracking
 // failure must never touch the stream (T9).
@@ -72,7 +84,35 @@ interface SendMessageParams {
    * in the composer (the card's buttons come back instead).
    */
   planChoice?: PlanChoicePayload | null;
+  /**
+   * «أسئلة المتابعة» sheet: `content` is then the س/ج text the sheet built
+   * (`buildFollowUpReply`). Like a plan-card button, the send carries none of
+   * the composer's chips — only the files attached to document questions —
+   * and, if refused, puts nothing back in the composer (nothing was saved, so
+   * the questions are still open under their reply).
+   */
+  followUp?: FollowUpSendPayload | null;
 }
+
+/** What the «أسئلة المتابعة» sheet sends (search_assessor_threads.md §15.4 e). */
+export interface FollowUpSendPayload {
+  /** The answers, as `SendMessagePayload.question_answers`. */
+  questionAnswers: FollowUpAnswer[];
+  /** The sheet's questions left without an answer → pending. */
+  skippedQuestionIds: string[];
+  /** Files attached to document questions — the ONLY attachments of this send. */
+  attachmentIds: string[];
+  /** The same files, for the optimistic bubble. */
+  attachments: Attachment[];
+}
+
+/**
+ * The follow-up payload of a sheet send whose optimistic row is still
+ * unconfirmed, keyed by that row's id — so «إعادة المحاولة» on a failed send
+ * re-sends the ANSWERS, not just their text. Dropped once the server confirms
+ * the send (or refuses it and the row is removed).
+ */
+const followUpByOptimisticId = new Map<string, FollowUpSendPayload>();
 
 interface RegenerateParams {
   conversationId: string;
@@ -149,7 +189,7 @@ export function useSendMessage(): UseSendMessageReturn {
 
   const runSend = useCallback(
     async (
-      { conversationId, content, planChoice }: SendMessageParams,
+      { conversationId, content, planChoice, followUp }: SendMessageParams,
       sendId: number,
       initialRunToken: number | null,
     ) => {
@@ -180,11 +220,13 @@ export function useSendMessage(): UseSendMessageReturn {
       // sends with whatever made it through.
       //
       // A plan-card button answers the card — it never carries (or releases)
-      // the chips the user may have staged in the composer meanwhile.
+      // the chips the user may have staged in the composer meanwhile. The
+      // same goes for the «أسئلة المتابعة» sheet, whose files are its own.
       const composer = useChatStore.getState();
-      const pendingFiles = planChoice ? [] : composer.pendingFiles;
-      const pendingBlogs = planChoice ? [] : composer.pendingBlogs;
-      const pendingLibraryItems = planChoice ? [] : composer.pendingLibraryItems;
+      const detached = Boolean(planChoice) || Boolean(followUp);
+      const pendingFiles = detached ? [] : composer.pendingFiles;
+      const pendingBlogs = detached ? [] : composer.pendingBlogs;
+      const pendingLibraryItems = detached ? [] : composer.pendingLibraryItems;
       const attachmentIds: string[] = pendingFiles
         .filter((pf) => pf.uploadStatus === "completed" && pf.itemId)
         .map((pf) => pf.itemId as string);
@@ -253,6 +295,14 @@ export function useSendMessage(): UseSendMessageReturn {
           })),
       );
 
+      // «أسئلة المتابعة» sheet: the files attached to its document questions
+      // ride the same `attachment_ids` — merged with nothing else (the
+      // composer's chips were left out above).
+      if (followUp) {
+        attachmentIds.push(...followUp.attachmentIds);
+        optimisticAttachments.push(...followUp.attachments);
+      }
+
       // Composer attachments are released only once the backend CONFIRMS the
       // send (`message_start`). The quota gate now rejects BEFORE anything is
       // persisted, so a blocked send must leave the chips exactly where they
@@ -298,6 +348,7 @@ export function useSendMessage(): UseSendMessageReturn {
 
       // 1. Create optimistic user message
       const optimisticId = `optimistic-${Date.now()}`;
+      if (followUp) followUpByOptimisticId.set(optimisticId, followUp);
       const optimisticMessage: Message = {
         message_id: optimisticId,
         conversation_id: conversationId,
@@ -368,6 +419,8 @@ export function useSendMessage(): UseSendMessageReturn {
       const sendOptions = {
         attachment_ids: attachmentIds.length ? attachmentIds : undefined,
         plan_choice: planChoice ?? undefined,
+        question_answers: followUp?.questionAnswers,
+        skipped_question_ids: followUp?.skippedQuestionIds,
       };
 
       // Retry loop: attempt SSE connection up to (1 + maxReconnectAttempts) times.
@@ -590,6 +643,18 @@ export function useSendMessage(): UseSendMessageReturn {
                 optimisticAttachments,
                 optimisticMetadata,
               );
+              // «أسئلة المتابعة»: the backend saved the user message, and in
+              // the same step marked this send's answers and parked every
+              // other open question of the conversation as pending — on ANY
+              // user message. Mirror that now (the pill and the lines update
+              // at once) and refetch the truth.
+              followUpByOptimisticId.delete(optimisticId);
+              applyFollowUpSend(
+                qc,
+                conversationId,
+                followUp?.questionAnswers.map((a) => a.question_id) ?? [],
+              );
+              invalidateFollowUpQuestions(qc, conversationId);
               // Start streaming the assistant message into THIS
               // conversation's slot — other conversations never see it.
               useChatStore
@@ -604,6 +669,7 @@ export function useSendMessage(): UseSendMessageReturn {
               // assistant message will fill in on completion. Do NOT mark the
               // message failed or retry; this is expected, not an error.
               const payload = data as SSEDuplicate;
+              followUpByOptimisticId.delete(optimisticId);
               removeOptimisticMessage(qc, conversationId, optimisticId);
               useChatStore.getState().finishStreaming(conversationId);
               useChatStore.getState().resetReconnect(conversationId);
@@ -640,10 +706,13 @@ export function useSendMessage(): UseSendMessageReturn {
               // stops saying `in_flight`. No event: the refusal itself is the
               // public funnel's `quota_blocked`, not a chat-depth event.
               noteRunAborted(analyticsRunToken);
+              followUpByOptimisticId.delete(optimisticId);
               removeOptimisticMessage(qc, conversationId, optimisticId);
               // A plan-card click was never typed: its buttons come back
               // (the card is the latest row again) — nothing to put back.
-              if (content && !planChoice) {
+              // Sheet answers likewise: nothing was saved, so the questions
+              // are still open under their reply, one tap from the sheet.
+              if (content && !planChoice && !followUp) {
                 useChatStore
                   .getState()
                   .injectComposerText(content, conversationId);
@@ -684,8 +753,9 @@ export function useSendMessage(): UseSendMessageReturn {
               // optimistic bubble) and explain why.
               const payload = data as SSEParallelLimit;
               noteRunAborted(analyticsRunToken);
+              followUpByOptimisticId.delete(optimisticId);
               removeOptimisticMessage(qc, conversationId, optimisticId);
-              if (content && !planChoice) {
+              if (content && !planChoice && !followUp) {
                 useChatStore
                   .getState()
                   .injectComposerText(content, conversationId);
@@ -1082,6 +1152,32 @@ export function useSendMessage(): UseSendMessageReturn {
               }
               break;
             }
+            case "follow_up_questions": {
+              // «أسئلة المتابعة» (search_assessor_threads.md §15.4 c): the
+              // reply's questions, ready with it — after its tokens, before
+              // `next_steps` / `done`. Into the questions cache, and the sheet
+              // slides up by itself. This live arrival (and the late path
+              // below) is the only way a sheet opens unasked; a page load
+              // only ever shows the line and the pill.
+              const payload = data as SSEFollowUpQuestions;
+              receiveLiveFollowUpQuestions(
+                qc,
+                conversationId,
+                followUpReplyId(payload.message_id, assistantMessageId),
+                payload.questions,
+              );
+              break;
+            }
+            case "follow_up_questions_pending": {
+              // The reply went out before its questions were ready: poll for
+              // them, and open the sheet when they land — unless the user has
+              // sent another message meanwhile (every send quiets the poll:
+              // the rows still land under the reply, nothing opens).
+              const payload = data as SSEFollowUpQuestionsPending;
+              const replyId = followUpReplyId(payload.message_id, assistantMessageId);
+              if (replyId) startFollowUpPoll(qc, conversationId, replyId);
+              break;
+            }
             case "heartbeat":
               // Keep-alive ping from server — ignore silently
               break;
@@ -1101,6 +1197,9 @@ export function useSendMessage(): UseSendMessageReturn {
               useChatStore.getState().setError(conversationId, errorMsg);
               break;
             }
+            default:
+              // An event this build does not know (a newer backend): ignored.
+              break;
           }
         } catch {
           // JSON parse error — skip malformed event
@@ -1116,6 +1215,11 @@ export function useSendMessage(): UseSendMessageReturn {
       // fired by ChatInput an instant ago, so the latest run token is ours.
       // Reading it after an await could pick up another conversation's send.
       const runToken = getRunToken();
+      // «أسئلة المتابعة»: the user has moved on. Late questions still on their
+      // way no longer open the sheet (they join the line / the pill instead),
+      // and a sheet left open closes — its questions are about to be parked.
+      quietFollowUpPolls(params.conversationId);
+      useChatStore.getState().closeFollowUpSheet(params.conversationId);
       // Claim the conversation. Supersedes ONLY a send still in flight in the
       // SAME conversation (regenerate / edit / retry funnel through here);
       // streams in other conversations keep running untouched.
@@ -1126,9 +1230,12 @@ export function useSendMessage(): UseSendMessageReturn {
         // Every exit — done, refusal, error, abort, retry budget spent —
         // releases the slot, so nothing stale counts toward the parallel cap.
         useChatStore.getState().endSend(params.conversationId, sendId);
+        // …and refetches the questions: whatever this send did to them
+        // (answered, parked, refused and so untouched) is now the server's.
+        invalidateFollowUpQuestions(qc, params.conversationId);
       }
     },
-    [runSend],
+    [runSend, qc],
   );
 
   const stopStreaming = useCallback((conversationId: string) => {
@@ -1215,6 +1322,9 @@ export function useSendMessage(): UseSendMessageReturn {
         (option === "plan" || option === "cheaper" || option === "ordinary")
           ? { run_id: meta.run_id, option }
           : null;
+      // A failed sheet send retries with its answers (see the map's comment).
+      const followUp = followUpByOptimisticId.get(messageId) ?? null;
+      followUpByOptimisticId.delete(messageId);
 
       // Remove the failed message from cache before re-sending
       qc.setQueryData<{
@@ -1236,6 +1346,7 @@ export function useSendMessage(): UseSendMessageReturn {
         content: failedMsg.content,
         caseId,
         planChoice,
+        followUp,
       });
     },
     [sendMessage, getMessagesFromCache, qc]
@@ -1274,6 +1385,15 @@ export function useSendMessage(): UseSendMessageReturn {
     retryMessage,
     resendLastUserMessage,
   };
+}
+
+// -----------------------------------------------
+// Helper: which reply a follow-up questions event belongs to
+// -----------------------------------------------
+
+/** The event's own `message_id`, else the reply this stream is writing. */
+function followUpReplyId(raw: unknown, fallback: string | null): string | null {
+  return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : fallback;
 }
 
 // -----------------------------------------------

@@ -2049,6 +2049,8 @@ async def _resume_major_agent_inner(
             yield {"type": "token", "text": _text}
         if (fu_ev := _follow_up_event(run_result)) is not None:
             yield fu_ev
+        for fq_ev in run_result.follow_up_events:
+            yield fq_ev
 
         # Chips after the last token, before done — the resume leg is where
         # deliveries got dropped before ([responder-resume]); mirror _dispatch.
@@ -2376,6 +2378,8 @@ async def _resume_simple_search_leg(
                 yield {"type": "token", "text": _text}
             if (fu_ev := _follow_up_event(ds_result)) is not None:
                 yield fu_ev
+            for fq_ev in ds_result.follow_up_events:
+                yield fq_ev
             if (ns_ev := _next_steps_event(ds_result.next_steps)) is not None:
                 yield ns_ev
             yield {
@@ -3675,6 +3679,8 @@ async def _delivery_events(
 
     if (fu_ev := _follow_up_event(run_result)) is not None:
         yield fu_ev
+    for fq_ev in run_result.follow_up_events:
+        yield fq_ev
     if (ns_ev := _next_steps_event(run_result.next_steps)) is not None:
         yield ns_ev
 
@@ -5413,6 +5419,12 @@ async def _run_deep_search(
         )
         _persist_new_mappings(supabase, input.user_id, _active_codec())
 
+        # «أسئلة المتابعة» (search_assessor_threads.md §15.4 b): the assessor
+        # starts the moment the report is ready, beside the responder.
+        deps.on_report_ready = _follow_up_assessment_hook(
+            input, supabase, assistant_message_id=assistant_message_id, detail_level=detail_level,
+        )
+
         # The planner owns the loop — decide → retrieve → respond. Never raises.
         # `describe_query` is the renamed positional parameter (Phase C —
         # previously `briefing`, mechanical rename per the Wave 1 plan-reviewer
@@ -5506,6 +5518,7 @@ async def _run_deep_search(
                     # Wave 1 redesign: router-emitted title/query description.
                     task_label=input.task_label,
                     describe_query=effective_describe_query,
+                    assessed_beside=getattr(turn, "assessment", None) is not None,
                 )
                 publish_result = await publish_search_result(
                     publish_input,
@@ -5542,6 +5555,15 @@ async def _run_deep_search(
                 "skipped publish",
                 referenced_item_id,
             )
+
+    # «أسئلة المتابعة» — bind the beside assessment to the published report and
+    # wait for its questions (D22: up to FOLLOW_UP_CEILING_S after the
+    # responder); not published (build_artifact=False, D35) → dropped.
+    follow_up_events = await _follow_up_question_events(
+        getattr(turn, "assessment", None),
+        item_id=output_item_id,
+        message_id=assistant_message_id,
+    )
 
     # Aggregate token usage from per-executor stats. Every phase that runs
     # an LLM populates ``deps._per_executor_stats[<phase>]`` with a
@@ -5610,8 +5632,117 @@ async def _run_deep_search(
             per_phase_stats=stats,
             follow_up_question=follow_up_question,
             question_basis=question_basis,
+            follow_up_events=follow_up_events,
         ),
     )
+
+
+def _follow_up_assessment_hook(
+    input: Any,
+    supabase: SupabaseClient,
+    *,
+    assistant_message_id: str | None,
+    detail_level: str,
+) -> Callable[[str, Any], Any] | None:
+    """``PlannerDeps.on_report_ready`` for this turn, or None when the «أسئلة
+    المتابعة» sheet is off for this turn — the flag is off for the user, or the
+    client did not declare ``follow_up_sheet`` (an app build without the sheet, a
+    headless caller: no assessor beside, no wait, today's reply) — or there is
+    no reply to put them under.
+
+    The hook starts the search assessor on the aggregator's report — the SAME
+    request / report / title / gaps the publish will store (``assessment_inputs``),
+    still ENCODED — before the responder runs (§15.4 b). Never raises."""
+    if not assistant_message_id:
+        return None
+    try:
+        from agents.utils.follow_up_flags import follow_up_sheet_active
+
+        if not follow_up_sheet_active(getattr(input, "user_id", None)):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+
+    def _hook(retrieval_query: str, agg_output: Any) -> Any:
+        from agents.agent_search import SearchPublishInput
+        from agents.agent_search.publisher import assessment_inputs
+        from agents.memory.search_assessor import start_beside_assessment
+
+        query = retrieval_query or input.describe_query
+        texts = assessment_inputs(SearchPublishInput(
+            user_id=input.user_id,
+            conversation_id=input.conversation_id,
+            case_id=input.case_id,
+            message_id=assistant_message_id,
+            agg_output=agg_output,
+            original_query=query,
+            detail_level=detail_level,
+            task_label=input.task_label,
+            describe_query=query,
+        ))
+        return start_beside_assessment(
+            supabase=supabase,
+            user_id=input.user_id,
+            conversation_id=input.conversation_id,
+            message_id=assistant_message_id,
+            case_id=input.case_id,
+            **texts,
+        )
+
+    return _hook
+
+
+def _public_question(row: dict) -> dict:
+    """A stored ``conversation_questions`` row as the client sees it (contract
+    ``FollowUpQuestion``): never ``why_open`` / ``thread`` / ``assessment_item_id``."""
+    return {
+        "question_id": row.get("question_id"),
+        "message_id": row.get("message_id"),
+        "text": row.get("text") or "",
+        "kind": row.get("kind") or "fact",
+        "priority": row.get("priority") or 2,
+        "options": list(row.get("options") or []),
+        "document": row.get("document") or "",
+        "seq": row.get("seq") or 1,
+        "status": row.get("status") or "open",
+        **({"created_at": row["created_at"]} if row.get("created_at") else {}),
+    }
+
+
+def follow_up_question_events(rows: list[dict] | None, message_id: str | None) -> list[dict]:
+    """The SSE events for a reply's follow-up questions (§15.4 c): the questions
+    when ready, ``follow_up_questions_pending`` when not (``rows is None``), none
+    when there are none. Text is REAL (stored rows)."""
+    if not message_id:
+        return []
+    if rows is None:
+        return [{"type": "follow_up_questions_pending", "message_id": message_id}]
+    if not rows:
+        return []
+    return [{
+        "type": "follow_up_questions",
+        "message_id": message_id,
+        "questions": [_public_question(r) for r in rows],
+    }]
+
+
+async def _follow_up_question_events(
+    assessment: Any, *, item_id: str | None, message_id: str | None,
+) -> list[dict]:
+    """Bind the beside assessment to its published report and wait for its
+    questions; drop it when nothing was published. Never raises."""
+    if assessment is None:
+        return []
+    try:
+        if not item_id:
+            assessment.drop()
+            return []
+        assessment.bind(item_id=item_id)
+        rows = await assessment.questions()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("follow-up questions: wait failed (%s)", type(exc).__name__)
+        return []
+    return follow_up_question_events(rows, message_id)
 
 
 async def _run_writer(

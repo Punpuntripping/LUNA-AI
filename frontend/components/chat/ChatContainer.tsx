@@ -5,7 +5,7 @@ import { X, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ApiClientError } from "@/lib/api";
-import { useSendMessage } from "@/hooks/use-chat";
+import { useSendMessage, type FollowUpSendPayload } from "@/hooks/use-chat";
 import { useChatStore } from "@/stores/chat-store";
 import { useSidebarStore } from "@/stores/sidebar-store";
 import { useConversationDetail } from "@/hooks/use-conversations";
@@ -13,6 +13,8 @@ import { demoKeyOf, isDemoConversation } from "@/hooks/use-demo-conversation";
 import { MessageList } from "@/components/chat/MessageList";
 import { ConversationNotFound } from "@/components/chat/ConversationNotFound";
 import { ChatInput } from "@/components/chat/ChatInput";
+import { FollowUpDock } from "@/components/chat/FollowUpDock";
+import { PendingQuestionsPill } from "@/components/chat/PendingQuestionsPill";
 import { QuotaBanner, type FreeTrialBlock } from "@/components/chat/QuotaBanner";
 import { ConversationHeaderMenu } from "@/components/chat/ConversationHeaderMenu";
 import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
@@ -73,6 +75,16 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
   const handlePlanChoice = useCallback(
     (choice: PlanChoicePayload, label: string) =>
       sendMessage({ conversationId, content: label, caseId, planChoice: choice }),
+    [sendMessage, conversationId, caseId]
+  );
+
+  // «أسئلة المتابعة» sheet: its answers go out as ONE ordinary user message —
+  // the س/ج text, plus the answers themselves so the backend can mark the
+  // questions (search_assessor_threads.md §15.4 e).
+  const handleSendAnswers = useCallback(
+    (content: string, followUp: FollowUpSendPayload) => {
+      void sendMessage({ conversationId, content, caseId, followUp });
+    },
     [sendMessage, conversationId, caseId]
   );
 
@@ -202,12 +214,21 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
         onPlanChoice={handlePlanChoice}
       />
 
-      <ChatInput
-        onSend={handleSend}
-        onStop={handleStop}
-        caseId={caseId}
+      {/* The composer, and the «أسئلة المتابعة» sheet over it when open. */}
+      <FollowUpDock
         conversationId={conversationId}
-      />
+        onSendAnswers={handleSendAnswers}
+      >
+        <ChatInput
+          onSend={handleSend}
+          onStop={handleStop}
+          caseId={caseId}
+          conversationId={conversationId}
+          topSlot={
+            <PendingQuestionsPill conversationId={conversationId} className="mb-2" />
+          }
+        />
+      </FollowUpDock>
     </div>
   );
 }

@@ -39,6 +39,8 @@ import { StreamingText } from "@/components/chat/StreamingText";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { NextStepChips } from "@/components/chat/NextStepChips";
 import { TemplatesUsedLine } from "@/components/chat/TemplatesUsedLine";
+import { FollowUpQuestionsLine } from "@/components/chat/FollowUpQuestionsLine";
+import type { FollowUpQuestion } from "@/lib/contracts/follow-up-questions";
 import { WiBadge } from "@/components/workspace/WiBadge";
 import { getDoneAt } from "@/components/analytics/run-tracker";
 import { useAnswerSeen } from "@/components/analytics/useAnswerSeen";
@@ -115,6 +117,13 @@ interface MessageBubbleProps {
    */
   templatesUsed?: TemplateUsed[];
   /**
+   * «أسئلة المتابعة»: this reply's questions that are still open or pending
+   * (`questionsForMessage`). ``undefined`` when it has none — the line under
+   * the reply shows only while there are some. Passed for EVERY assistant
+   * message, not only the latest.
+   */
+  followUpQuestions?: FollowUpQuestion[];
+  /**
    * next_step_suggestions plan §3.7: true only for the LAST message of the
    * thread when it is an assistant reply. Chips render only there, so they
    * vanish the moment the user sends a new message.
@@ -147,6 +156,7 @@ export const MessageBubble = memo(function MessageBubble({
   onCitationNavigate,
   referencedItemIds,
   templatesUsed,
+  followUpQuestions,
   isLatestAssistant,
   nextSteps,
   onPlanChoice,
@@ -233,6 +243,17 @@ export const MessageBubble = memo(function MessageBubble({
     isCompleted &&
     !message.isFailed &&
     Array.isArray(templatesUsed);
+
+  // «أسئلة المتابعة» line: any settled answer that still has a question open
+  // or pending — never mid-stream, never on a failed row or the
+  // agent_question callout.
+  const hasFollowUpQuestions =
+    !isUser &&
+    !isAgentQuestion &&
+    isCompleted &&
+    !message.isFailed &&
+    Array.isArray(followUpQuestions) &&
+    followUpQuestions.length > 0;
 
   // Next-step chips (next_step_suggestions D3): latest settled answer only —
   // never mid-stream, never on an optimistic/failed row, never on the
@@ -635,6 +656,15 @@ export const MessageBubble = memo(function MessageBubble({
                 </span>
               ))}
             </div>
+          )}
+
+          {/* «أسئلة المتابعة» — the line that reopens this reply's sheet. */}
+          {hasFollowUpQuestions && (
+            <FollowUpQuestionsLine
+              conversationId={message.conversation_id}
+              questions={followUpQuestions!}
+              className="mt-3"
+            />
           )}
 
           {/* Next-step chips — click pastes the prompt into the composer

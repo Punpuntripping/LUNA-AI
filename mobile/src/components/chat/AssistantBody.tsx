@@ -6,6 +6,7 @@ import {
   parseNextSteps,
   parseQuoteRefs,
   parseTemplatesUsed,
+  questionsForMessage,
   type Message,
   type QuoteRef,
 } from "@contracts";
@@ -35,6 +36,7 @@ import {
 import { useChatRow } from "./ChatContext";
 import { DeepSearchSummaryChip } from "./DeepSearchProgress";
 import { RetryButton } from "./FailedBubble";
+import { FollowUpLine } from "./follow-up/FollowUpLine";
 import { NextStepChips } from "./NextStepChips";
 import { OpenArtifactButton, viewableArtifacts } from "./OpenArtifactButton";
 import { PlanCard } from "./PlanCard";
@@ -52,6 +54,9 @@ import { TemplatesUsedLine } from "./TemplatesUsedLine";
 // OCR page-budget notices (`metadata.ocr_notices`) sit above the answer that
 // rests on them. A reply built from a prior report (`metadata.quote_refs`):
 // its `[n]` open the quote itself (QuoteRefSheet), and نسخ appends the quotes.
+// A reply whose «أسئلة المتابعة» are still open or pending carries the line
+// that reopens them in the sheet (FollowUpLine) — on any reply, not only the
+// latest one.
 
 const NO_QUOTES: QuoteRef[] = [];
 
@@ -75,6 +80,8 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
     openCitation,
     openArtifact,
     choosePlan,
+    followUpQuestions,
+    openFollowUps,
   } = useChatRow();
   const running = useIsConversationRunning(conversationId);
   const summary = useDeepSearchSummary(message.message_id);
@@ -129,6 +136,14 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
   const nextSteps = useMemo(
     () => (isLatest && settled && !isQuestion && !message.isFailed && !isDemo ? parseNextSteps(message.metadata?.next_steps) : []),
     [isLatest, settled, isQuestion, message.isFailed, isDemo, message.metadata?.next_steps],
+  );
+
+  const hasFollowUps = useMemo(
+    () =>
+      settled && !isQuestion && !message.isFailed && !isDemo
+        ? questionsForMessage(followUpQuestions, message.message_id).length > 0
+        : false,
+    [settled, isQuestion, message.isFailed, isDemo, followUpQuestions, message.message_id],
   );
 
   // The turn's own outputs, then the earlier ones the reply leans on.
@@ -198,6 +213,7 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
         <OpenArtifactButton messageId={message.message_id} ids={openable} info={artifactInfo} onOpen={openArtifact} />
       ) : null}
       {templates !== undefined ? <TemplatesUsedLine templates={templates} /> : null}
+      {hasFollowUps ? <FollowUpLine disabled={running} onPress={() => openFollowUps(message.message_id)} /> : null}
       {nextSteps.length > 0 ? <NextStepChips steps={nextSteps} onPaste={pasteIntoComposer} /> : null}
 
       {message.isFailed && !running && !isDemo ? (

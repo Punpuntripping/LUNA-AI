@@ -7,7 +7,7 @@ import { usageKeys } from "@/chat/use-parallel-cap";
 
 import { budgetFromUsage, planFiles, type OcrFilePreview } from "./ocr-budget";
 import type { PendingAttachment } from "./upload-manager";
-import { attachmentUploads } from "./uploader";
+import { attachmentUploads, followUpUploads, followUpUploadScope } from "./uploader";
 
 export { attachmentGate, type AttachmentGate } from "./upload-manager";
 
@@ -16,6 +16,23 @@ const EMPTY: PendingAttachment[] = [];
 /** The composer chips of one conversation (`null` = c/new: none yet). */
 export function useConversationAttachments(conversationId: string | null): PendingAttachment[] {
   return useStore(attachmentUploads.store, (s) => (conversationId ? s.byConversation[conversationId] ?? EMPTY : EMPTY));
+}
+
+/**
+ * «أسئلة المتابعة»: the chips of each document question of one sheet, by
+ * question id (their own lists — never the composer's). Re-renders on every
+ * upload step of any of them.
+ */
+export function useFollowUpAttachments(
+  conversationId: string,
+  questionIds: readonly string[],
+): Record<string, PendingAttachment[]> {
+  const all = useStore(followUpUploads.store, (s) => s.byConversation);
+  return useMemo(() => {
+    const out: Record<string, PendingAttachment[]> = {};
+    for (const id of questionIds) out[id] = all[followUpUploadScope(conversationId, id)] ?? EMPTY;
+    return out;
+  }, [all, conversationId, questionIds]);
 }
 
 /**

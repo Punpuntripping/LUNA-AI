@@ -69,6 +69,11 @@ def _gaps_for_metadata(agg_output: object) -> list[str]:
     artifact before ``_enrich_gaps`` runs. Decoded like ``content_md``: DB rows
     never hold masked fakes.
     """
+    return [decode_for_persist(gap) for gap in _report_gaps(agg_output)]
+
+
+def _report_gaps(agg_output: object) -> list[str]:
+    """The aggregator's gaps that are the report's own (pipeline text, ENCODED)."""
     # Lazy: the runner is a heavy import this adapter otherwise does not need.
     from agents.deep_search_v4.aggregator.runner import _MODEL_FAILURE_GAP_AR
 
@@ -77,8 +82,62 @@ def _gaps_for_metadata(agg_output: object) -> list[str]:
         gap = str(raw or "").strip()
         if not gap or gap in _NON_REPORT_GAPS or gap == _MODEL_FAILURE_GAP_AR:
             continue
-        gaps.append(decode_for_persist(gap))
+        gaps.append(gap)
     return gaps
+
+
+def _assessment_request(input: SearchPublishInput) -> str:
+    request = input.original_query or input.describe_query or ""
+    if input.search_request:
+        request = f"{request}\n\nطلب هذا البحث: {input.search_request}" if request else input.search_request
+    return request
+
+
+def assessment_inputs(input: SearchPublishInput) -> dict:
+    """What the search assessor reads of a report — the same text the publish
+    stores, still ENCODED: ``request``, ``report``, ``report_title``, ``gaps``.
+    Shared by the publish hook and the orchestrator's beside-the-responder start
+    (plan §15.4 b), so both see the identical report."""
+    return {
+        "request": _assessment_request(input),
+        "report": _build_content_md(input),
+        "report_title": _build_title(input),
+        "gaps": _report_gaps(input.agg_output),
+    }
+
+
+def _schedule_assessment(input: SearchPublishInput, deps: SearchPublishDeps, item_id: str, content_encoded: str, title: str) -> None:
+    """Start the search assessor on the report just published
+    (.claude/plans/search_assessor_threads.md §4: every deep search, ordinary or
+    inside a «بحث شامل», the moment its report lands). Background task; off for
+    the user → nothing. Never raises — the publish is done whatever happens here.
+
+    Nothing it drafts is put to the user (``shown=False``): a «بحث شامل» search
+    feeds the merge (D30), and an ordinary search shows questions only through the
+    orchestrator's beside-the-responder run (§15.4 b) — which, when it started,
+    already covers this report (``assessed_beside``)."""
+    if input.assessed_beside:
+        return
+    try:
+        from agents.memory.search_assessor import schedule_search_assessment
+
+        schedule_search_assessment(
+            supabase=deps.supabase,
+            user_id=input.user_id,
+            conversation_id=input.conversation_id,
+            item_id=item_id,
+            request=_assessment_request(input),
+            report=content_encoded,
+            report_title=title,
+            gaps=_report_gaps(input.agg_output),
+            message_id=input.message_id,
+            case_id=input.case_id,
+            shown=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("agents.agent_search.publisher").warning(
+            "search assessor not scheduled: %s", type(exc).__name__,
+        )
 
 
 def _build_metadata(input: SearchPublishInput) -> dict:
@@ -179,12 +238,12 @@ async def publish_search_result(
     logger = deps.logger or logging.getLogger("agents.agent_search.publisher")
 
     title = _build_title(input)
-    content_md = _build_content_md(input)
+    content_encoded = _build_content_md(input)
     # Exit decode (وضع السرية): the aggregator output is pipeline text = encoded.
     # Restore real identifiers before persisting so the stored WI holds reals
     # (store-real invariant — DB rows must never contain fakes). Always-on:
     # decode is never gated by the masking flag.
-    content_md = decode_for_persist(content_md)
+    content_md = decode_for_persist(content_encoded)
     metadata = _build_metadata(input)
 
     # PII note: user_id not on this span (recoverable via Supabase join).
@@ -280,6 +339,10 @@ async def publish_search_result(
         # crashes the publish. Done AFTER the main insert so the user-visible
         # item is durable even if the backing tables hiccup.
         await _persist_forensics(input, deps, item_id, logger)
+
+        # The search assessor (shadow, flag-gated) — a background task: the
+        # report is stored, nothing here waits for it.
+        _schedule_assessment(input, deps, item_id, content_encoded, title)
 
         # References are NOT streamed to chat. The full structured reference list
         # lives on the artifact as ``metadata.references`` (see _build_metadata);

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { PlanChoicePayload } from "@contracts";
+import type { FollowUpQuestion, PlanChoicePayload } from "@contracts";
 
 import type { ArtifactInfoMap, ArtifactKinds } from "@/chat/use-workspace-lookup";
 
@@ -35,6 +35,11 @@ export interface ChatRowActions {
    *  the choice (web ChatContainer `handlePlanChoice`). Resolves when that send
    *  ends, so the card can release its local lock. Never rejects. */
   choosePlan: (choice: PlanChoicePayload, label: string) => Promise<void>;
+  /** «أسئلة المتابعة»: the conversation's open + pending questions (a reply
+   *  with any of its own shows the line under it). Empty on the demo. */
+  followUpQuestions: FollowUpQuestion[];
+  /** The line under a reply: reopen that reply's questions in the sheet. */
+  openFollowUps: (assistantMessageId: string) => void;
 }
 
 const ChatRowContext = createContext<ChatRowActions | null>(null);

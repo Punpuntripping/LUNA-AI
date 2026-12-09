@@ -696,6 +696,16 @@ def render_profession_flag(profession_group: str | None) -> str:
     return f'<user_profile profession_group="{_esc(group or "unknown")}" />\n{rule}'
 
 
+#: §15.4 d (D20) — the «أسئلة المتابعة» sheet asks this turn's questions.
+QUESTIONS_BELOW_NOTE = (
+    "<follow_up_sheet />\n"
+    "This turn's follow-up questions are put to the user under your reply, in "
+    "their own panel, by another agent. Do NOT ask the user anything: "
+    "`follow_up_question` = null, `question_basis` = null, no `answer` chips, "
+    "and no question to the user inside `chat_summary_md`."
+)
+
+
 def render_follow_up_status(status: str | None) -> str:
     """§6.1 rule 7 — the previous reply's follow-up question, answered or not.
 
@@ -768,11 +778,14 @@ def build_turn_message(inp: ResponderInput) -> str:
     follow_up = render_follow_up_status(inp.effective_follow_up_status())
     if follow_up:
         sections.append(follow_up)
+    if inp.questions_below:
+        sections.append(QUESTIONS_BELOW_NOTE)
     sections.append(_CLOSING_INSTRUCTION[inp.mode])
     return "\n\n".join(sections)
 
 
 __all__ = [
+    "QUESTIONS_BELOW_NOTE",
     "CORE_PROMPT",
     "MODE_BLOCKS",
     "SYSTEM_PROMPTS",

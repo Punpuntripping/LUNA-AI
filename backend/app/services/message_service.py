@@ -22,12 +22,17 @@ from backend.app.services.audit_service import write_audit_log
 from backend.app.services.case_service import get_user_id
 from backend.app.services.demo_service import demo_shared_with
 from backend.app.services import push_service
+from backend.app.services import question_service
 from backend.app.services.masking_service import (
     build_turn_codec,
     decode_text,
     emit_decode_telemetry,
 )
 from agents.orchestrator import handle_message
+from agents.utils.follow_up_flags import (
+    follow_up_questions_enabled,
+    set_client_follow_up_sheet,
+)
 from shared import quota
 from shared.config import get_settings
 from shared.db.run import run_db, run_db_retry
@@ -546,8 +551,9 @@ def _insert_attachment_links(
     user_msg_id: str,
     attachment_ids: list,
     user_id: str,
-) -> None:
-    """Link workspace items to the user message (chip persistence).
+) -> list[str]:
+    """Link workspace items to the user message (chip persistence). Returns the
+    ids linked (the owned ones).
 
     Only items the sender owns are linked — the ids come from the client, so
     without this filter a crafted send could link (and later read the title
@@ -563,12 +569,13 @@ def _insert_attachment_links(
     )
     owned_ids = [r["item_id"] for r in (owned.data or [])]
     if not owned_ids:
-        return
+        return []
     rows = [
         {"message_id": user_msg_id, "document_id": item_id}
         for item_id in owned_ids
     ]
     supabase.table("message_attachments").insert(rows).execute()
+    return [str(i) for i in owned_ids]
 
 
 def _attachment_page_counts(
@@ -699,6 +706,40 @@ def _merged_message_metadata(
     return {**(existing if isinstance(existing, dict) else {}), **patch}
 
 
+#: The keys of one question on the ``follow_up_questions`` SSE event — the
+#: client's ``FollowUpQuestion`` (frontend/lib/contracts/follow-up-questions.ts).
+#: An allow-list: why_open / thread / answer / closed_by never reach the wire.
+_FOLLOW_UP_QUESTION_KEYS = (
+    "question_id", "message_id", "text", "kind", "priority",
+    "options", "document", "seq", "status", "created_at",
+)
+
+
+def _follow_up_question_payload(raw: Any) -> dict | None:
+    """One orchestrator question → its wire shape, or None when it has no id or
+    no text. The text is REAL already (the assessor decodes before storing) —
+    never decoded here."""
+    if not isinstance(raw, dict):
+        return None
+    qid = str(raw.get("question_id") or "").strip()
+    text = str(raw.get("text") or "").strip()
+    if not qid or not text:
+        return None
+    out = {k: raw[k] for k in _FOLLOW_UP_QUESTION_KEYS if k in raw}
+    out["question_id"], out["text"] = qid, text
+    return out
+
+
+def _touches_follow_up_questions(
+    user_id: str, question_answers: Any, skipped_question_ids: Any,
+) -> bool:
+    """Whether a send must update ``conversation_questions`` (plan §15.4 e): it
+    carries answers / skips, or the feature is on for the user (then ANY message
+    parks the open questions). False = no DB call, no thread hop — today's path.
+    Cheap: settings + allowlist only."""
+    return bool(question_answers or skipped_question_ids) or follow_up_questions_enabled(user_id)
+
+
 def _plan_choice_dict(plan_choice: Any) -> dict:
     """``{"run_id", "option"}`` from the request's ``PlanChoice`` (or a dict as-is) —
     the orchestrator takes plain data, not a backend model."""
@@ -730,6 +771,9 @@ async def send_message_stream(
     request: Request,
     attachment_ids: list[str] | None = None,
     plan_choice: Any = None,
+    client_features: list[str] | None = None,
+    question_answers: list[Any] | None = None,
+    skipped_question_ids: list[str] | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Main message pipeline. Yields SSE-formatted strings.
@@ -739,6 +783,12 @@ async def send_message_stream(
     ``plan_choice`` (``requests.PlanChoice`` or a ``{"run_id", "option"}`` dict): a
     «بحث شامل» plan-card button, handed to the orchestrator; ``None`` for a typed
     message (the orchestrator call is then exactly today's).
+
+    «أسئلة المتابعة» (search_assessor_threads.md §15.4): ``client_features`` is
+    published to the pipeline task (``follow_up_flags`` ContextVar);
+    ``question_answers`` (``requests.QuestionAnswer`` or dicts) and
+    ``skipped_question_ids`` are applied to ``conversation_questions`` after the
+    user message is saved and before the AI call. All None = today's call.
 
     1. Save user message + assistant placeholder in ONE atomic insert
        (BEFORE AI call — crash-safe)
@@ -1058,14 +1108,40 @@ async def send_message_stream(
         logger.warning("Audit log write failed for message %s: %s", user_msg_id, e)
 
     # 1d. Link attachments to user message (if any)
+    linked_attachment_ids: list[str] = []
     if attachment_ids:
         try:
-            await run_db(
+            linked_attachment_ids = await run_db(
                 _insert_attachment_links,
                 supabase, user_msg_id, attachment_ids, user_id,
-            )
+            ) or []
         except Exception as e:
             logger.warning("Error linking attachments: %s", e)
+
+    # 1e. «أسئلة المتابعة» (search_assessor_threads.md §15.4 e, D27/D28/D33). The
+    # user message is saved above (Absolute Rule 7); record what it did to the
+    # conversation's questions BEFORE the AI call, so this turn's assessor and
+    # router already see the answers: answered rows → answered (answer +
+    # answer_message_id = this message), every other open row → pending. No DB
+    # call when nothing was answered / skipped and the feature is off for the
+    # user. Never fails the send.
+    if _touches_follow_up_questions(user_id, question_answers, skipped_question_ids):
+        try:
+            await run_db(
+                question_service.record_answers,
+                supabase,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                answer_message_id=user_msg_id,
+                answers=question_answers,
+                skipped_question_ids=skipped_question_ids,
+                attached_ids=linked_attachment_ids,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "follow-up questions: recording answers failed for message %s (%s)",
+                user_msg_id, type(e).__name__,
+            )
 
     # 2. Build the turn's identifier-masking codec (وضع السرية) ONCE. This single
     # instance serves BOTH the pipeline (passed to handle_message, which publishes
@@ -1163,10 +1239,19 @@ async def send_message_stream(
     # أصل …» — from the `ocr_progress` (phase done) event, persisted to
     # messages.metadata.ocr_notices at `done`.
     captured_ocr_notices: list[str] = []
+    # «أسئلة المتابعة» (search_assessor_threads.md §15.4 c) — `[{question_id,
+    # text}]` from the turn's `follow_up_questions` event, persisted to
+    # messages.metadata.follow_up_questions at `done` (same merged patch as
+    # next_steps). The rows themselves live in conversation_questions.
+    captured_follow_up_questions: list[dict] = []
+    # The reply went out before its questions were ready (the ceiling path):
+    # metadata.follow_up_questions_pending = true; the client polls GET …/questions.
+    captured_follow_up_questions_pending = False
 
     async def pipeline_producer() -> None:
         """Run agent pipeline and put SSE events on the queue."""
         nonlocal full_content, paused, captured_templates_used, captured_follow_up
+        nonlocal captured_follow_up_questions_pending
         # وضع السرية: buffered stream-decode of assistant text deltas. A fake can
         # split across SSE chunks, so the decoder holds back digit-run tails and
         # flushes on the first non-run char or at finalize(). full_content keeps
@@ -1436,6 +1521,42 @@ async def send_message_stream(
                             # (run-send default branch) ignore unknown events.
                             await queue.put(_sse_event("follow_up", {"question": question}))
 
+                    elif event_type == "follow_up_questions":
+                        # «أسئلة المتابعة» under the reply (plan §15.4 c). The
+                        # rows were stored REAL by the assessor — no decode. Keys
+                        # are allow-listed (never why_open / thread / answer).
+                        questions = [
+                            q for q in (
+                                _follow_up_question_payload(raw)
+                                for raw in (event.get("questions") or [])
+                            ) if q is not None
+                        ]
+                        if questions:
+                            captured_follow_up_questions[:] = [
+                                {"question_id": q["question_id"], "text": q["text"]}
+                                for q in questions
+                            ]
+                            # After the LAST token: flush the decode tail first
+                            # so no token trails the event (as next_steps).
+                            tail = stream_decoder.finalize()
+                            if tail:
+                                await queue.put(_sse_event("token", {"text": tail}))
+                            await queue.put(_sse_event("follow_up_questions", {
+                                "message_id": str(event.get("message_id") or assistant_msg_id),
+                                "questions": questions,
+                            }))
+
+                    elif event_type == "follow_up_questions_pending":
+                        # Past the ceiling: the reply goes out now and the client
+                        # polls GET …/questions?message_id= until they land.
+                        captured_follow_up_questions_pending = True
+                        tail = stream_decoder.finalize()
+                        if tail:
+                            await queue.put(_sse_event("token", {"text": tail}))
+                        await queue.put(_sse_event("follow_up_questions_pending", {
+                            "message_id": str(event.get("message_id") or assistant_msg_id),
+                        }))
+
                     elif event_type == "templates_used":
                         # Titles come from template rows / repo files (store-real),
                         # never from LLM text — no decode needed.
@@ -1519,6 +1640,10 @@ async def send_message_stream(
                                     meta_patch["templates_used"] = captured_templates_used
                                 if captured_ocr_notices:
                                     meta_patch["ocr_notices"] = captured_ocr_notices
+                                if captured_follow_up_questions:
+                                    meta_patch["follow_up_questions"] = captured_follow_up_questions
+                                if captured_follow_up_questions_pending:
+                                    meta_patch["follow_up_questions_pending"] = True
                                 meta_patch.update(captured_reply_metadata)
                                 if meta_patch:
                                     try:
@@ -1685,8 +1810,21 @@ async def send_message_stream(
         yield _sse_event("error", {"detail": "حدث خطأ أثناء معالجة الرسالة، يرجى إعادة المحاولة"})
         return
 
-    heartbeat_task = asyncio.create_task(heartbeat_producer())
-    pipeline_task = asyncio.create_task(pipeline_producer())
+    # «أسئلة المتابعة» (plan §15.4 d): publish whether this client shows the
+    # sheet. A ContextVar is copied into a task when the task is CREATED, so it
+    # is set right here — the pipeline task and everything it spawns read it
+    # (follow_up_flags.client_has_follow_up_sheet). Reset straight after, with
+    # no await in between: the copy is taken, and this request's own context
+    # does not keep the value.
+    _sheet_token = set_client_follow_up_sheet(client_features)
+    try:
+        heartbeat_task = asyncio.create_task(heartbeat_producer())
+        pipeline_task = asyncio.create_task(pipeline_producer())
+    finally:
+        try:
+            _sheet_token.var.reset(_sheet_token)
+        except Exception:  # noqa: BLE001
+            pass
 
     # Bind the spawned task to the reserved in-flight slot and arrange cleanup.
     # The done-callback clears the slot when the pipeline finishes — whether it

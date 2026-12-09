@@ -18,6 +18,12 @@ export const messageKeys = {
   list: (conversationId: string) => [...messageKeys.all, "list", conversationId] as const,
 };
 
+/** «أسئلة المتابعة» — a conversation's open + pending questions. */
+export const followUpKeys = {
+  all: ["follow-up-questions"] as const,
+  list: (conversationId: string) => [...followUpKeys.all, "list", conversationId] as const,
+};
+
 export const workspaceKeys = {
   all: ["workspace"] as const,
   byConversation: (conversationId: string) => [...workspaceKeys.all, "conversation", conversationId] as const,

@@ -40,6 +40,16 @@ class SearchPublishInput:
     # Persisted to workspace_items.describe_query (migration 038). Used by the
     # planner to read prior task intent without parsing input_summary truncations.
     describe_query: Optional[str] = None
+    # «بحث شامل» only: what THIS search of the plan was asked (its request title +
+    # focus, pipeline text). The search assessor reads it beside the user's message
+    # (.claude/plans/search_assessor_threads.md §5.1). None on an ordinary search.
+    search_request: Optional[str] = None
+    # «بحث شامل» only: this report is one search of the plan. Its assessment feeds the
+    # merge assessment and its questions are never shown to the user (plan §15, D30).
+    in_extended: bool = False
+    # The orchestrator already assesses this report beside the responder (the
+    # «أسئلة المتابعة» sheet, plan §15.4 b): the publish hook must not start a second.
+    assessed_beside: bool = False
 
 
 @dataclass
