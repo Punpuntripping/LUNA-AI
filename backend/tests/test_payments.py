@@ -4097,15 +4097,15 @@ def test_the_full_refund_window_is_30_days(keys, provider_refunds):
 
 def test_the_full_refund_is_once_per_person(keys, provider_refunds):
     """A second new yearly purchase after one full refund falls back to the
-    standard rule: 24 h, minus the fee."""
+    yearly fee rule: 7 days, minus the fee (owner 2026-12-09)."""
     db = FakeSupabase(yearly_sub("max"))
     yearly_paid_row(db, "pro", status="refunded")          # the one, already used
-    late = yearly_paid_row(db, "max", "1790.90", paid_days_ago=2)
+    late = yearly_paid_row(db, "max", "1790.90", paid_days_ago=7.5)
     err = _raises(ps.refund_payment(db, USER, late["payment_id"]))
-    assert err.detail == ps.REFUND_WINDOW_CLOSED_AR         # the 24 h copy
+    assert err.detail == ps.YEARLY_REFUND_WINDOW_CLOSED_AR  # the 7-day copy
     assert provider_refunds == []
 
-    fresh = yearly_paid_row(db, "max", "1790.90", paid_days_ago=0.05)
+    fresh = yearly_paid_row(db, "max", "1790.90", paid_days_ago=6)
     result = run(ps.refund_payment(db, USER, fresh["payment_id"]))
     assert provider_refunds == [(MOYASAR_ID, 179090 - 338)]
     assert result["refund_fee_sar"] == "3.38" and result["full_refund"] is False
@@ -4114,14 +4114,56 @@ def test_the_full_refund_is_once_per_person(keys, provider_refunds):
     assert asked[-1]["p_exclude_payment_id"] == fresh["payment_id"]
 
 
-def test_a_yearly_renewal_always_refunds_in_full(keys, provider_refunds):
+def test_a_yearly_renewal_refunds_for_7_days_minus_the_fee(keys, provider_refunds):
+    """Owner 2026-12-09: the full refund is the first-year offer's alone. A
+    renewal — even one stamped full_30d by the pre-242 code — refunds for 7
+    days with the fee deducted, and never asks the once-per-person rule."""
     db = FakeSupabase(yearly_sub("pro"))
-    yearly_paid_row(db, "pro", status="refunded")          # the person's one is used
-    renewal = yearly_paid_row(db, "pro", "990.90", paid_days_ago=20,
+    late = yearly_paid_row(db, "pro", "990.90", paid_days_ago=7.5,
+                           initiated_by="renewal", yearly_offer=False)
+    err = _raises(ps.refund_payment(db, USER, late["payment_id"]))
+    assert err.detail == ps.YEARLY_REFUND_WINDOW_CLOSED_AR
+    assert provider_refunds == []
+
+    renewal = yearly_paid_row(db, "pro", "990.90", paid_days_ago=6,
                               initiated_by="renewal", yearly_offer=False)
+    assert renewal["refund_policy"] == "full_30d"          # a legacy stamp, ignored
     result = run(ps.refund_payment(db, USER, renewal["payment_id"]))
-    assert provider_refunds == [(MOYASAR_ID, 99090)] and result["refund_fee_sar"] == "0.00"
+    assert provider_refunds == [(MOYASAR_ID, 99090 - 338)]
+    assert result["refund_fee_sar"] == "3.38" and result["full_refund"] is False
     assert "yearly_full_refund_available" not in [n for n, _ in db.rpc_params]
+
+
+def test_a_list_price_yearly_purchase_refunds_for_7_days_minus_the_fee(keys, provider_refunds):
+    """No offer → no full refund (242 stamps refund_policy NULL), even while the
+    person's one full refund is unused: 7 days, fee deducted."""
+    db = FakeSupabase(yearly_sub("pro"))
+    row = yearly_paid_row(db, "pro", "990.90", paid_days_ago=5,
+                          yearly_offer=False, refund_policy=None)
+    y = next(r for r in run(ps.list_history(db, USER)) if r["payment_id"] == row["payment_id"])
+    assert y["refundable"] is True and y["full_refund"] is False
+    assert y["refund_quote_fee_sar"] == "3.38"
+    assert ps._parse_ts(y["refund_deadline"]) == ps._parse_ts(row["paid_at"]) + timedelta(days=7)
+
+    result = run(ps.refund_payment(db, USER, row["payment_id"]))
+    assert provider_refunds == [(MOYASAR_ID, 99090 - 338)]
+    assert result["full_refund"] is False
+
+
+def test_a_list_price_yearly_sale_is_never_stamped_full_30d(keys):
+    """Belt and braces (242): even if the DB quoted full_30d for a list-price
+    sale, the backend stamps no full refund on it."""
+    db = FakeSupabase(yearly_sub("pro"))
+    launch_yearly(db)
+    real = db._yearly_checkout_price
+
+    def leaky(user_id, plan_id):
+        return [{**q, "offer": False, "price_sar": q["list_sar"], "refund_policy": "full_30d"}
+                for q in real(user_id, plan_id)]
+
+    db._yearly_checkout_price = leaky
+    quote = ps._yearly_checkout_price(db, USER, "pro")
+    assert quote["offer"] is False and quote["refund_policy"] is None
 
 
 def test_an_unreadable_full_refund_rule_is_a_503(keys, provider_refunds):

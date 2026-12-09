@@ -123,8 +123,8 @@ export default async function PricingPage() {
           {/* Refund terms stay off the MONTHLY cards (owner, 2026-08-04) — they
               surface only at the refund action, in the receipts dialog, where
               they can't be misread as an anytime-refund promise. The yearly
-              cards' «استرداد كامل خلال 30 يوماً» is the one exception, by the
-              yearly plan's §4 (an open point for the owner, §7). */}
+              first-year OFFER card's «استرداد كامل خلال 30 يوماً» is the one
+              exception (yearly plan §4; offer-only since 2026-12-09). */}
           <div className="mx-auto mt-8 flex max-w-2xl flex-col items-center gap-2 text-center">
             <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />

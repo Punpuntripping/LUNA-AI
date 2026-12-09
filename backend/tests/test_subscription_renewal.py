@@ -3985,8 +3985,9 @@ def test_a_yearly_term_renews_yearly_at_the_list_price(flag_on, charges, no_smtp
     assert sweep(db) == {"scanned": 1, "renewed": 1}
     assert charges[0]["amount"] == 99090                  # the LIST price, never the offer
     row = renewal_rows(db)[0]
-    assert (row["billing_term"], row["term_days"], row["refund_policy"]) == (
-        "yearly", 365, "full_30d")
+    assert (row["billing_term"], row["term_days"]) == ("yearly", 365)
+    # 242: no full refund on a renewal (offer only) — it refunds for 7 days + fee.
+    assert row.get("refund_policy") is None
     assert not row.get("yearly_offer")
     for col in ("promo_batch_id", "intro_offer_terms", "intro_offer_group"):
         assert col not in row
@@ -4067,8 +4068,10 @@ def test_a_refunded_yearly_renewal_is_never_charged_again(flag_on, charges, no_s
     renewal = renewal_rows(db)[0]
 
     result = run(ps.refund_payment(db, USER, renewal["payment_id"]))
-    assert refunds == [(renewal["provider_ref"], 99090)]   # renewal: always in full
-    assert result["refund_fee_sar"] == "0.00"
+    # 242: a renewal refunds for 7 days with the fee deducted (offer-only full refund)
+    fee = ps.to_halalas(result["refund_fee_sar"])
+    assert fee > 0 and result["full_refund"] is False
+    assert refunds == [(renewal["provider_ref"], 99090 - fee)]
     assert the_sub(db)["expires_at"] == period_start      # the year is taken back
 
     assert sweep(db) == {"scanned": 1, "skipped_already_renewed": 1}

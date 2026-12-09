@@ -805,13 +805,13 @@ def _yearly_list_price(supabase: SupabaseClient, plan_id: str) -> Optional[Decim
 
 
 # 239: what a yearly renewal row is stamped with — the term grant_plan reads
-# (365 days) and the 30-day full refund every yearly renewal carries. Never a
-# yearly_offer (renewals charge list) and never a seat / batch column.
+# (365 days). No refund_policy: the 30-day full refund is for the first-year
+# offer only (owner 2026-12-09), so a renewal refunds for 7 days, fee deducted.
+# Never a yearly_offer (renewals charge list) and never a seat / batch column.
 def _yearly_stamp() -> dict:
     return {
         "billing_term": ps.BILLING_TERM_YEARLY,
         "term_days": ps.YEARLY_TERM_DAYS,
-        "refund_policy": ps.REFUND_POLICY_FULL_30D,
     }
 
 

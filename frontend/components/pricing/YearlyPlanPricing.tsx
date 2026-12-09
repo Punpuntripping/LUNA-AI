@@ -25,7 +25,8 @@ interface YearlyPlanPricingProps {
  * Anonymous (and while the session probe is in flight, and when the read
  * fails): the catalog's first-year offer with the list price struck through,
  * «سعر العرض للسنة الأولى، ثم 990.90 ريال سنوياً — يتجدد تلقائياً», and
- * «استرداد كامل خلال 30 يوماً» — the same markup the static HTML carries.
+ * «استرداد كامل خلال 30 يوماً» on a first-year offer card — the same markup the
+ * static HTML carries.
  *
  * Signed in: `GET /payments/yearly` re-prices the card with the reader's OWN
  * answer. The offer is once per person per plan, so a used one shows the list

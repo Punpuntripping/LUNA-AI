@@ -108,7 +108,9 @@ class YearlyModel:
             "price_sar": plan["yearly_offer_price_sar"] if offer else plan["yearly_price_sar"],
             "list_sar": plan["yearly_price_sar"],
             "offer": offer,
-            "refund_policy": "full_30d" if self._yearly_full_refund_available(user_id) else None,
+            # 242: the full refund is the offer's alone.
+            "refund_policy": ("full_30d" if offer and self._yearly_full_refund_available(user_id)
+                              else None),
         }]
 
     # ── 240 ──────────────────────────────────────────────────────────────

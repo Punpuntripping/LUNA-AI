@@ -282,8 +282,11 @@ HISTORY_LIMIT = 50
 # max, so every entitlement (quota, deep-search gate, paid-only features,
 # parallel caps, library, the app) reads exactly as for a monthly subscriber.
 # What a yearly payment changes is how long it buys — ``term_days`` = 365 on the
-# row, which grant_plan / revoke_plan_grant read (239) — and how it refunds:
-# ``refund_policy = 'full_30d'`` = 100 %, no fee, within 30 days of paid_at.
+# row, which grant_plan / revoke_plan_grant read (239) — and how it refunds
+# (owner 2026-12-09, migration 242): ``refund_policy = 'full_30d'`` = 100 %, no
+# fee, within 30 days of paid_at — stamped on a FIRST-YEAR OFFER purchase only,
+# once per person; every other yearly charge (list-price purchase, renewal) is
+# refundable for 7 days, fee deducted (``YEARLY_REFUND_WINDOW``).
 #
 # Web only (owner 2026-12-08): no store product exists, and the app never
 # sends ``billing_term``. Yearly purchases never claim or release an
@@ -297,6 +300,7 @@ YEARLY_TERM_DAYS = 365
 YEARLY_PLAN_IDS: tuple[str, ...] = ("pro", "pro_plus", "max")
 REFUND_POLICY_FULL_30D = "full_30d"
 FULL_REFUND_WINDOW = timedelta(days=30)
+YEARLY_REFUND_WINDOW = timedelta(days=7)
 # Shown on GET /payments/yearly when the catalog cannot be read. The truth is
 # 240's floor(plans.points_weekly / 2), read live below; this is only the
 # display fallback and never grants anything.
@@ -387,6 +391,9 @@ YEARLY_ACTIVE_AR = (
 BILLING_TERM_INVALID_AR = "مدة الاشتراك المطلوبة غير صالحة"
 FULL_REFUND_WINDOW_CLOSED_AR = (
     "انتهت مهلة الاسترداد (30 يوماً). للمساعدة تواصل معنا على support@rayhanai.com"
+)
+YEARLY_REFUND_WINDOW_CLOSED_AR = (
+    "انتهت مهلة الاسترداد (7 أيام). للمساعدة تواصل معنا على support@rayhanai.com"
 )
 
 
@@ -1199,8 +1206,8 @@ def _yearly_checkout_price(
 
     The price BEFORE any upgrade credit: the offer while this person has never
     paid (or refunded) an offer purchase of this plan, else the yearly list
-    price. ``refund_policy`` is 'full_30d' while their once-per-person 30-day
-    full refund is unused.
+    price. ``refund_policy`` is 'full_30d' for an OFFER sale while their
+    once-per-person 30-day full refund is unused (242), else None (7 days + fee).
 
     FAIL-CLOSED, like ``_checkout_price``: an RPC error or an unchargeable
     answer raises ``PricingUnavailable`` (checkout answers 503). Never falls
@@ -1238,11 +1245,14 @@ def _yearly_checkout_price(
     policy = data.get("refund_policy") or None
     if policy not in (None, REFUND_POLICY_FULL_30D):
         raise PricingUnavailable(f"yearly_checkout_price: unknown refund_policy in {data!r}")
+    offer = data.get("offer") is True
     return {
         "price_sar": q2(price),
         "list_sar": q2(list_sar),
-        "offer": data.get("offer") is True,
-        "refund_policy": policy,
+        "offer": offer,
+        # The full refund is the offer's alone (owner 2026-12-09, 242) — held
+        # here too, so a list-price sale can never be stamped full_30d.
+        "refund_policy": policy if offer else None,
     }
 
 
@@ -1268,18 +1278,31 @@ def _yearly_full_refund_available(
 
 
 def _full_refund_applies(row: Optional[dict], full_refund_available: Optional[bool]) -> bool:
-    """Does ``row`` refund at 100 % within 30 days (owner 2026-12-08)?
+    """Does ``row`` refund at 100 % within 30 days?
 
-    Only a row stamped ``refund_policy='full_30d'`` (a yearly charge). A yearly
-    RENEWAL always does. A NEW yearly purchase (``initiated_by='user'``) does
-    only while the person's one full refund is unused — ``full_refund_available``
-    is ``yearly_full_refund_available(user, exclude=this row)``; None (unknown /
-    not read) falls back to the standard 24 h + fee rule, never to a free one."""
+    Owner 2026-12-09: the full refund is for the FIRST-YEAR OFFER only. Only a
+    NEW purchase (``initiated_by='user'``) stamped ``refund_policy='full_30d'``
+    (checkout stamps it on an offer sale, 242) does, and only while the
+    person's one full refund is unused — ``full_refund_available`` is
+    ``yearly_full_refund_available(user, exclude=this row)``; None (unknown /
+    not read) falls back to the fee rule, never to a free one. A RENEWAL never
+    does, whatever it is stamped with: it charges the list price."""
     if (row or {}).get("refund_policy") != REFUND_POLICY_FULL_30D:
         return False
     if _is_renewal_row(row):
-        return True
+        return False
     return full_refund_available is True
+
+
+def _refund_window(row: Optional[dict], full_refund: bool) -> tuple[timedelta, str]:
+    """How long ``row`` stays refundable, and the answer once that has passed:
+    30 days for a full refund; 7 days (fee deducted) for any other YEARLY
+    charge (owner 2026-12-09); 24 h for everything else."""
+    if full_refund:
+        return FULL_REFUND_WINDOW, FULL_REFUND_WINDOW_CLOSED_AR
+    if (row or {}).get("billing_term") == BILLING_TERM_YEARLY:
+        return YEARLY_REFUND_WINDOW, YEARLY_REFUND_WINDOW_CLOSED_AR
+    return REFUND_WINDOW, REFUND_WINDOW_CLOSED_AR
 
 
 def _needs_full_refund_check(row: Optional[dict]) -> bool:
@@ -2230,13 +2253,13 @@ def transaction_summary(
 
     ``full_refund_available`` (239) — ``yearly_full_refund_available`` for the
     caller, read once by the caller. A ``refund_policy='full_30d'`` row (a
-    yearly charge) is refundable for 30 days at the FULL amount with no fee —
-    a renewal always, a new purchase only while that is true; None (not read)
-    quotes the standard 24 h + fee rule (``_full_refund_applies``).
+    first-year offer purchase) is refundable for 30 days at the FULL amount
+    with no fee while that is true; None (not read) quotes the fee rule
+    (``_full_refund_applies``). Any other yearly row: 7 days, fee deducted.
     """
     paid_at = _parse_ts(row.get("paid_at"))
     full_refund = _full_refund_applies(row, full_refund_available)
-    window = FULL_REFUND_WINDOW if full_refund else REFUND_WINDOW
+    window, _closed = _refund_window(row, full_refund)
     deadline = paid_at + window if paid_at else None
     # عرض الشهر الأول: the first month is non-refundable (owner, 2026-10-21) —
     # and at 1.99 the refund fee alone exceeds the charge. Renewals of the same
@@ -2298,7 +2321,8 @@ def transaction_summary(
         # 239 — ADDITIVE. The term this payment bought ('standard' | 'yearly'),
         # its stamped refund policy ('full_30d' | null), and whether THIS row
         # refunds in full (30 days, no fee) — false for a full_30d purchase once
-        # the person's one full refund is used (the 24 h + fee rule applies).
+        # the person's one full refund is used, and for every renewal (242: a
+        # yearly row that is not full refunds for 7 days, fee deducted).
         "billing_term": row.get("billing_term") or BILLING_TERM_STANDARD,
         "refund_policy": row.get("refund_policy"),
         "full_refund": full_refund,
@@ -4170,12 +4194,13 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     the net refunded amount are STAMPED on the row, so a later fee change cannot
     rewrite this refund's history.
 
-    A YEARLY charge stamped ``refund_policy='full_30d'`` (239) refunds the FULL
-    amount, fee 0.00, for 30 days from ``paid_at`` — a renewal always; a new
-    purchase only while ``yearly_full_refund_available(user, exclude=this
-    row)`` (one per person), else the standard rule. The term revoke subtracts
-    the 365 days it bought (239's revoke_plan_grant), and its extra-usage grant
-    is voided (240).
+    A first-year OFFER purchase stamped ``refund_policy='full_30d'`` (239/242)
+    refunds the FULL amount, fee 0.00, for 30 days from ``paid_at`` — only
+    while ``yearly_full_refund_available(user, exclude=this row)`` (one per
+    person). Every other YEARLY charge (list price, renewal, or the full refund
+    already used) refunds for 7 days with the fee deducted (owner 2026-12-09).
+    The term revoke subtracts the 365 days it bought (239's revoke_plan_grant),
+    and its extra-usage grant is voided (240).
     """
     row = await run_db(_get_transaction, supabase, payment_id)
     if row is None or row.get("user_id") != user_id:
@@ -4246,12 +4271,12 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     full_refund = _full_refund_applies(row, full_refund_available)
 
     paid_at = _parse_ts(row.get("paid_at"))
-    window = FULL_REFUND_WINDOW if full_refund else REFUND_WINDOW
+    window, closed_ar = _refund_window(row, full_refund)
     if paid_at is None or _now() - paid_at > window:
         raise LunaHTTPException(
             status_code=409,
             code=ErrorCode.PAYMENT_REFUND_WINDOW_CLOSED,
-            detail=FULL_REFUND_WINDOW_CLOSED_AR if full_refund else REFUND_WINDOW_CLOSED_AR,
+            detail=closed_ar,
         )
 
     # ── refunds unwind NEWEST-FIRST (M-1) ──────────────────────────────────

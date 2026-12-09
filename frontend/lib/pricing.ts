@@ -689,7 +689,8 @@ export function resolvePlanPricing(
 // Yearly is a BILLING TERM, not a plan: a yearly subscriber's `plan_id` stays
 // pro / pro_plus / max, so every entitlement surface keeps working untouched.
 // What changes is the price, the term (365 days), the renewal (at the yearly
-// LIST price), the refund (100 %, no fee, within 30 days of any yearly charge)
+// LIST price), the refund (owner 2026-12-09: 100 %, no fee, within 30 days for
+// the FIRST-YEAR OFFER only; any other yearly charge 7 days, fee deducted)
 // and one perk: «الاستخدام الإضافي», granted with each NEW yearly purchase.
 //
 // ⚠ THE SERVER DECIDES THE PRICE, exactly as for monthly. `PricingPlan.yearly`
@@ -715,8 +716,11 @@ export function yearlyOnSale(
   return Boolean(data && Object.keys(data.plans ?? {}).length > 0);
 }
 
-/** How long after ANY yearly charge a full, no-fee refund stays available. */
+/** How long after a first-year OFFER charge its full, no-fee refund stays available. */
 export const YEARLY_REFUND_DAYS = 30;
+
+/** Any other yearly charge (list price, renewal): refundable this long, fee deducted. */
+export const YEARLY_FEE_REFUND_DAYS = 7;
 
 /** Cadence label beside a yearly price (the monthly cards say «شهرياً»). */
 export const YEARLY_PERIOD = "سنوياً";
@@ -838,14 +842,17 @@ export interface YearlyPricingView {
   available: boolean;
   /** Small line under the price: the offer + renewal, or the term + renewal. */
   billingNote: string;
-  /** «استرداد كامل خلال 30 يوماً», or null when the reader has used theirs. */
+  /**
+   * «استرداد كامل خلال 30 يوماً» on a first-year OFFER card; null on a
+   * list-price card and once the reader has used their one full refund.
+   */
   refundNote: string | null;
 }
 
 /** The card line when a signed-in read says the plan is not on sale yearly. */
 export const YEARLY_UNAVAILABLE_NOTE = "الاشتراك السنوي غير متاح حالياً لهذه الباقة";
 
-/** «استرداد كامل خلال 30 يوماً» — the yearly cards' refund line (§4). */
+/** «استرداد كامل خلال 30 يوماً» — the first-year offer card's refund line (§4). */
 export const YEARLY_FULL_REFUND_CARD_NOTE = `استرداد كامل خلال ${YEARLY_REFUND_DAYS} يوماً`;
 
 /**
@@ -894,10 +901,11 @@ export function resolveYearlyPricing(
     billingNote: isOffer
       ? `سعر العرض للسنة الأولى، ثم ${renewsSar} ريال سنوياً — يتجدد تلقائياً`
       : "فترة الاشتراك سنة — يتجدد تلقائياً",
+    // The full refund is the first-year offer's alone (owner 2026-12-09).
     refundNote:
-      personal && !personal.full_refund_available
-        ? null
-        : YEARLY_FULL_REFUND_CARD_NOTE,
+      isOffer && (!personal || personal.full_refund_available)
+        ? YEARLY_FULL_REFUND_CARD_NOTE
+        : null,
   };
 }
 
@@ -984,8 +992,8 @@ export function yearlyCheckoutView(
  * The receipts row is a full, no-fee refund — the server quoted a fee of
  * exactly 0 and the whole amount back (a yearly `full_30d` row inside its 30
  * days). Decided from the QUOTE, never from `refund_policy` alone: a second new
- * yearly purchase after a used full refund carries the standard 24 h + fee
- * rule, and only the server knows which applies.
+ * yearly purchase after a used full refund carries the 7-day + fee rule, and
+ * only the server knows which applies.
  */
 export function isFullRefundQuote(item: PaymentHistoryItem): boolean {
   if (item.refund_quote_fee_sar == null || item.refund_quote_amount_sar == null) {
@@ -1005,11 +1013,11 @@ export function isFullRefundQuote(item: PaymentHistoryItem): boolean {
 
 /**
  * Shown in سجل المدفوعات under the standard refund note, only while a yearly
- * `full_30d` row is listed — it is refund copy, so it lives at the refund
- * action like `REFUND_POLICY_NOTE`. «المؤهّلة»: a second new yearly purchase
- * after a used full refund falls back to the standard rule.
+ * row is listed — it is refund copy, so it lives at the refund action like
+ * `REFUND_POLICY_NOTE`. Owner 2026-12-09: the full refund is the first-year
+ * offer's; every other yearly payment refunds for 7 days with the fee.
  */
-export const YEARLY_REFUND_POLICY_NOTE = `للدفعات السنوية المؤهّلة: استرداد كامل دون أي رسوم خلال ${YEARLY_REFUND_DAYS} يوماً من الدفع.`;
+export const YEARLY_REFUND_POLICY_NOTE = `الدفعات السنوية: استرداد كامل دون أي رسوم خلال ${YEARLY_REFUND_DAYS} يوماً لعرض السنة الأولى، وخلال ${YEARLY_FEE_REFUND_DAYS} أيام لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.`;
 
 // -----------------------------------------------
 // Phase E — the copy that must appear before purchase

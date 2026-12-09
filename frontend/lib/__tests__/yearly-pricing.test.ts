@@ -142,6 +142,8 @@ test("signed in, offer used: the list price alone, no strike-through", () => {
   assert.equal(view.listPrice, null);
   assert.equal(view.isOffer, false);
   assert.equal(view.billingNote, "فترة الاشتراك سنة — يتجدد تلقائياً");
+  // Owner 2026-12-09: the full refund is the first-year offer's alone.
+  assert.equal(view.refundNote, null);
 });
 
 test("signed in, offer unused: the server's numbers", () => {
@@ -150,6 +152,15 @@ test("signed in, offer unused: the server's numbers", () => {
   assert.equal(view.price, "1,290.90");
   assert.equal(view.listPrice, "1,490.90");
   assert.equal(view.isOffer, true);
+  assert.equal(view.refundNote, YEARLY_FULL_REFUND_CARD_NOTE);
+});
+
+test("the receipts note states both yearly refund rules", async () => {
+  const { YEARLY_REFUND_POLICY_NOTE } = await import("../pricing");
+  assert.equal(
+    YEARLY_REFUND_POLICY_NOTE,
+    "الدفعات السنوية: استرداد كامل دون أي رسوم خلال 30 يوماً لعرض السنة الأولى، وخلال 7 أيام لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.",
+  );
 });
 
 test("signed in, plan missing from the payload: not on sale, never discounted", () => {

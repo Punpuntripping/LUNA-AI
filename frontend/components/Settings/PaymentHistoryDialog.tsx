@@ -29,6 +29,7 @@ import {
   REFUND_POLICY_NOTE,
   REFUND_WINDOW_HOURS,
   YEARLY_LABEL,
+  YEARLY_FEE_REFUND_DAYS,
   YEARLY_REFUND_DAYS,
   YEARLY_REFUND_POLICY_NOTE,
   formatFeeSar,
@@ -38,8 +39,10 @@ import {
 import type { PaymentHistoryItem, PaymentStatus } from "@/types";
 
 const REFUND_WINDOW_MS = REFUND_WINDOW_HOURS * 60 * 60 * 1000;
-/** Fallback window of a yearly `full_30d` row when the server sends no flag. */
+/** Fallback windows when the server sends no flag: a `full_30d` row (the
+ *  first-year offer), and any other yearly row (7 days, fee deducted). */
 const YEARLY_REFUND_WINDOW_MS = YEARLY_REFUND_DAYS * 24 * 60 * 60 * 1000;
+const YEARLY_FEE_REFUND_WINDOW_MS = YEARLY_FEE_REFUND_DAYS * 24 * 60 * 60 * 1000;
 
 const DATE_FORMAT = new Intl.DateTimeFormat(AR_DATE_LOCALE, {
   year: "numeric",
@@ -105,7 +108,11 @@ function isRefundable(item: PaymentHistoryItem): boolean {
   const paidAt = Date.parse(item.paid_at);
   if (Number.isNaN(paidAt)) return false;
   const windowMs =
-    item.refund_policy === "full_30d" ? YEARLY_REFUND_WINDOW_MS : REFUND_WINDOW_MS;
+    item.refund_policy === "full_30d"
+      ? YEARLY_REFUND_WINDOW_MS
+      : item.billing_term === "yearly"
+        ? YEARLY_FEE_REFUND_WINDOW_MS
+        : REFUND_WINDOW_MS;
   return Date.now() - paidAt <= windowMs;
 }
 
@@ -239,11 +246,9 @@ export function PaymentHistoryDialog({
   const [refundError, setRefundError] = useState<string | null>(null);
 
   const payments = data?.payments ?? [];
-  // The yearly refund rule is stated only when a yearly full-refund row is
-  // actually listed — refund copy stays at the refund action (owner 2026-08-04).
-  const hasYearlyFullRefundRow = payments.some(
-    (item) => item.refund_policy === "full_30d",
-  );
+  // The yearly refund rule is stated only when a yearly row is actually
+  // listed — refund copy stays at the refund action (owner 2026-08-04).
+  const hasYearlyRow = payments.some((item) => item.billing_term === "yearly");
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -357,7 +362,7 @@ export function PaymentHistoryDialog({
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
             {REFUND_POLICY_NOTE}
           </p>
-          {hasYearlyFullRefundRow && (
+          {hasYearlyRow && (
             <p
               className="text-xs leading-relaxed text-muted-foreground"
               data-testid="payment-yearly-refund-note"
