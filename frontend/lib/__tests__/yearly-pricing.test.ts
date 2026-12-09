@@ -447,9 +447,9 @@ test("a scheduled switch to monthly: same plan, or the pending lower plan", () =
   );
 });
 
-test("yearly is not public yet; on sale = the server named a plan for this reader", async () => {
+test("yearly is public; on sale = the server named a plan for this reader", async () => {
   const { YEARLY_PUBLIC, yearlyOnSale } = await import("../pricing");
-  assert.equal(YEARLY_PUBLIC, false);
+  assert.equal(YEARLY_PUBLIC, true);
   assert.equal(yearlyOnSale(null), false);
   assert.equal(yearlyOnSale(undefined), false);
   assert.equal(

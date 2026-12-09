@@ -698,16 +698,15 @@ export function resolvePlanPricing(
 // used offer must show the list price), and `/pay` renders only what the
 // checkout row says.
 
-/** How long after ANY yearly charge a full, no-fee refund stays available. */
 /**
- * Is yearly PUBLIC on the web? `false` while it is sold to the test accounts
- * only (backend `YEARLY_ENABLED` + `YEARLY_USERS`): the «شهري | سنوي» toggle,
- * the yearly cards and the settings link then appear ONLY for a signed-in
+ * Is yearly PUBLIC on the web? `true` since the public launch (2026-12-09,
+ * backend `YEARLY_USERS` emptied): the «شهري | سنوي» toggle and both views are
+ * server-rendered for every reader. `false` = the test-accounts phase: the
+ * toggle, the yearly cards and the settings link appear ONLY for a signed-in
  * reader whose `GET /payments/yearly` names a plan on sale — never in the
- * static HTML, never for an anonymous visitor. `true` at the public launch
- * (with `YEARLY_USERS` emptied): both views are server-rendered again.
+ * static HTML, never for an anonymous visitor.
  */
-export const YEARLY_PUBLIC = false;
+export const YEARLY_PUBLIC = true;
 
 /** `GET /payments/yearly` names at least one plan on sale for this reader. */
 export function yearlyOnSale(
@@ -716,6 +715,7 @@ export function yearlyOnSale(
   return Boolean(data && Object.keys(data.plans ?? {}).length > 0);
 }
 
+/** How long after ANY yearly charge a full, no-fee refund stays available. */
 export const YEARLY_REFUND_DAYS = 30;
 
 /** Cadence label beside a yearly price (the monthly cards say «شهرياً»). */

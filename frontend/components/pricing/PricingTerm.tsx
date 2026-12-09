@@ -37,10 +37,10 @@ import type { BillingTerm } from "@/types";
  *   - `PricingTermPanel` shows its children only for its own term (`hidden`
  *     otherwise — the markup stays in the document).
  *
- * TEST-ACCOUNTS PHASE (`YEARLY_PUBLIC` false): yearly is not public yet, so
- * the toggle and the yearly panel render NOTHING — not even hidden markup —
- * until `useYearlyAvailable()` says the signed-in reader is sold yearly. The
- * static HTML is then the monthly page exactly as before.
+ * Public since 2026-12-09 (`YEARLY_PUBLIC` true). With it false (the
+ * test-accounts phase) the toggle and the yearly panel render NOTHING — not
+ * even hidden markup — until `useYearlyAvailable()` says the signed-in reader
+ * is sold yearly, and the static HTML is the monthly page alone.
  */
 
 interface PricingTermContextValue {
