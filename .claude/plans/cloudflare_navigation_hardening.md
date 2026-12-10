@@ -34,7 +34,7 @@ Independent of everything below. All small.
 |---|---|---|
 | 1.1 | ✅ **BUILT 2026-07-28** — the plan's "just set the env var" was **wrong**: the backend was coded, the frontend hard-coded `turnstile_token: null` (`ask.ts:91`), so setting the secret would have 403'd **every** anonymous ask. Widget now built + a real CF widget exists (sitekey `0x4AAAAAAEAMNZfHSmuNL4Vm`, managed, `no_clearance`, domains incl. the Railway host and `localhost`). ⚠ **Set the secret only AFTER the frontend is deployed and verified sending a token** | env + frontend |
 | 1.1b | ☐ **DECISION NEEDED before setting the secret** — validated live: `managed` mode did **not** stay invisible on an automated browser; it painted a «التحقق من أنك إنسان» checkbox. The submit button is deliberately never gated and `resolveTurnstileToken` waits at most 4 s, so a visitor who clicks إرسال before solving sends `null` → 403 «فشل التحقق الأمني، حاول مجدداً». Recovery works (the gate remounts for a fresh token) but that cohort's **first attempt fails by construction**. Invisible while the secret is unset. Options: accept it · lengthen the grace · gate the button only while a challenge is actually displayed | — |
-| 1.2 | robots.txt: `Disallow: /` for AhrefsBot · SemrushBot · SiteAuditBot · DotBot · rogerbot · MJ12bot · BLEXBot · DataForSeoBot · Barkrowler · CCBot | `robots.txt` |
+| 1.2 | robots.txt: `Disallow: /` for AhrefsBot · SemrushBot · SiteAuditBot · DotBot · rogerbot · MJ12bot · BLEXBot · DataForSeoBot · Barkrowler · CCBot · SERankingBacklinksBot · PageIndexer (last two added 2026-12-09) | `robots.txt` |
 | 1.3 | `X-Robots-Tag: noindex` on sitemap responses — the XML itself should not be indexable | `app/sitemaps/[section]/route.ts`, `app/sitemap.xml/route.ts` |
 | 1.4 | Add `no-transform` to the SSE `Cache-Control` | `messages.py:73-77` |
 | 1.5 | ⚠ **RE-SCOPED 2026-07-28 — do NOT take `/internal/*` off the public internet.** Supabase DB triggers and the marketing/editorial caller both reach it from outside; both are shared-secret authed. Correct scope: verify both secrets are set and non-trivial in prod (`INTERNAL_WEBHOOK_SECRET`, `EDITORIAL_SERVICE_KEY`), and confirm fail-closed when unset. See the rule 3 correction in Part 3 | backend |
@@ -208,8 +208,14 @@ pins this.
 
 | Rule | Scope | Start | Action |
 |---|---|---|---|
-| RL1 | `/api/v1/public/*` | 120/min → tighten to 60 | Managed Challenge |
-| RL2 | `/regulations/*`, `/judgments/*`, `/circulars/*`, `/compliance/*`, `/forms/*` | 60/min | Managed Challenge |
+| RL1 | `/api/v1/public/*` | 150/min, do **not** tighten | Managed Challenge |
+| RL2 | `/regulations/*`, `/judgments/*`, `/circulars/*`, `/compliance/*`, `/forms/*` | 150/min | Managed Challenge |
+
+⚠ **Thresholds re-set 2026-12-09 from 30 days of Railway logs** (was 120→60 and 60). The edge counts
+Next `<Link>` prefetches, so a real visitor scrolling a hub fires dozens of requests a minute: at 60/min
+RL2 would have challenged **27 Saudi addresses in 39 separate minutes**; the highest real minute was 121.
+On the public API a real visitor reached 111/min. At 150 no real visitor is touched and the scripts seen
+(155–307/min) still trip it. The build-time ISR bake runs at 211/min and relies on rule 1's skip.
 
 Both are effectively anon-only because **WAF rule 1** skips crawlers, signed-in users and your
 own tooling in a single merged expression. RL1 depends entirely on 3.2 being done first.
@@ -403,8 +409,60 @@ Upgrade the moment either becomes true:
    anon surface from ~3,400 pages to ~54,000 overnight, and rate limiting stops being
    theoretical (`access_tiers_gating.md` Phase D).
 
-Upgrading executes exactly three things: 3.8 (SBFM), 3.11 (RL1 + RL2), and optionally
-splitting WAF rule 1 back into three. Nothing else changes — no DNS work, no redeploy.
+Upgrading executes 3.8 (SBFM) and 3.11 (RL1 + RL2), with the 2026-12-09 amendments below.
+No DNS work, no redeploy.
+
+## 2026-12-09 — trigger 1 met, owner decided to upgrade. Read before switching anything on
+
+Evidence: `agents_reports/security_review_2026-12-09_library_scrapers.md`.
+✅ **APPLIED 2026-12-10 ~11:25–11:35 UTC** (zone on Pro), via the dashboard in the owner's signed-in session:
+rule 0 extended (A) · new rule `0b` at position 2 skipping SBFM on `api.` except `/api/v1/public/library/`, logging off (B) ·
+rule 1 now also skips **All Super Bot Fight Mode Rules** and **All rate limiting rules** · SBFM: definitely automated =
+Managed Challenge, verified bots allow, JS detections ON, static resource protection OFF · RL2 (library paths) and RL1
+(`/api/v1/public/`) at 150/min/IP, 1-minute period, Managed Challenge.
+
+⚠ **Found while applying: rule 1 skipped only "Rate limiting rules (previous version)"**, not the current rate-limiting
+phase, so the 3.11 claim "both are effectively anon-only because rule 1 skips…" was false until 12-10. Same for SBFM.
+Any future phase needs its own tick in rule 1.
+
+Verified from outside right after: app login on okhttp and CFNetwork → the app's own 401 JSON; Moyasar, RevenueCat and
+`/internal` → 401 from the app; visitors, WhatsApp, iMessage and X previews → 200; `node` + `X-ISR-Bake-Secret` → 200,
+`node` without it → challenge; python/curl → challenge; SE Ranking / PageIndexer / empty UA → 403. A 400-request burst
+from one address was cut at about request 195 (counting lags a few seconds) with 429. Cloudflare answers 429, not a
+challenge page, to a client that did not ask for HTML. A request carrying an `sb-` cookie passed during the cut-off.
+
+**Also applied 2026-12-10 ~11:55 UTC, from the site attack review** (`agents_reports/security_review_2026-12-09_site_attacks.md`, last section):
+custom rule `0a - block scanner paths` (Block, position 2) · Cloudflare Managed Ruleset deployed with defaults (OWASP
+Core off) · rule `0b` also skips SBFM on `/.well-known/`. Custom rule order now: 0, 0a, 0b, 1, 2, 3 (6 of 20).
+
+**A. Rule 0 additions (works on Free, do first).** Append to the expression:
+`or (lower(http.user_agent) contains "seranking") or (lower(http.user_agent) contains "pageindexer") or (http.user_agent eq "")`.
+In 30 days of logs no legitimate caller sent an empty User-Agent to either host.
+
+**B. ⚠ SBFM must not see the API host, or the mobile app and payments break.** This plan predates
+both. These callers cannot solve a challenge and carry none of rule 1's headers:
+
+- the mobile app before sign-in (`okhttp/…` and `ryhan/… CFNetwork`): `POST /api/v1/auth/login`,
+  `/auth/otp`, `/auth/refresh`, `/auth/signup`, `GET /api/v1/payments/app-offers`
+- Moyasar's webhook, `POST /api/v1/payments/webhook/moyasar` (its secret is in the JSON body)
+
+New Skip rule directly after rule 0, action **Skip → All Super Bot Fight Mode Rules**:
+`(http.host eq "api.rayhanai.com" and not starts_with(http.request.uri.path, "/api/v1/public/library/"))`
+
+Also add **All Super Bot Fight Mode Rules** to what rule 1 skips. Its product list
+(`waf, rateLimit, securityLevel, bic, …`) does not cover the SBFM phase, and the build-time ISR bake
+(UA `node`, about 208 requests per build) depends on that skip. Both edits go in **before** SBFM is
+switched on.
+
+**C. Pro acts on "definitely automated" only** (bot score 1). "Likely automated" (2–29) is Business.
+The proxy-rotating scraper (18,237 addresses, one page each, real-looking browsers, solves the sitemap
+challenge) is not the kind of client score 1 describes, so expect SBFM to stop little of it. Rate limits
+do not touch it either. Measure instead of assuming: re-run the Railway log review 7 days after
+switching on.
+
+**D. After switching on, test:** app sign-in on a phone over mobile data · a Moyasar test payment
+reaches `paid` · a library link shared in WhatsApp and in iMessage still shows its card (816 `WhatsApp/…`
+and 4,592 iOS `NetworkingExtension` preview fetches a month; neither is a verified bot) · GSC live URL test.
 
 ---
 

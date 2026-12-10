@@ -17,6 +17,11 @@ const BLOCKED_CRAWLERS = [
   "DataForSeoBot",
   "Barkrowler",
   "CCBot",
+  // Added 2026-12-09: each walked the public library in bulk (7,130 and 2,607
+  // documents in the month to 9 Dec). PageIndexer never requested robots.txt,
+  // so for it only the WAF rule bites.
+  "SERankingBacklinksBot",
+  "PageIndexer",
 ];
 
 // Tells search crawlers what to index. Public marketing/legal pages are

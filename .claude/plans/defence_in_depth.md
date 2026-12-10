@@ -196,8 +196,10 @@ Two fixes, both required:
 
 **Inventory crawler list for rule 0 + robots.txt:** `AhrefsBot` · `SemrushBot` ·
 `SiteAuditBot` · `DotBot` · `rogerbot` · `MJ12bot` · `BLEXBot` · `DataForSeoBot` ·
-`Barkrowler` · `CCBot`. All of these publicly honour robots.txt, so robots.txt is the
-primary control and rule 0 is enforcement against spoofers.
+`Barkrowler` · `CCBot` · `SERankingBacklinksBot` · `PageIndexer` (last two added 2026-12-09).
+All but `PageIndexer` publicly honour robots.txt, so robots.txt is the primary control and
+rule 0 is enforcement against spoofers; `PageIndexer` never requested robots.txt, so for it
+rule 0 is the only control.
 
 **Limits, stated honestly:** these tools also discover URLs from *backlinks on other sites*,
 so blocking the crawler stops them fetching your pages but cannot keep a linked URL out of
