@@ -42,6 +42,7 @@ from shared.observability import (
     configure_logfire,
     instrument_fastapi_app,
     observability_status,
+    public_observability_status,
     run_logfire_token_probe_once,
 )
 from backend.app.services.account_purge_service import purge_expired_accounts
@@ -488,6 +489,10 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         docs_url="/docs" if settings.DEBUG else None,
         redoc_url="/redoc" if settings.DEBUG else None,
+        # The schema is the whole API map (every route and parameter). Turning
+        # off the two viewers above does NOT turn it off — it stayed public
+        # until 2026-12-09, and scanners were downloading it.
+        openapi_url="/openapi.json" if settings.DEBUG else None,
     )
 
     # ------------------------------------------
@@ -640,10 +645,24 @@ def create_app() -> FastAPI:
 
     # Observability self-check — exposes the live Logfire wiring so a
     # silently-broken deploy (no token, failed SDK instrument) shows up as
-    # `configured: false` instead of as a quiet zero-span deploy. No secrets.
+    # `configured: false` instead of as a quiet zero-span deploy.
+    #
+    # Two views. Anonymous callers get the labels /health already returns plus
+    # the deployed commit. The full snapshot holds no secret values, but it
+    # tells a reader that telemetry is dark, which payment-key mode is live and
+    # that the SMTP login is failing — so it goes only to a caller that sends
+    # INTERNAL_WEBHOOK_SECRET as `X-Webhook-Secret` (unset secret = never), or
+    # to anyone in DEBUG, the same switch that opens /docs.
+    # `no-store`: the body depends on a header, so the edge must never cache it.
+    from backend.app.api.internal_webhooks import webhook_secret_matches
+
     @application.get("/api/v1/_meta/observability", tags=["health"])
-    async def observability_check():
-        return observability_status()
+    async def observability_check(request: Request):
+        full = settings.DEBUG or webhook_secret_matches(
+            request.headers.get("x-webhook-secret")
+        )
+        body = observability_status() if full else public_observability_status()
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
     # Auth router
     from backend.app.api.auth import router as auth_router

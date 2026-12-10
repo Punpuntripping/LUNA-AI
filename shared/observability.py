@@ -305,12 +305,13 @@ def integrations_status() -> dict[str, Any]:
 
 
 def observability_status() -> dict[str, Any]:
-    """Public snapshot of the current Logfire wiring.
+    """Full ops snapshot of the current Logfire wiring and integrations.
 
-    Exposed via ``/api/v1/_meta/observability`` so it can be verified from
-    anywhere (curl, smoke test, browser DevTools) without trusting deployment
-    config alone. Safe to expose — contains no secrets, only booleans and
-    short labels.
+    Served by ``/api/v1/_meta/observability`` only to a caller holding the
+    internal secret (or in DEBUG); anonymous callers get
+    :func:`public_observability_status`. It holds no secret values, but it
+    says which monitoring is dark and which integrations are failing, and
+    that is worth hiding from a scanner.
 
     Read ``telemetry_ok`` first — it is the only field that answers "are spans
     actually landing in Logfire?". ``configured`` / ``token_present`` /
@@ -350,6 +351,26 @@ def observability_status() -> dict[str, Any]:
         # unapplied Railway variable is visible without reading container logs.
         "integrations": integrations_status(),
     }
+
+
+# What an anonymous caller may read: the labels /api/v1/health already returns,
+# plus the deployed commit so a rollout can be verified without a secret.
+_PUBLIC_STATUS_FIELDS = (
+    "environment",
+    "service_name",
+    "service_version",
+    "railway_git_sha",
+)
+
+
+def public_observability_status() -> dict[str, Any]:
+    """The anonymous view of :func:`observability_status`.
+
+    ``restricted: true`` tells a caller it is looking at the short view, so a
+    script never mistakes the missing fields for a broken deploy.
+    """
+    full = observability_status()
+    return {"restricted": True, **{k: full[k] for k in _PUBLIC_STATUS_FIELDS}}
 
 
 def configure_logfire(service_version: str | None = None) -> bool:
@@ -528,6 +549,7 @@ __all__ = [
     "instrument_fastapi_app",
     "get_logfire",
     "observability_status",
+    "public_observability_status",
     "record_smtp_probe",
     "smtp_probe_result",
     "run_logfire_token_probe_once",

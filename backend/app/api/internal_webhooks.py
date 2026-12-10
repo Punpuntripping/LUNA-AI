@@ -72,28 +72,40 @@ class SummarizeWorkspaceItemResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def webhook_secret_matches(supplied: Optional[str]) -> bool:
+    """True only when ``INTERNAL_WEBHOOK_SECRET`` is set and ``supplied`` equals it.
+
+    Unset secret ⇒ always False (fail-closed). Constant-time
+    (``hmac.compare_digest``), matching ``deepsearch_api.auth._verify_service_key``.
+    Also gates the full view of ``/api/v1/_meta/observability`` in ``main.py``.
+    """
+    expected = (get_settings().INTERNAL_WEBHOOK_SECRET or "").strip()
+    if not expected:
+        return False
+    # Compare on bytes, not str: ``compare_digest`` raises TypeError on
+    # non-ASCII str, and this value comes straight from a request header —
+    # a junk header would turn a clean refusal into a 500.
+    return hmac.compare_digest(
+        (supplied or "").strip().encode("utf-8"), expected.encode("utf-8")
+    )
+
+
 def _verify_webhook_secret(x_webhook_secret: Optional[str] = Header(default=None)) -> None:
     """Shared-secret auth. The trigger attaches the secret as
-    ``X-Webhook-Secret``; missing/mismatched → 401. Comparison is constant-time
-    (``hmac.compare_digest``), matching ``deepsearch_api.auth._verify_service_key``.
+    ``X-Webhook-Secret``; missing/mismatched → 401.
 
     If ``INTERNAL_WEBHOOK_SECRET`` is unset in settings (typical for local
     dev where the trigger isn't wired) the endpoint is effectively closed:
     ALL calls 401. This is intentional — refusing rather than open-mode
     avoids accidental production deployments without a secret.
     """
-    expected = (get_settings().INTERNAL_WEBHOOK_SECRET or "").strip()
-    if not expected:
+    if not (get_settings().INTERNAL_WEBHOOK_SECRET or "").strip():
         raise LunaHTTPException(
             status_code=401,
             code=ErrorCode.AUTH_INVALID,
             detail="webhook auth not configured",
         )
-    supplied = (x_webhook_secret or "").strip()
-    # Compare on bytes, not str: ``compare_digest`` raises TypeError on
-    # non-ASCII str, and this value comes straight from a request header —
-    # a junk header would turn a clean 401 into a 500.
-    if not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+    if not webhook_secret_matches(x_webhook_secret):
         raise LunaHTTPException(
             status_code=401,
             code=ErrorCode.AUTH_INVALID,

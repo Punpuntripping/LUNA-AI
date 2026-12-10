@@ -15,6 +15,9 @@ Per-backend checks (all are HTTP — no Logfire API needed for these):
   1. GET /api/v1/health returns 200 and includes env + service + version.
   2. GET /api/v1/_meta/observability returns 200 with `configured: true` and
      `boot_span_emitted: true`. Flags missing token in production envs.
+     Outside DEBUG the backend serves that detail only to a caller holding
+     INTERNAL_WEBHOOK_SECRET: export it in the environment before running
+     against production, or this check fails as "restricted view".
   3. Optional Logfire round-trip: with --logfire-project NAME we query the
      last `luna.boot` span for that env to confirm shipped telemetry.
 
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any
 from urllib.request import Request, urlopen
@@ -37,8 +41,9 @@ DEFAULT_BACKENDS = ["http://localhost:8000"]
 TIMEOUT_SECONDS = 10
 
 
-def _fetch(url: str) -> dict[str, Any] | None:
-    req = Request(url, headers={"Accept": "application/json", "User-Agent": _UA})
+def _fetch(url: str, extra_headers: dict[str, str] | None = None) -> dict[str, Any] | None:
+    headers = {"Accept": "application/json", "User-Agent": _UA, **(extra_headers or {})}
+    req = Request(url, headers=headers)
     try:
         with urlopen(req, timeout=TIMEOUT_SECONDS) as r:
             body = r.read().decode("utf-8")
@@ -61,10 +66,22 @@ def _check_health(base: str) -> tuple[bool, str]:
 
 
 def _check_observability(base: str) -> tuple[bool, str]:
-    res = _fetch(f"{base}/api/v1/_meta/observability")
+    # Read from the environment, never from argv: a secret on the command line
+    # lands in shell history and process listings.
+    secret = (os.environ.get("INTERNAL_WEBHOOK_SECRET") or "").strip()
+    res = _fetch(
+        f"{base}/api/v1/_meta/observability",
+        {"X-Webhook-Secret": secret} if secret else None,
+    )
     if res is None or res.get("status") != 200:
         return False, f"observability unreachable: {res!r}"
     body = res.get("body") or {}
+    if body.get("restricted"):
+        return False, (
+            f"restricted view (env={body.get('environment')} "
+            f"sha={(body.get('railway_git_sha') or '')[:7] or '?'}) — set "
+            "INTERNAL_WEBHOOK_SECRET in the environment to read the Logfire wiring"
+        )
     problems = []
     if not body.get("configured"):
         problems.append("not configured")

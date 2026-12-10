@@ -446,6 +446,9 @@ agents/simple_search/tests/*
 # allowance keyed on hardcoded ids off the STORED row — every write still refuses a non-owner, the
 # free source reveal is the demo's alone, a demo is built with its owner's id. Security, durable.
 !backend/tests/test_demo_conversations.py
+# site attack review 2026-12-09: /openapi.json closed outside DEBUG, and the ops status endpoint
+# short for anonymous callers (full view needs the internal secret). Security boundary, durable.
+!backend/tests/test_api_info_exposure.py
 # files-in-their-own-table (.claude/plans/my_files_phase2.md): the loader / writer and the
 # both-switch reader tests are durable; backend/tests/test_files_service.py imports their fake.
 !shared/files/tests/
