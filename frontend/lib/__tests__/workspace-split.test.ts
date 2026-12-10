@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { CHAT_SHARE_FOR_OUTPUTS, opensWithNarrowChat } from "../workspace-split";
+import {
+  CHAT_SHARE_FOR_SEARCH,
+  CHAT_SHARE_FOR_WRITER,
+  chatShareForOpenedItem,
+} from "../workspace-split";
 
-test("legal analysis, «بحث شامل» and writer output open with the chat at 25%", () => {
-  assert.equal(CHAT_SHARE_FOR_OUTPUTS, 25);
-  assert.equal(opensWithNarrowChat("agent_search", "legal_synthesis"), true);
-  assert.equal(opensWithNarrowChat("agent_search", "extended_synthesis"), true);
-  assert.equal(opensWithNarrowChat("agent_writing", undefined), true);
-  assert.equal(opensWithNarrowChat("agent_writing", "memo"), true);
+test("legal analysis and «بحث شامل» open with the chat at 40% (pane 60%)", () => {
+  assert.equal(CHAT_SHARE_FOR_SEARCH, 40);
+  assert.equal(chatShareForOpenedItem("agent_search", "legal_synthesis"), 40);
+  assert.equal(chatShareForOpenedItem("agent_search", "extended_synthesis"), 40);
+});
+
+test("writer output opens with the chat at 25%", () => {
+  assert.equal(CHAT_SHARE_FOR_WRITER, 25);
+  assert.equal(chatShareForOpenedItem("agent_writing", undefined), 25);
+  assert.equal(chatShareForOpenedItem("agent_writing", "memo"), 25);
 });
 
 test("everything else keeps the user's split", () => {
-  assert.equal(opensWithNarrowChat("agent_search", undefined), false);
-  assert.equal(opensWithNarrowChat("note", null), false);
-  assert.equal(opensWithNarrowChat("attachment", null), false);
-  assert.equal(opensWithNarrowChat("pinned_texts", "pinned_texts"), false);
-  assert.equal(opensWithNarrowChat(undefined, undefined), false);
+  assert.equal(chatShareForOpenedItem("agent_search", undefined), null);
+  assert.equal(chatShareForOpenedItem("note", null), null);
+  assert.equal(chatShareForOpenedItem("attachment", null), null);
+  assert.equal(chatShareForOpenedItem("pinned_texts", "pinned_texts"), null);
+  assert.equal(chatShareForOpenedItem(undefined, undefined), null);
 });

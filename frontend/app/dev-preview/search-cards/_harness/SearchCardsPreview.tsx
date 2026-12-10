@@ -5,7 +5,7 @@ import { useTheme } from "next-themes";
 import { Moon, Sun } from "lucide-react";
 import { getApiBase } from "@/lib/api";
 import { isExtendedSynthesis } from "@/lib/contracts/extended-synthesis";
-import { CHAT_SHARE_FOR_OUTPUTS } from "@/lib/workspace-split";
+import { CHAT_SHARE_FOR_SEARCH } from "@/lib/workspace-split";
 import { useChatStore, type StreamState } from "@/stores/chat-store";
 import { ChatLayoutClient } from "@/components/chat/ChatLayoutClient";
 import { DeepSearchProgress } from "@/components/chat/DeepSearchProgress";
@@ -231,11 +231,11 @@ export function SearchCardsPreview() {
   const { resolvedTheme, setTheme } = useTheme();
   const open = () =>
     useChatStore.getState().openWorkspaceItem(PREVIEW_CONVERSATION_ID, MERGED_ID);
-  // What use-chat does when a new legal analysis arrives: chat to 25%, open it.
+  // What use-chat does when a new legal analysis arrives: chat to 40%, open it.
   const newAnalysis = () => {
     const other = PREVIEW_ITEMS.find((i) => !isExtendedSynthesis(i.metadata));
     if (!other) return;
-    useChatStore.getState().requestChatShare(CHAT_SHARE_FOR_OUTPUTS);
+    useChatStore.getState().requestChatShare(CHAT_SHARE_FOR_SEARCH);
     useChatStore.getState().openWorkspaceItem(PREVIEW_CONVERSATION_ID, other.item_id);
   };
   const report = () => {

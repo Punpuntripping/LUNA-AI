@@ -142,7 +142,7 @@ function attachmentTypeOf(mimeType: string): Attachment["attachment_type"] {
  * (.claude/plans/search_assessor_threads.md §15; design reference
  * `.claude/plans/assets/follow_up_sheet_reference.jpg`, mirrored for RTL).
  *
- * One question at a time: «1 من n», the question in large text, numbered
+ * One question at a time: «1 من n», the question, numbered
  * choices (one tap answers and moves on), then the «أخرى» field with the
  * pencil and the «تخطي» pill. A question without choices opens with the field
  * focused; a `document` question adds «إرفاق ملف» / «من ملفاتي», whose files
@@ -536,8 +536,8 @@ export function FollowUpQuestionsSheet({
         onKeyDown={handleSheetKeyDown}
         className={cn(
           "relative mx-auto flex w-full max-w-3xl flex-col overflow-hidden",
-          "max-h-[min(38rem,calc(100dvh-8rem))]",
-          "rounded-3xl border bg-card text-card-foreground shadow-lg outline-none",
+          "max-h-[min(26rem,calc(100dvh-10rem))]",
+          "rounded-2xl border bg-card text-card-foreground shadow-md outline-none",
           "animate-follow-up-sheet-in motion-reduce:animate-none",
         )}
       >
@@ -547,12 +547,12 @@ export function FollowUpQuestionsSheet({
           aria-label={FOLLOW_UP_COPY.close}
           title={FOLLOW_UP_COPY.close}
           className={cn(
-            "absolute end-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full",
+            "absolute end-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full",
             "text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           )}
         >
-          <X className="h-5 w-5" aria-hidden="true" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
         {phase === "finishing" ? (
@@ -566,13 +566,13 @@ export function FollowUpQuestionsSheet({
         ) : (
           <>
             {/* Question + its choices: the part that scrolls when it is long. */}
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 sm:px-6 sm:pt-6">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 sm:px-5 sm:pt-3.5">
               {showMeta && (
-                <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2 pe-10">
+                <div className="mb-1 flex min-h-6 flex-wrap items-center gap-2 pe-8">
                   {showCounter && (
                     <span
                       id={counterId}
-                      className="text-sm font-medium tabular-nums text-muted-foreground"
+                      className="text-xs font-medium tabular-nums text-muted-foreground"
                     >
                       {FOLLOW_UP_COPY.counter(index + 1, total)}
                     </span>
@@ -597,7 +597,7 @@ export function FollowUpQuestionsSheet({
                     </span>
                   )}
                   {isCritical && (
-                    <span className="rounded-full bg-warning px-2.5 py-0.5 text-xs font-bold text-warning-fg">
+                    <span className="rounded-full bg-warning px-2 py-px text-[11px] font-bold text-warning-fg">
                       {FOLLOW_UP_COPY.critical}
                     </span>
                   )}
@@ -619,15 +619,15 @@ export function FollowUpQuestionsSheet({
                 <h2
                   id={titleId}
                   className={cn(
-                    "text-xl font-semibold leading-[1.7] text-foreground [text-wrap:pretty] sm:text-[1.375rem]",
-                    !showMeta && "pe-10",
+                    "text-base font-semibold leading-7 text-foreground [text-wrap:pretty]",
+                    !showMeta && "pe-8",
                   )}
                 >
                   {question.text}
                 </h2>
 
                 {hasChoices && (
-                  <ol className="mt-3 divide-y divide-border/70" aria-label={COPY.choices}>
+                  <ol className="mt-1.5 divide-y divide-border/70" aria-label={COPY.choices}>
                     {question.options.map((option, i) => {
                       const selected = selectedChoice === option.label;
                       return (
@@ -639,7 +639,7 @@ export function FollowUpQuestionsSheet({
                             aria-keyshortcuts={String(i + 1)}
                             data-testid="follow-up-choice"
                             className={cn(
-                              "group -mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-2 py-3 text-start",
+                              "group -mx-2 flex w-[calc(100%+1rem)] items-center gap-2.5 rounded-lg px-2 py-1.5 text-start",
                               // Hover only where there is a pointer to hover
                               // with: on touch it would stick to whichever
                               // row sits under the last tap.
@@ -650,8 +650,8 @@ export function FollowUpQuestionsSheet({
                             <span
                               aria-hidden="true"
                               className={cn(
-                                "flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
-                                "text-sm font-semibold tabular-nums transition-colors",
+                                "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
+                                "text-xs font-semibold tabular-nums transition-colors",
                                 selected
                                   ? "bg-primary text-primary-foreground"
                                   : "bg-muted text-muted-foreground [@media(hover:hover)]:group-hover:bg-surface-3 [@media(hover:hover)]:group-hover:text-foreground",
@@ -660,11 +660,11 @@ export function FollowUpQuestionsSheet({
                               {i + 1}
                             </span>
                             <span className="min-w-0 flex-1">
-                              <span className="block text-base font-bold leading-7 text-foreground">
+                              <span className="block text-sm font-bold leading-6 text-foreground">
                                 {option.label}
                               </span>
                               {option.description && (
-                                <span className="block text-sm leading-6 text-muted-foreground">
+                                <span className="block text-xs leading-5 text-muted-foreground">
                                   {option.description}
                                 </span>
                               )}
@@ -677,9 +677,9 @@ export function FollowUpQuestionsSheet({
                 )}
 
                 {isDocument && (
-                  <div className="mt-3 pb-3">
+                  <div className="mt-2 pb-2">
                     {question.document && (
-                      <p className="mb-3 flex items-center gap-1.5 text-sm text-muted-foreground">
+                      <p className="mb-2 flex items-center gap-1.5 text-sm text-muted-foreground">
                         <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>
                           {COPY.requestedDocument}{" "}
@@ -727,7 +727,7 @@ export function FollowUpQuestionsSheet({
                         </DropdownMenu>
                       )}
                     </div>
-                    <FileChips files={questionFiles} onRemove={removeFile} className="mt-3" />
+                    <FileChips files={questionFiles} onRemove={removeFile} className="mt-2" />
                   </div>
                 )}
               </div>
@@ -735,23 +735,23 @@ export function FollowUpQuestionsSheet({
             </div>
 
             {/* «أخرى» + «تخطي» — always in reach, whatever scrolls above. */}
-            <div className="shrink-0 px-5 pb-4 sm:px-6 sm:pb-5">
+            <div className="shrink-0 px-4 pb-3 sm:px-5">
               <div
                 className={cn(
-                  "group/other flex items-end gap-2 pt-3",
+                  "group/other flex items-end gap-2 pt-2",
                   (hasChoices || isDocument) && "border-t border-border/70",
-                  !hasChoices && !isDocument && "mt-2",
+                  !hasChoices && !isDocument && "mt-1",
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "mb-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors",
+                    "mb-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors",
                     "bg-muted text-muted-foreground",
                     "group-focus-within/other:bg-brand-soft group-focus-within/other:text-brand-soft-fg",
                   )}
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  <Pencil className="h-3 w-3" />
                 </span>
                 <TextareaAutosize
                   ref={textareaRef}
@@ -769,7 +769,7 @@ export function FollowUpQuestionsSheet({
                   enterKeyHint={isLast ? "send" : "next"}
                   data-testid="follow-up-other"
                   className={cn(
-                    "min-w-0 flex-1 resize-none bg-transparent py-1.5 text-base leading-6 text-foreground",
+                    "min-w-0 flex-1 resize-none bg-transparent py-1 text-base leading-6 text-foreground sm:text-sm",
                     "placeholder:text-muted-foreground focus:outline-none",
                   )}
                 />
@@ -780,7 +780,7 @@ export function FollowUpQuestionsSheet({
                       onClick={submitTyped}
                       data-testid="follow-up-next"
                       className={cn(
-                        "h-9 shrink-0 rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground",
+                        "h-8 shrink-0 rounded-full bg-primary px-3.5 text-sm font-bold text-primary-foreground",
                         "transition-colors hover:bg-primary-hover",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
                       )}
@@ -795,7 +795,7 @@ export function FollowUpQuestionsSheet({
                       title={moveOnLabel}
                       data-testid="follow-up-next"
                       className={cn(
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground",
+                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground",
                         "transition-colors hover:bg-primary-hover",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
                       )}
@@ -808,7 +808,7 @@ export function FollowUpQuestionsSheet({
                   onClick={skip}
                   data-testid="follow-up-skip"
                   className={cn(
-                    "h-9 shrink-0 rounded-full border border-border-strong px-4 text-sm font-bold text-foreground",
+                    "h-8 shrink-0 rounded-full border border-border-strong px-3.5 text-sm font-bold text-foreground",
                     "transition-colors hover:bg-accent",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   )}
@@ -830,7 +830,7 @@ export function FollowUpQuestionsSheet({
 }
 
 const ATTACH_BUTTON = cn(
-  "inline-flex h-10 items-center gap-2 rounded-xl border bg-background px-3.5 text-sm font-semibold text-foreground",
+  "inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-sm font-semibold text-foreground",
   "transition-colors hover:bg-accent",
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
@@ -855,7 +855,7 @@ function StepButton({
       aria-label={label}
       title={label}
       className={cn(
-        "flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors",
+        "flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors",
         "hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       )}
@@ -975,14 +975,14 @@ function FinishingView({
       : COPY.sendingTitle;
 
   return (
-    <div className="px-5 pb-5 pt-5 sm:px-6 sm:pb-6 sm:pt-6" data-testid="follow-up-finishing">
-      <div role="status" aria-live="polite" className="flex items-center gap-2.5 pe-10">
+    <div className="px-4 py-3.5 sm:px-5 sm:py-4" data-testid="follow-up-finishing">
+      <div role="status" aria-live="polite" className="flex items-center gap-2 pe-8">
         {askFailed ? (
-          <AlertCircle className="h-5 w-5 shrink-0 text-destructive" aria-hidden="true" />
+          <AlertCircle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
         ) : (
-          <Loader2 className="h-5 w-5 shrink-0 animate-spin text-primary" aria-hidden="true" />
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
         )}
-        <h2 id={titleId} className="text-lg font-semibold leading-8 text-foreground">
+        <h2 id={titleId} className="text-base font-semibold leading-7 text-foreground">
           {title}
         </h2>
       </div>
@@ -993,16 +993,16 @@ function FinishingView({
         </p>
       )}
 
-      <FileChips files={askFailed ? failed : uploading} className="mt-3" />
+      <FileChips files={askFailed ? failed : uploading} className="mt-2" />
 
       {(askFailed || isUploading) && (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {askFailed && (
             <button
               type="button"
               onClick={onSendWithout}
               className={cn(
-                "h-9 rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground",
+                "h-8 rounded-full bg-primary px-3.5 text-sm font-bold text-primary-foreground",
                 "transition-colors hover:bg-primary-hover",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
               )}
@@ -1014,7 +1014,7 @@ function FinishingView({
             type="button"
             onClick={onBack}
             className={cn(
-              "h-9 rounded-full border border-border-strong px-4 text-sm font-bold text-foreground",
+              "h-8 rounded-full border border-border-strong px-3.5 text-sm font-bold text-foreground",
               "transition-colors hover:bg-accent",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
