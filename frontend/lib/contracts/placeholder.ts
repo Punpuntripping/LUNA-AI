@@ -16,8 +16,9 @@ import type { Message } from "./messages";
  */
 export const PLACEHOLDER_MAX_AGE_MS = 7 * 60 * 1000;
 
-/** Poll ceiling for a placeholder whose run the server reports as live. */
-export const PLACEHOLDER_LIVE_CAP_MS = 30 * 60 * 1000;
+/** Poll ceiling for a placeholder whose run the server reports as live —
+ * above the longest run (a «بحث شامل» plan run: LUNA_EXTENDED_TIMEOUT_S, 30 min). */
+export const PLACEHOLDER_LIVE_CAP_MS = 35 * 60 * 1000;
 
 /** Poll cadence while a run is (or may be) live. */
 export const PLACEHOLDER_POLL_MS = 4000;
@@ -30,7 +31,7 @@ export const PLACEHOLDER_SLOW_POLL_MS = 10000;
  * the page's `run_active`. `false` = stop polling.
  *
  * - newest is not an empty assistant row → `false`;
- * - `run_active: true`  → 4 s until 30 min old (a slow run is not a dead one);
+ * - `run_active: true`  → 4 s until 35 min old (a slow run is not a dead one);
  * - `run_active: false` → 10 s through the 7-min window (an old instance can
  *   still finish the run during a deploy overlap);
  * - unknown (older backend) → 4 s through the 7-min window.

@@ -414,6 +414,47 @@ def test_the_merge_budget_leaves_the_reserve(monkeypatch):
     assert 900 - 400 - W.MERGE_RESERVE_S - 2 < budget <= 900 - 400 - W.MERGE_RESERVE_S
 
 
+def _turn_under_limit(db: F.FakeDB, limit_s: float, **kw: Any) -> tuple[list[dict], float | None]:
+    """``_turn`` inside a bound turn timeout, as message_service runs it."""
+    from agents.utils import turn_deadline
+
+    async def go():
+        async with asyncio.timeout(limit_s) as cm:
+            turn_deadline.bind(cm, limit_s=limit_s)
+            events = [ev async for ev in orch._handle_message_inner(
+                question=kw.get("content", PLAN_LABEL), user_id=F.USER, conversation_id=F.CONVO,
+                supabase=db, user_message_id="m-click", assistant_message_id="m-placeholder",
+                plan_choice=kw.get("plan_choice"),
+            )]
+            return events, turn_deadline.limit_s()
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("plan_choice", [{"run_id": F.RUN, "option": "plan"}, None])  # button / typed label
+def test_the_plan_run_gets_thirty_minutes_and_the_merge_budgets_from_it(turn_env, pipeline, monkeypatch, plan_choice):
+    """Owner 2026-12-10: conv f681c851 dropped its merge at the 900-s limit."""
+    budgets: list[float] = []
+    real_budget = W.merge_budget_s
+    monkeypatch.setattr(W, "merge_budget_s", lambda started: budgets.append(real_budget(started)) or budgets[-1])
+
+    events, limit = _turn_under_limit(_ready(), 900, plan_choice=plan_choice)
+
+    assert limit == pytest.approx(1800, abs=0.5)
+    assert budgets and 1800 - W.MERGE_RESERVE_S - 10 < budgets[0] <= 1800 - W.MERGE_RESERVE_S
+    assert pipeline["publish"]["merged"] is not None
+    assert events[-1]["type"] == "agent_run_finished"
+
+
+@pytest.mark.parametrize("option", ["ordinary", None])  # «بحث عادي» / any other typed text
+def test_a_turn_that_runs_no_plan_keeps_its_limit(turn_env, pipeline, option):
+    """«بحث عادي» (today's dispatch) and a typed message that is not a label: no lift."""
+    plan_choice = {"run_id": F.RUN, "option": option} if option else None
+    _, limit = _turn_under_limit(_ready(), 900, content="سؤال آخر لا علاقة له بالخطة", plan_choice=plan_choice)
+    assert limit == pytest.approx(900, abs=0.5)
+    assert turn_env["dispatched"] if option else turn_env["routed"]
+
+
 def test_no_usable_report_says_so(turn_env, pipeline):
     pipeline["reports"] = [_report(1, ok=False), _report(2, ok=False)]
     events = _turn(_ready(), plan_choice={"run_id": F.RUN, "option": "plan"})

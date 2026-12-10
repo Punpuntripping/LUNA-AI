@@ -199,6 +199,16 @@ class Settings(BaseSettings):
     # explicit LUNA_PIPELINE_TIMEOUT_S in Railway overrides this default.
     LUNA_PIPELINE_TIMEOUT_S: float = 900.0
 
+    # The same backstop for a «بحث شامل» plan run (the turn that runs the plan's
+    # searches → merge → reply), counted from the turn's start. The plan run lifts
+    # its own turn to this when it starts (agents/utils/turn_deadline.py), so the
+    # button and the typed label both get it; every other turn keeps the 900 above.
+    # Owner 2026-12-10 (30 min): in conv f681c851 the slowest of 3 searches took
+    # 449 s, the merge was left 299 s and was dropped (reports only). Note Railway
+    # closes the SSE request itself at 15 min; the run then finishes detached and
+    # the clients poll for it (PLACEHOLDER_LIVE_CAP_MS, 35 min). Env-overridable.
+    LUNA_EXTENDED_TIMEOUT_S: float = 1800.0
+
     # ========================================
     # RATE LIMITING
     # ========================================

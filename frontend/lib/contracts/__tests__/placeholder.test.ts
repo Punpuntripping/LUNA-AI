@@ -22,9 +22,9 @@ function row(ageMs: number, content = "", role: "assistant" | "user" = "assistan
   return { role, content, created_at: new Date(T0 - ageMs).toISOString() };
 }
 
-test("constants: 7 min recovery window, 30 min live cap", () => {
+test("constants: 7 min recovery window, 35 min live cap", () => {
   assert.equal(PLACEHOLDER_MAX_AGE_MS, 7 * MIN);
-  assert.equal(PLACEHOLDER_LIVE_CAP_MS, 30 * MIN);
+  assert.equal(PLACEHOLDER_LIVE_CAP_MS, 35 * MIN);
 });
 
 test("placeholderPollMs: not an empty assistant row → false", () => {
@@ -45,8 +45,8 @@ test("placeholderPollMs: time table", () => {
     [7 * MIN, false, false],
     [0, true, 4000],
     [7 * MIN, true, 4000],
-    [30 * MIN - 1, true, 4000],
-    [30 * MIN, true, false],
+    [35 * MIN - 1, true, 4000],
+    [35 * MIN, true, false],
     [-5 * MIN, undefined, 4000], // client clock behind the server
   ];
   for (const [age, active, expected] of table) {

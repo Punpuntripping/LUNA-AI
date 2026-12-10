@@ -33,6 +33,7 @@ from agents.utils.follow_up_flags import (
     follow_up_questions_enabled,
     set_client_follow_up_sheet,
 )
+from agents.utils import turn_deadline
 from shared import quota
 from shared.config import get_settings
 from shared.db.run import run_db, run_db_retry
@@ -1260,7 +1261,12 @@ async def send_message_stream(
         # (heartbeat/status/citation/workspace/ask_user/…) is relayed untouched.
         stream_decoder = StreamDecoder(codec)
         try:
-            async with asyncio.timeout(get_settings().LUNA_PIPELINE_TIMEOUT_S):
+            _turn_limit_s = get_settings().LUNA_PIPELINE_TIMEOUT_S
+            async with asyncio.timeout(_turn_limit_s) as _turn_timeout:
+                # Inside this task, so the pipeline and its tasks see it: the «بحث
+                # شامل» plan run lifts it to LUNA_EXTENDED_TIMEOUT_S, its merge
+                # budgets from what is left (agents/utils/turn_deadline.py).
+                turn_deadline.bind(_turn_timeout, limit_s=_turn_limit_s)
                 async for event in handle_message(
                     question=content,
                     user_id=user_id,
@@ -1737,7 +1743,8 @@ async def send_message_stream(
                             )
 
         except TimeoutError:
-            # Pipeline exceeded LUNA_PIPELINE_TIMEOUT_S. Log, update the
+            # Pipeline exceeded LUNA_PIPELINE_TIMEOUT_S (LUNA_EXTENDED_TIMEOUT_S
+            # for a «بحث شامل» plan run, which lifts its turn). Log, update the
             # placeholder row with whatever partial content arrived, and
             # send an error SSE event so the frontend can show the Arabic
             # message. The asyncio.timeout() cancel unwinds through
@@ -1750,7 +1757,7 @@ async def send_message_stream(
                 conversation_id=conversation_id,
                 assistant_message_id=assistant_msg_id,
                 user_message_id=user_msg_id,
-                timeout_s=get_settings().LUNA_PIPELINE_TIMEOUT_S,
+                timeout_s=turn_deadline.limit_s() or get_settings().LUNA_PIPELINE_TIMEOUT_S,
                 partial_chars=len(full_content),
                 paused=paused,
             )

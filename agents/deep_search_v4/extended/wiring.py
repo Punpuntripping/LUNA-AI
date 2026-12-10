@@ -41,6 +41,7 @@ from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from typing import Any, AsyncGenerator, Callable, Mapping, Sequence
 
+from agents.utils import turn_deadline
 from shared.observability import get_logfire
 
 from .models import (
@@ -73,19 +74,38 @@ _POLL_S = 0.2
 #: Raw events ``_drive`` relays as they are: a report's ``workspace_item_created``,
 #: posted the moment its search ends (owner 2026-11-27).
 _RELAYED_AS_IS = frozenset({"workspace_item_created"})
-#: The click's run lives under message_service's ``LUNA_PIPELINE_TIMEOUT_S`` (900 s by
-#: default), and the reports are published only AFTER the merge — so the merge gets what
-#: the run has left minus this reserve for publishing + the chat summary. Past it the merge
-#: is dropped and the reports are published alone (the merger-failure path): a slow merge
-#: must never cost the user the reports they paid for. Measured 2026-11-24 offline: merges
-#: of 304–379 s, and one of 1,079 s on Wafer at peak (38.7k output tokens at ~36 tok/s).
+#: The click's run lives under message_service's turn timeout, which ``_run_plan`` lifts
+#: to ``LUNA_EXTENDED_TIMEOUT_S`` (1,800 s by default; every other turn keeps
+#: ``LUNA_PIPELINE_TIMEOUT_S``, 900 s) — so the merge gets what the turn has left minus
+#: this reserve for publishing + the chat summary. Past it the merge is dropped and the
+#: reports are published alone (the merger-failure path): a slow merge must never cost
+#: the user the reports they paid for. Measured 2026-11-24 offline: merges of 304–379 s,
+#: and one of 1,079 s on Wafer at peak (38.7k output tokens at ~36 tok/s). Live
+#: 2026-12-10 (conv f681c851, still at 900 s): a 449-s search left the merge 299 s → dropped.
 MERGE_RESERVE_S = 150.0
 #: With less than this left the merge is not started at all.
 MERGE_MIN_S = 90.0
 
 
+def _lift_turn_limit() -> bool:
+    """Give this plan run's turn ``LUNA_EXTENDED_TIMEOUT_S`` from its start (owner
+    2026-12-10). No bound turn (headless, tests) → nothing, ``False``."""
+    try:
+        from shared.config import get_settings
+
+        total = float(get_settings().LUNA_EXTENDED_TIMEOUT_S)
+    except Exception:  # noqa: BLE001
+        total = 1800.0
+    return turn_deadline.extend_to(total)
+
+
 def merge_budget_s(started: float) -> float:
-    """Seconds the merge may take for a run that started at ``started`` (perf_counter)."""
+    """Seconds the merge may take: what the turn's timeout has left minus the reserve.
+    No bound turn (headless, tests) → counted from ``started`` (perf_counter) against
+    ``LUNA_PIPELINE_TIMEOUT_S``, as before."""
+    left = turn_deadline.seconds_left()
+    if left is not None:
+        return left - MERGE_RESERVE_S
     try:
         from shared.config import get_settings
 
@@ -1305,6 +1325,7 @@ async def _run_plan(
 
     orch = _orch()
     t0 = perf_counter()
+    _set(span, turn_limit_lifted=_lift_turn_limit(), turn_limit_s=round(turn_deadline.limit_s() or 0))
     plan = pause.plan if option == "plan" else pause.plan.model_copy(update={"requests": list(requests)})
     follow_up_events: list[dict] = []
     try:

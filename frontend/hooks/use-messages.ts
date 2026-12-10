@@ -16,8 +16,9 @@ const MESSAGE_PAGE_SIZE = 30;
  */
 export const PLACEHOLDER_MAX_AGE_MS = 7 * 60 * 1000;
 
-/** Poll ceiling for a placeholder whose run the server reports as live. */
-const PLACEHOLDER_LIVE_CAP_MS = 30 * 60 * 1000;
+/** Poll ceiling for a placeholder whose run the server reports as live —
+ * above the longest run (a «بحث شامل» plan run: LUNA_EXTENDED_TIMEOUT_S, 30 min). */
+const PLACEHOLDER_LIVE_CAP_MS = 35 * 60 * 1000;
 
 export const messageKeys = {
   all: ["messages"] as const,
