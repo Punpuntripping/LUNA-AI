@@ -100,8 +100,26 @@ DocType = Literal[
     "user_notes",        # ما أعدّه المستخدم لقضيته: جدول أدلة، بيان وقائع
     "reference",         # نص نظامي / مادة علمية / مقال
     "other",
+    "corrupted",         # ملف تالف: نصه المستخرج مشوّه كله فلا يُقرأ منه شيء
 ]
 DOC_TYPES: tuple[str, ...] = get_args(DocType)
+
+#: The label for an upload whose extracted text is garbled throughout (owner
+#: 2026-12-10, convo 71f57f5c: a judgment read from a broken PDF text layer came
+#: out as reversed letters and control characters). Such a file never reaches the
+#: segmenter, the angle mapper or the citation pins, and the router tells the user
+#: it could not be read (``agents/utils/router_context_render.py``).
+CORRUPTED_DOC_TYPE = "corrupted"
+
+
+def is_corrupted_doc_type(value: Any) -> bool:
+    """``metadata.doc_type`` marks a fully corrupted upload."""
+    return str(value or "").strip().lower() == CORRUPTED_DOC_TYPE
+
+
+def metadata_is_corrupted(metadata: Any) -> bool:
+    """A row's ``metadata`` (a dict, or anything else) marks a fully corrupted upload."""
+    return isinstance(metadata, dict) and is_corrupted_doc_type(metadata.get("doc_type"))
 
 
 @dataclass

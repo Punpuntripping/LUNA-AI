@@ -320,6 +320,65 @@ def test_flag_off_keeps_todays_step(monkeypatch, quick_stages, users):
     assert not turn.waited_for("segmenter", "f1")
 
 
+def _corrupted(monkeypatch, *names_by_id: tuple[str, str]) -> list:
+    """``corrupted_attachment_names`` stand-in: these files carry the label."""
+    from agents.memory.attachment_segmenter import bundles
+
+    labelled = dict(names_by_id)
+    seen: list = []
+
+    def names(_sb: Any, item_ids: Any) -> list[str]:
+        seen.append(list(item_ids))
+        return [labelled[i] for i in item_ids if i in labelled]
+
+    monkeypatch.setattr(bundles, "corrupted_attachment_names", names)
+    return seen
+
+
+def test_a_corrupted_file_of_the_message_gets_its_notice(monkeypatch, quick_stages):
+    """Owner 2026-12-10 (convo 71f57f5c): the notice above the reply names the
+    file, read after the summaries — one «done», after every wait."""
+    seen = _corrupted(monkeypatch, ("f2", "حكم.pdf"))
+    events, _ = _pre_router(monkeypatch, _Waits(), attachments=["f1", "f2"], unread=True)
+    done = [e for e in events if e["type"] == "ocr_progress" and e["phase"] == "done"]
+    assert len(done) == 1 and events[-1] is done[0]
+    assert done[0]["notices"] == [orch._corrupted_file_notice("حكم.pdf")]
+    assert "«حكم.pdf»" in done[0]["notices"][0]
+    assert seen == [["f1", "f2"]]
+
+
+def test_no_corrupted_file_adds_no_notice(monkeypatch, quick_stages):
+    _corrupted(monkeypatch)
+    events, _ = _pre_router(monkeypatch, _Waits(), attachments=["f1"], unread=True)
+    assert [e["notices"] for e in events if e["phase"] == "done"] == [[]]
+
+
+def test_flag_off_sends_the_notice_in_a_second_done(monkeypatch, quick_stages):
+    """Off: «done» right after OCR as today; the label lands with the summaries, so
+    a second «done» carries it (message_service keeps the last list)."""
+    from shared.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "ROUTER_HELPER_WAITS_ENABLED", False)
+    _corrupted(monkeypatch, ("f1", "حكم.pdf"))
+    events, _ = _pre_router(monkeypatch, _Waits(), attachments=["f1"], unread=True)
+    assert events == [
+        {"type": "ocr_progress", "phase": "extracting"},
+        {"type": "ocr_progress", "phase": "done", "notices": []},
+        {"type": "ocr_progress", "phase": "done", "notices": [orch._corrupted_file_notice("حكم.pdf")]},
+    ]
+
+
+def test_a_failing_label_read_sends_no_notice(monkeypatch, quick_stages):
+    from agents.memory.attachment_segmenter import bundles
+
+    def boom(*_a: Any) -> list[str]:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(bundles, "corrupted_attachment_names", boom)
+    events, _ = _pre_router(monkeypatch, _Waits(), attachments=["f1"], unread=True)
+    assert [e["notices"] for e in events if e["phase"] == "done"] == [[]]
+
+
 def test_helpers_that_end_at_once_show_only_the_ocr_line(monkeypatch, quick_stages):
     """A small file (not applicable) or a stored result: no «يرتب»… flicker."""
     waits = _Waits()

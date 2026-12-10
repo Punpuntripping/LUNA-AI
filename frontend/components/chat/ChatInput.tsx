@@ -585,7 +585,10 @@ export function ChatInput({
   /**
    * Wraps `removePendingFile` so the matching tus upload (if any) is
    * aborted alongside the store removal. The backend cancel endpoint
-   * runs best-effort inside `cancel`.
+   * runs best-effort inside `cancel`. A FINISHED upload has no handle left:
+   * its item is deleted instead, so a file the user took back before sending
+   * is never read, summarised or used by the next turn (convo 71f57f5c,
+   * 2026-12-10).
    */
   const handleRemoveFile = useCallback(
     (id: string) => {
@@ -600,11 +603,17 @@ export function ChatInput({
       if (handle) {
         handle.cancel();
         uploadHandlesRef.current.delete(id);
+      } else {
+        const pf = useChatStore.getState().pendingFiles.find((f) => f.id === id);
+        if (pf && !pf.fromLibrary && pf.uploadStatus === "completed" && pf.itemId) {
+          // Same delete + pane/«الملفات» refresh as a replaced chip's copy.
+          cleanUpReplacedUpload(id, "delete_new_item", pf.itemId);
+        }
       }
       removePendingFile(id);
       dropMatchQuestion(id);
     },
-    [removePendingFile, dropMatchQuestion],
+    [removePendingFile, dropMatchQuestion, cleanUpReplacedUpload],
   );
 
   // The free week, offered the moment the attached PDFs run past the free plan

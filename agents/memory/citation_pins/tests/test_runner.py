@@ -118,8 +118,9 @@ def test_a_claim_is_scanned_decided_and_stored(_defaults):
     assert len(_defaults) == 1                     # the conversation's card was topped up once
 
 
-def test_a_contract_is_never_scanned(_defaults):
-    supabase = db(doc_type="contract")
+@pytest.mark.parametrize("doc_type", ["contract", "corrupted"])
+def test_a_contract_or_a_corrupted_file_is_never_scanned(_defaults, doc_type):
+    supabase = db(doc_type=doc_type)
     assert run(supabase).outcome == runner.SKIPPED_NOT_APPLICABLE
     assert supabase.tables["attachment_citation_scans"] == [] and _defaults == []
     assert not runner.citation_pins_applies_to_item(supabase, ITEM)

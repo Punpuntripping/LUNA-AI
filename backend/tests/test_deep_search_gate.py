@@ -370,6 +370,62 @@ def test_the_contextvar_defaults_to_no_gate():
     assert quota.active_deep_search_gate() is None
 
 
+# ── 1b. the points re-read after the file helpers (convo 71f57f5c, 2026-12-10) ──
+
+def test_refresh_reads_the_points_again_and_keeps_the_rest():
+    fake = FakeSupabase(basic_row(session_used=1.0))
+    gate = run(quota.check(None, fake, USER))
+    assert gate.remaining == 14.0
+    fake.quota_row = basic_row(session_used=9.17, weekly_used=8.17)  # the helpers spent 8.17
+    fresh = run(quota.refresh_deep_search_gate(fake, USER, gate))
+    assert fresh is not gate
+    assert fresh.remaining == pytest.approx(5.83)
+    assert (fresh.plan_id, fresh.min_points, fresh.per_window, fresh.window_start, fresh.extra_usage) == (
+        gate.plan_id, gate.min_points, gate.per_window, gate.window_start, gate.extra_usage,
+    )
+
+
+def test_refresh_keeps_the_send_time_gate_when_it_cannot_do_better(monkeypatch):
+    fake = FakeSupabase(basic_row(session_used=1.0))
+    gate = run(quota.check(None, fake, USER))
+    calls = len(fake.rpc_calls)
+    assert run(quota.refresh_deep_search_gate(fake, USER, None)) is None
+    unlimited = quota.DeepSearchGate(
+        plan_id="pro", min_points=None, per_window=None, windows=(),
+        window_start=datetime(2026, 9, 30, tzinfo=timezone.utc),
+    )
+    assert run(quota.refresh_deep_search_gate(fake, USER, unlimited)) is unlimited
+    assert len(fake.rpc_calls) == calls                        # nothing to read
+    fake.quota_row = None                                       # no row
+    assert run(quota.refresh_deep_search_gate(fake, USER, gate)) is gate
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("simulated state read failure")
+
+    monkeypatch.setattr(quota, "_quota_state", boom)
+    assert run(quota.refresh_deep_search_gate(fake, USER, gate)) is gate
+
+
+def test_the_turn_rereads_the_points_only_when_its_message_carried_files():
+    fake = FakeSupabase(basic_row(session_used=1.0))
+    gate = run(quota.check(None, fake, USER))
+    fake.quota_row = basic_row(session_used=9.17, weekly_used=8.17)
+
+    async def turn(item_ids):
+        token = quota.set_deep_search_gate(gate)
+        try:
+            await orch._refresh_gate_after_files(fake, USER, "msg-1", item_ids=item_ids)
+            return quota.active_deep_search_gate()
+        finally:
+            quota.reset_deep_search_gate(token)
+
+    calls = len(fake.rpc_calls)
+    assert run(turn([])) is gate                                # no files: no read
+    assert len(fake.rpc_calls) == calls
+    assert run(turn(["item-1"])).remaining == pytest.approx(5.83)
+    assert quota.active_deep_search_gate() is None              # never leaks past the turn
+
+
 # ── 2. the orchestrator entry points ────────────────────────────────────────
 
 _FREE_GATE = quota.DeepSearchGate(

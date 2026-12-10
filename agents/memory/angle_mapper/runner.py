@@ -128,7 +128,10 @@ from typing import Any, Mapping, Sequence
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage
 
-from agents.memory.attachment_segmenter.bundles import segmenter_applies_to_item
+from agents.memory.attachment_segmenter.bundles import (
+    corrupted_message_attachment,
+    segmenter_applies_to_item,
+)
 from agents.memory.attachment_segmenter.runner import (
     _codec_for,
     _dec,
@@ -201,9 +204,16 @@ def angle_mapper_applies_to_item(supabase: Any, item_id: str) -> bool:
     D16). Everything else (the group, its members' maps, pending members, a fresh
     map) is the runner's call, so the member whose segmenter ends last always gets
     to run the group — even when its own segmentation failed. Reads only. A failed
-    read = ``False``. Never raises."""
+    read = ``False``. Never raises.
+
+    A ``corrupted`` file sent with a message also applies (owner 2026-12-10): it is
+    never segmented, but if it was the last of its message to finish, the others'
+    runs left the group to it. Its run maps the rest without it, or stops with no
+    model call when it is alone."""
     try:
-        return bool(segmenter_applies_to_item(supabase, str(item_id)))
+        if segmenter_applies_to_item(supabase, str(item_id)):
+            return True
+        return bool(corrupted_message_attachment(supabase, str(item_id)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("angle_mapper: applies_to failed for %s (%s)", item_id, type(exc).__name__)
         return False

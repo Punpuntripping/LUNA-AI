@@ -158,6 +158,16 @@ _OCR_FAILED_STATUS = (
     "تعذّرت قراءة بعض المرفقات، وسيتابع المساعد الإجابة دون "
     "الاستناد إلى محتواها."
 )
+
+
+def _corrupted_file_notice(name: str) -> str:
+    """The line above the reply for a file of this message labelled ``corrupted``
+    (owner 2026-12-10, convo 71f57f5c). Not «a PDF with selectable text»: a broken
+    text layer is what such a file usually is."""
+    return (
+        f"تعذّرت قراءة «{name}»: النص المستخرج منه مشوّه في كل صفحاته، فلم نعتمد على "
+        "شيء منه. أرسل نسخة أخرى منه، كملف Word أو صور واضحة لصفحاته."
+    )
 # The user's notice when OCR outran its ceiling on the helper frame: the run is
 # not cancelled, its text lands for the next turn.
 _OCR_STILL_RUNNING_NOTICE = (
@@ -420,6 +430,72 @@ def _load_attached_items(
         except Exception as e:
             logger.warning("_load_attached_items: could not load %s: %s", item_id, e)
     return snapshots
+
+
+async def _refresh_gate_after_files(
+    supabase: SupabaseClient,
+    user_id: str,
+    user_message_id: str | None,
+    *,
+    item_ids: list[str] | None = None,
+) -> None:
+    """Re-read the turn's deep-search points after the file helpers' wait.
+
+    The send's gate (``shared.quota.active_deep_search_gate``) is read before the
+    turn. OCR, the summaries, the segmenter, the citation pins and the angle map
+    then spend points of their own, each settling its ledger rows when it ends,
+    and the planners offered plans from the stale figure (convo 71f57f5c,
+    2026-12-10: a 17-point plan offered with ~6 really left, refused at the
+    click). Only when this message carried files (``item_ids``, else read);
+    a turn without them spends nothing here. Republished for the rest of the turn
+    (``handle_message`` resets it at the end). Never raises.
+    """
+    from shared import quota as _quota
+
+    try:
+        gate = _quota.active_deep_search_gate()
+        if gate is None or not gate.windows:
+            return
+        if item_ids is None:
+            item_ids = await asyncio.to_thread(_load_reply_attachment_ids, supabase, user_message_id)
+        if not item_ids:
+            return
+        fresh = await _quota.refresh_deep_search_gate(supabase, user_id, gate)
+        if fresh is gate or fresh is None:
+            return
+        _quota.set_deep_search_gate(fresh)
+        logger.info(
+            "deep-search points re-read after the file helpers: %s → %s",
+            gate.remaining, fresh.remaining,
+        )
+    except Exception:  # noqa: BLE001 - the send-time figure stands
+        logger.warning("deep-search points re-read failed", exc_info=True)
+
+
+async def _corrupted_file_notices(
+    supabase: SupabaseClient,
+    user_message_id: str | None,
+    *,
+    item_ids: list[str] | None = None,
+) -> list[str]:
+    """One notice per file of this message the summarizer labelled ``corrupted``,
+    read after the summaries' wait. They ride ``ocr_progress`` → done with the OCR
+    notices and are stored on the reply (``metadata.ocr_notices``), so the web and
+    the app show them above the reply as they are. The router is told the notice is
+    there (``router_context_render.CORRUPTED_FILE_INSTRUCTION``). ``item_ids`` =
+    the message's files, else read. Never raises: ``[]``."""
+    from agents.memory.attachment_segmenter.bundles import corrupted_attachment_names
+
+    try:
+        if item_ids is None:
+            item_ids = await asyncio.to_thread(_load_reply_attachment_ids, supabase, user_message_id)
+        if not item_ids:
+            return []
+        names = await asyncio.to_thread(corrupted_attachment_names, supabase, item_ids)
+        return [_corrupted_file_notice(n) for n in names]
+    except Exception:  # noqa: BLE001 - the router still tells the user
+        logger.warning("corrupted-file notices failed", exc_info=True)
+        return []
 
 
 def _load_reply_attachment_ids(
@@ -3096,6 +3172,18 @@ async def _handle_message_inner(
                 await summarize_workspace_item(supabase, _ocr_item_id)
             except Exception:
                 logger.warning("inline summarize failed for %s", _ocr_item_id, exc_info=True)
+        if ocr_item_ids:
+            # The label comes with the summary; the last "done" list is the one kept.
+            _corrupted = await _corrupted_file_notices(supabase, user_message_id)
+            if _corrupted:
+                yield {"type": "ocr_progress", "phase": "done", "notices": _notices + _corrupted}
+
+    # The points the router and the planners read: the files above just spent
+    # theirs, after the send-time read (convo 71f57f5c, 2026-12-10).
+    await _refresh_gate_after_files(
+        supabase, user_id, user_message_id,
+        item_ids=(turn.message_item_ids or None) if turn is not None else None,
+    )
 
     # The memory agent starts here, the one start point for a user message. The
     # router path and the resume path both pass through, and the pinned plan has
@@ -3403,6 +3491,11 @@ async def _run_pre_router_helpers(
         if extracting or notices:
             yield {"type": "ocr_progress", "phase": "done", "notices": notices}
         await turn.ready("router", only=("summary",))
+        # The label comes with the summary: a second "done" replaces the notices
+        # (message_service keeps the last list), so it carries the OCR ones too.
+        corrupted = await _corrupted_file_notices(turn.supabase, turn.message_id)
+        if corrupted:
+            yield {"type": "ocr_progress", "phase": "done", "notices": notices + corrupted}
         return
     async for ev in _wait_with_stage(turn.ready("router", only=("summary",)), "summarizing"):
         shown = True
@@ -3414,6 +3507,9 @@ async def _run_pre_router_helpers(
         async for ev in _wait_attachment_helpers(turn, turn.message_item_ids):
             shown = True
             yield ev
+        notices = notices + await _corrupted_file_notices(
+            turn.supabase, turn.message_id, item_ids=turn.message_item_ids
+        )
     if shown or notices:
         yield {"type": "ocr_progress", "phase": "done", "notices": notices}
 

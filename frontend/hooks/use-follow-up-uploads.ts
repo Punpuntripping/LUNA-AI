@@ -8,6 +8,7 @@ import {
   type ImperativeUploadHandle,
 } from "@/hooks/use-resumable-upload";
 import { workspaceKeys } from "@/hooks/use-workspace";
+import { fileKeys } from "@/hooks/use-files";
 import { MAX_ATTACHMENT_FILES, attachmentBatchError } from "@/lib/attachment-limits";
 import type { LibraryFilePick } from "@/types";
 
@@ -60,9 +61,9 @@ export interface FollowUpUploads {
   clearError: () => void;
   addUploads: (questionId: string, picked: File[]) => void;
   addLibraryPicks: (questionId: string, picks: LibraryFilePick[]) => void;
-  /** Remove one chip; an upload still running is cancelled. */
+  /** Remove one chip; an upload still running is cancelled, a finished one deleted. */
   remove: (id: string) => void;
-  /** Drop a skipped question's files. */
+  /** Drop a skipped question's files (cancelled / deleted, as `remove`). */
   removeForQuestion: (questionId: string) => void;
 }
 
@@ -89,8 +90,9 @@ export function useFollowUpUploads(conversationId: string): FollowUpUploads {
   );
 
   // The sheet closed (✕, sent, conversation switch): stop what is still
-  // uploading. A finished upload stays in the conversation, exactly as a
-  // composer chip removed after its upload does.
+  // uploading. A finished upload stays in the conversation (it may have just
+  // been sent); one that was never sent is not read by OCR, which only reads
+  // files a message carried.
   useEffect(() => {
     mountedRef.current = true;
     const handles = handlesRef.current;
@@ -237,31 +239,50 @@ export function useFollowUpUploads(conversationId: string): FollowUpUploads {
     [conversationId, qc, patch, update, roomError],
   );
 
-  const cancelUpload = useCallback((id: string) => {
-    const handle = handlesRef.current.get(id);
-    if (!handle) return;
-    handlesRef.current.delete(id);
-    handle.cancel();
-  }, []);
+  /** A chip the user took back: a running upload is cancelled, a finished one
+   *  deleted (as the composer does, 2026-12-10), so a file that never rode the
+   *  answer is never read or used. A «من ملفاتي» pick is never deleted. */
+  const discard = useCallback(
+    (f: FollowUpFile) => {
+      const handle = handlesRef.current.get(f.id);
+      if (handle) {
+        handlesRef.current.delete(f.id);
+        handle.cancel();
+        return;
+      }
+      if (f.fromLibrary || f.status !== "completed" || !f.itemId) return;
+      workspaceApi
+        .delete(f.itemId)
+        .catch(() => undefined)
+        .finally(() => {
+          void qc.invalidateQueries({
+            queryKey: workspaceKeys.byConversation(conversationId),
+          });
+          void qc.invalidateQueries({ queryKey: fileKeys.list() });
+        });
+    },
+    [conversationId, qc],
+  );
 
   const remove = useCallback(
     (id: string) => {
-      cancelUpload(id);
-      update((prev) => prev.filter((f) => f.id !== id));
+      const f = filesRef.current.find((x) => x.id === id);
+      if (f) discard(f);
+      update((prev) => prev.filter((x) => x.id !== id));
       setError(null);
     },
-    [cancelUpload, update],
+    [discard, update],
   );
 
   const removeForQuestion = useCallback(
     (questionId: string) => {
       for (const f of filesRef.current) {
-        if (f.questionId === questionId) cancelUpload(f.id);
+        if (f.questionId === questionId) discard(f);
       }
       update((prev) => prev.filter((f) => f.questionId !== questionId));
       setError(null);
     },
-    [cancelUpload, update],
+    [discard, update],
   );
 
   const clearError = useCallback(() => setError(null), []);

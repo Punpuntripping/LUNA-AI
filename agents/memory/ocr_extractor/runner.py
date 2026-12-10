@@ -410,6 +410,45 @@ def _pages(n: int) -> str:
     return f"{n} صفحات" if 3 <= n <= 10 else f"{n} صفحة"
 
 
+def _sent_item_ids(supabase: SupabaseClient, item_ids: list[str]) -> set[str] | None:
+    """The attachments among ``item_ids`` that were sent with a message (a
+    ``message_attachments`` link, any message).
+
+    Only those are read (owner 2026-12-10, convo 71f57f5c): a file uploaded
+    and then removed from the composer, or one the user never sent, is never
+    OCR'd. Before, it was read and billed, then summarized, segmented and mapped,
+    and the router used it. The link is written before the turn starts
+    (``message_service`` step 1d), so a file sent with this message always has
+    one. ``None`` when the read fails: the caller then keeps every candidate (fail
+    open, as before this check).
+    """
+    ids = list(dict.fromkeys(str(i) for i in item_ids if i))
+    if not ids:
+        return set()
+    try:
+        resp = (
+            supabase.table("message_attachments")
+            .select("document_id")
+            .in_("document_id", ids)
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("OCR: message links not read (%s) — every candidate kept", type(exc).__name__)
+        return None
+    return {str(r["document_id"]) for r in (getattr(resp, "data", None) or []) if r.get("document_id")}
+
+
+def _only_sent(supabase: SupabaseClient, rows: list[dict]) -> list[dict]:
+    """``rows`` less the attachments no message carried (:func:`_sent_item_ids`)."""
+    sent = _sent_item_ids(supabase, [str(r.get("item_id") or "") for r in rows])
+    if sent is None:
+        return rows
+    kept = [r for r in rows if str(r.get("item_id") or "") in sent]
+    if len(kept) < len(rows):
+        logger.info("OCR: %d attachment(s) never sent with a message — not read", len(rows) - len(kept))
+    return kept
+
+
 def has_unread_attachments(supabase: SupabaseClient, conversation_id: str) -> bool:
     """Whether this turn's OCR step has a file to extract — the same candidates
     ``_run_inner`` would pick. Drives «ريحان يستخرج المستندات» in the client
@@ -421,7 +460,7 @@ def has_unread_attachments(supabase: SupabaseClient, conversation_id: str) -> bo
     try:
         rows = (
             supabase.table("workspace_items")
-            .select(files_store.with_file_id("storage_path, metadata", supabase=supabase))
+            .select(files_store.with_file_id("item_id, storage_path, metadata", supabase=supabase))
             .eq("conversation_id", conversation_id)
             .eq("kind", "attachment")
             .is_("deleted_at", "null")
@@ -429,6 +468,7 @@ def has_unread_attachments(supabase: SupabaseClient, conversation_id: str) -> bo
         )
     except Exception:  # noqa: BLE001
         return False
+    unread = []
     for r in files_store.overlay_files(supabase, getattr(rows, "data", None) or []):
         meta = r.get("metadata") or {}
         if "ocr_status" in meta or not r.get("storage_path"):
@@ -436,8 +476,8 @@ def has_unread_attachments(supabase: SupabaseClient, conversation_id: str) -> bo
         if meta.get("upload_status") not in (None, "ready"):
             continue
         if meta.get("mime_type") in _SUPPORTED_MIME_TYPES:
-            return True
-    return False
+            unread.append(r)
+    return bool(unread) and bool(_only_sent(supabase, unread))
 
 
 async def run_ocr_extraction(
@@ -561,6 +601,10 @@ async def _run_inner(
         )
         if _is_uploadable(r.get("metadata") or {})
     ]
+    # Only what a message carried: an upload removed before sending, or never
+    # sent, stays unread (and unmarked, so a later send still reads it).
+    if candidates:
+        candidates = _only_sent(supabase, candidates)
     stats.candidates = len(candidates)
     if not candidates:
         return []

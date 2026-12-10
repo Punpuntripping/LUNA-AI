@@ -2103,6 +2103,18 @@ def test_applies_to_is_the_segmenters_rule(big, expected):
     assert db.writes() == []
 
 
+@pytest.mark.parametrize("big", [True, False])
+def test_applies_to_a_corrupted_file_sent_with_a_message(big):
+    """Never segmented (owner 2026-12-10), but its run still goes ahead: if it was
+    the group's last file to finish, the others' runs left the group to it."""
+    db = db_for(J, big=(J,) if big else ())
+    db.tables["workspace_items"][0]["metadata"]["doc_type"] = "corrupted"
+    assert angle_mapper_applies_to_item(db, A) is True
+    db.tables["message_attachments"].clear()
+    assert angle_mapper_applies_to_item(db, A) is False      # no message, no group
+    assert db.writes() == []
+
+
 def test_applies_to_never_raises():
     db = db_for(J, big=(J,))
     db.fail.add("workspace_items")

@@ -212,6 +212,65 @@ def test_deleted_members_do_not_count():
     assert bundle_for_item(db, "s1") is None
 
 
+# ── a corrupted file (owner 2026-12-10): never segmented, alone or bundled ────
+
+
+def test_a_corrupted_file_is_never_segmented_or_bundled():
+    db = make_db([
+        ("big", text(40_000), "corrupted"),
+        ("s1", text(3_000), "letter"), ("s2", text(3_000), "corrupted"), ("s3", text(3_000), "letter"),
+    ])
+    assert not segmenter_applies_to_item(db, "big")
+    assert not segmenter_applies_to_item(db, "s2")
+    assert bundle_for_item(db, "s1") == ["s1", "s3"]        # the rest of the message still bundles
+    # …but the angle mapper still runs for it (the group's last file to finish).
+    assert B.corrupted_message_attachment(db, "big") and B.corrupted_message_attachment(db, "s2")
+    assert not B.corrupted_message_attachment(db, "s1")
+    unlinked = make_db([("big", text(40_000), "corrupted")], links=[])
+    assert not B.corrupted_message_attachment(unlinked, "big")
+
+
+def test_the_corrupted_files_are_named_by_their_upload_name():
+    """The notice above the reply (owner 2026-12-10): upload name first, the title
+    only when there is none, in the order asked; a removed file is not named."""
+    db = make_db([("a", text(3_000), "corrupted"), ("b", text(3_000), "letter"), ("c", text(3_000), "corrupted"),
+                  ("d", text(3_000), "corrupted")])
+    db.tables["workspace_items"][0]["metadata"]["filename"] = "حكم.pdf"
+    db.tables["workspace_items"][3]["deleted_at"] = "2026-12-10T10:00:00"
+    assert B.corrupted_attachment_names(db, ["c", "a", "b", "d", "missing"]) == ["ملف 3", "حكم.pdf"]
+    assert B.corrupted_attachment_names(db, []) == []
+
+
+def test_a_failed_read_names_no_file():
+    class Down:
+        def table(self, _name: str):
+            raise RuntimeError("db down")
+
+    assert B.corrupted_attachment_names(Down(), ["a"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_corrupted_file_run_makes_no_call(monkeypatch):
+    db = make_db([("big", text(40_000), "corrupted")])
+    script = use(monkeypatch, per_file)
+    res = await run_attachment_segmenter(db, "big")
+    assert res.outcome == "skipped_corrupted" and not script.calls
+    assert not db.tables["attachment_segment_maps"]
+
+
+@pytest.mark.asyncio
+async def test_a_member_labelled_corrupted_during_the_wait_is_left_out(monkeypatch):
+    """The bundle was planned before s2's summary landed; it landed ``corrupted``."""
+    db = make_db([("s1", text(3_000), "letter"), ("s2", text(3_000), "letter"), ("s3", text(3_000), "letter")])
+    db.tables["workspace_items"][1]["metadata"]["doc_type"] = "corrupted"
+    script = use(monkeypatch, per_file)
+    res = await run_attachment_bundle(db, ["s1", "s2", "s3"])
+    assert res["s2"].outcome == "skipped_corrupted"
+    assert res["s1"].outcome == res["s3"].outcome == "ok"
+    assert len(script.calls) == 1
+    assert {m["item_id"] for m in db.tables["attachment_segment_maps"]} == {"s1", "s3"}
+
+
 # ── runs (scripted model) ─────────────────────────────────────────────────────
 
 

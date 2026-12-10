@@ -365,13 +365,18 @@ def test_ocr_unread_check_and_candidates_read_the_files_marker(read_on):
 
     # pointer: never attempted; file: already done (the marker lives on the file)
     p_meta = {"mime_type": "text/plain", "upload_status": "ready"}
-    sb = db(_pointer(metadata=dict(p_meta)), _file(metadata={**p_meta, "ocr_status": "done"}))
+    # OCR reads only files a message carried (2026-12-10): this one was sent.
+    sent = [{"message_id": "m1", "document_id": ITEM}]
+    sb = db(_pointer(metadata=dict(p_meta)), _file(metadata={**p_meta, "ocr_status": "done"}),
+            message_attachments=sent)
     assert ocr.has_unread_attachments(sb, CONV) is False                     # text/plain: never OCR'd
     sb = db(_pointer(metadata={**p_meta, "mime_type": "application/pdf"}),
-            _file(metadata={**p_meta, "mime_type": "application/pdf", "ocr_status": "done"}))
+            _file(metadata={**p_meta, "mime_type": "application/pdf", "ocr_status": "done"}),
+            message_attachments=sent)
     assert ocr.has_unread_attachments(sb, CONV) is (not read_on)
 
-    sb = db(_pointer(metadata=dict(p_meta)), _file(metadata={**p_meta, "ocr_status": "done"}))
+    sb = db(_pointer(metadata=dict(p_meta)), _file(metadata={**p_meta, "ocr_status": "done"}),
+            message_attachments=sent)
     stats = OcrExtractionStats()
     asyncio.run(ocr._run_inner(sb, CONV, USER, stats, SimpleNamespace(STORAGE_BUCKET_DOCUMENTS="documents")))
     if read_on:

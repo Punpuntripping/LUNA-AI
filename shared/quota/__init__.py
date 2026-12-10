@@ -1031,6 +1031,36 @@ async def _deep_search_gate(
     )
 
 
+async def refresh_deep_search_gate(
+    supabase: SupabaseClient, user_id: str, gate: DeepSearchGate | None
+) -> DeepSearchGate | None:
+    """``gate`` with its points windows read again NOW; everything else kept.
+
+    The send's gate is read before the turn runs. The file helpers that run
+    before the router (OCR, summaries, sections, threads) then spend points of
+    their own: each settles its ``llm_calls`` rows when it ends. A planner that
+    offers a plan from the send-time figure offers points that are already gone
+    (convo 71f57f5c, 2026-12-10: a 17-point plan offered with ~6 left, refused at
+    the click). The orchestrator calls this after the helpers' wait.
+
+    Returns ``gate`` itself when there is nothing to refresh (no gate, unlimited)
+    or the read fails or finds no row — never raises, never tightens on a guess.
+    """
+    if gate is None or not gate.windows:
+        return gate
+    try:
+        st = await _quota_state(supabase, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("deep-search gate refresh failed — the send-time figure stands: %s", exc)
+        return gate
+    if not st:
+        return gate
+    windows = _gate_windows(st)
+    if not windows:
+        return gate
+    return replace(gate, windows=windows)
+
+
 def _gate_windows(st: dict[str, Any]) -> tuple[tuple[Period, float, datetime], ...]:
     """(period, points left, resets_at) for every LIMITED ord window of the row."""
     windows: list[tuple[Period, float, datetime]] = []
@@ -1650,6 +1680,7 @@ __all__ = [
     "EXTRA_USAGE_PLAN_IDS",
     "count_deep_searches",
     "deep_search_block",
+    "refresh_deep_search_gate",
     "set_deep_search_gate",
     "reset_deep_search_gate",
     "active_deep_search_gate",

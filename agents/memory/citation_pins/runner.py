@@ -32,8 +32,9 @@ from agents.tool_repository.citation_scan import SCAN_RULE_VERSION, scan_citatio
 logger = logging.getLogger(__name__)
 
 STAGE = "citation_pins.run"
-#: Document types that are never scanned. A contract's «المادة 5» is its own clause.
-SKIPPED_DOC_TYPES: frozenset[str] = frozenset({"contract"})
+#: Document types that are never scanned. A contract's «المادة 5» is its own clause;
+#: a ``corrupted`` file's text is garbled throughout (owner 2026-12-10).
+SKIPPED_DOC_TYPES: frozenset[str] = frozenset({"contract", "corrupted"})
 
 WRITTEN = "written"
 NO_CITATIONS = "no_citations"
@@ -62,7 +63,8 @@ def _doc_type(row: Mapping[str, Any]) -> str:
 
 
 def citation_pins_applies(row: Mapping[str, Any] | None) -> bool:
-    """An attachment that has text and is not a contract. No type yet = not a contract."""
+    """An attachment that has text and is not a contract or a corrupted file. No type
+    yet = neither."""
     if not row or row.get("deleted_at"):
         return False
     return (

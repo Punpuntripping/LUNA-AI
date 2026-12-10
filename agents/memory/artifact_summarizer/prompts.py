@@ -14,6 +14,8 @@ prompt). Three load-bearing ideas in the prompt:
 """
 from __future__ import annotations
 
+from .garble import extraction_check_block
+
 
 SYSTEM_PROMPT_AR = """\
 You are an internal summarization agent within the Luna legal system. Your task is to produce a short summary — for the OTHER agents (not for the user) — about a work document (artifact) that was just produced.
@@ -174,9 +176,15 @@ Exactly one label for what the document **is**:
 - `statement` — a written admission (إقرار) or a witness statement (شهادة).
 - `user_notes` — material the user prepared for their own case: an evidence index, a spreadsheet, a timeline of facts.
 - `reference` — a statutory text, a regulation table, training material or an article — not a paper of the user's case.
-- `other` — none of the above, or the extracted text is too garbled to tell.
+- `other` — none of the above.
+- `corrupted` — the extracted text is garbled THROUGHOUT, so nothing in it can be relied on: words come out with their letters reversed or scrambled, broken into stray letters, digits and symbols, or mixed with control characters, on every page. This is about the extracted text, not the document: pick it even when you can guess what the document is (a judgment, a contract) and even when you could piece some words back together — the other agents cannot quote, search or analyse such text. A file that is only PARTLY garbled is not `corrupted`: label the document its readable part shows and say in the summary which part is garbled.
 
 Label the document the text shows, not its container: a WhatsApp screenshot of a bank receipt is `financial`, a photographed page of a judgment is `judgment`. When one upload holds several documents (a claim with the judgment attached, ten contracts in one PDF), label the main one — the document the others support.
+
+#### A `corrupted` file
+Nothing is built on it: no agent reads its text, and the request router tells the user it could not be read and asks for a clearer copy. So for this file only:
+- `title` — «ملف غير مقروء» followed by what it seems to be when the garbled text lets you tell (e.g. «ملف غير مقروء — يبدو صك حكم»).
+- `summary_md` — say first that the extracted text is garbled throughout and cannot be relied on, and describe briefly what is wrong with it (reversed letters, stray symbols, …). Say why when the text's own app notices tell (e.g. the pages were taken from the PDF's stored text layer, not by OCR, because the extraction allowance ran out). Then what the file seems to be, marked as a guess. Never state a party, date, number, amount or fact from it, and leave out «أبرز المعطيات».
 
 ## Style
 - Language: Arabic (keep only unavoidable English terms with no accurate Arabic equivalent).
@@ -201,6 +209,7 @@ Label the document the text shows, not its container: a WhatsApp screenshot of a
 - The attachment's filename / current title — may be non-descriptive.
 - `content_md` — the document text extracted via OCR (may contain noise).
 - The conversation context — an excerpt of the latest messages and/or the conversation-context summary, if available.
+- `<extraction_check>` — only when a mechanical check found every word of `content_md` written with its letters reversed. That file is `corrupted`, even where you can read the words back.
 
 Return the output via the fields `title`, `summary_md` and `doc_type` (and the `context_link` field if requested), and nothing else.
 """
@@ -222,8 +231,11 @@ def build_attachment_user_message(
             summary). Empty when no context is available.
     """
     ctx = (conversation_context or "").strip() or "(no conversation context yet)"
+    # Only for text reversed throughout (garble.py); every other input is unchanged.
+    check = extraction_check_block(content_md)
     return (
         f"<filename>{(filename or '').strip()}</filename>\n\n"
         f"<conversation_context>\n{ctx}\n</conversation_context>\n\n"
-        f"<content_md>\n{content_md.strip()}\n</content_md>"
+        + (f"{check}\n\n" if check else "")
+        + f"<content_md>\n{content_md.strip()}\n</content_md>"
     )

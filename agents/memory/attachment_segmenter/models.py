@@ -226,6 +226,7 @@ Outcome = Literal[
     "skipped_not_attachment",  # kind != 'attachment'
     "skipped_disabled",        # ATTACHMENT_SEGMENTER_ENABLED off for this user
     "skipped_short",           # len(content_md) <= SEGMENT_MIN_CHARS
+    "skipped_corrupted",       # the summarizer labelled it ``corrupted`` (garbled text)
     "skipped_fresh",           # a non-stale map exists and force=False
     "failed_llm",              # every attempt raised / timed out
     "failed_invalid",          # every attempt returned an unrepairable map

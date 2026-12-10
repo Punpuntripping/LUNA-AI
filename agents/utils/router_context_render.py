@@ -162,11 +162,46 @@ def render_router_user_preferences(prefs: dict | None) -> str:
     return ""
 
 
+#: The attachment summarizer's label for an upload whose extracted text is garbled
+#: throughout (``agents.memory.artifact_summarizer.models.CORRUPTED_DOC_TYPE``).
+_CORRUPTED_DOC_TYPE = "corrupted"
+
+#: Rendered only when an item carries ``doc_type="corrupted"`` (owner 2026-12-10,
+#: convo 71f57f5c): every other conversation's block stays byte-identical.
+CORRUPTED_FILE_INSTRUCTION = (
+    'An item with doc_type="corrupted" is a file the user uploaded whose '
+    "extracted text is garbled throughout: nothing in it can be read or relied "
+    "on. Its <summary> says what is wrong with the text and, when known, why. "
+    "Never answer from it, quote it or state anything it seems to say, and never "
+    "hand it to an agent (in attached_wis or target_wi): the agent would read the "
+    "same garbled text. When the user's latest message attached it (the "
+    "«أرفق المستخدم مع هذه الرسالة» line names it), reply yourself with a chat "
+    "reply, not a dispatch. A notice shown above your reply already names the "
+    "file, says it could not be read and asks for another copy: do not repeat "
+    "that. Say in one sentence why it could not be read, from its <summary>, then "
+    "deal with the rest of what they asked: answer it when you can, or, when it "
+    "needs a search, offer to go ahead now with what is readable. When they ask "
+    "later about such a file, tell them yourself that it could not be read and "
+    "why, and ask for another copy (a Word file, or clear images of its pages). "
+    "Once you have told them about a file, do not repeat it in later replies "
+    "unless they bring it up."
+)
+
+
+def _has_corrupted_item(items: list[dict] | None) -> bool:
+    return any(
+        str(item.get("doc_type") or "").strip().lower() == _CORRUPTED_DOC_TYPE
+        and item.get("wi_seq") is not None
+        for item in items or []
+    )
+
+
 def render_router_workspace_summaries(items: list[dict] | None) -> str:
     """The router's ``inject_workspace_summaries`` block."""
     rendered = render_workspace_item_lines(items)
     if not rendered:
         return ""
+    corrupted = [CORRUPTED_FILE_INSTRUCTION] if _has_corrupted_item(items) else []
     lines = [
         "Workspace items available in this conversation "
         "(use the following aliases only, in attached_wis and target_wi):",
@@ -186,6 +221,7 @@ def render_router_workspace_summaries(items: list[dict] | None) -> str:
         "item like that in the workspace, the instruction is about that item: "
         "read its <content> and act on it. Never ask the user what they mean "
         "while an item's own text is sitting in front of you unread.",
+        *corrupted,
         "<workspace_items>",
         *rendered,
         "</workspace_items>",
@@ -206,6 +242,7 @@ def render_router_compaction_summary(md: str | None) -> str:
 
 
 __all__ = [
+    "CORRUPTED_FILE_INSTRUCTION",
     "esc",
     "render_user_name_tag",
     "render_user_preference_lines",

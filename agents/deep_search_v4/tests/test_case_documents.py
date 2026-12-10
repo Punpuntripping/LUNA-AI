@@ -23,7 +23,7 @@ FORWARDED_TYPES = (
     "judgment", "hearing_minutes", "claim", "memo", "statement",
     "expert_report", "financial", "contract", "letter",
 )
-NOT_FORWARDED_TYPES = ("chat", "official_record", "user_notes", "reference", "other")
+NOT_FORWARDED_TYPES = ("chat", "official_record", "user_notes", "reference", "other", "corrupted")
 
 
 def _doc(

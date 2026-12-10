@@ -54,6 +54,7 @@ from .bundles import (
     bundle_for_item,
     bundle_id_for,
     cut_back,
+    is_corrupted,
     number_globally,
     primary_messages,
     split_at_boundaries,
@@ -571,6 +572,11 @@ async def _run(
     if str(row.get("kind") or "") != "attachment":
         result.outcome = "skipped_not_attachment"
         return
+    if is_corrupted(row):
+        # Garbled throughout (owner 2026-12-10): nothing to segment. The helper
+        # frame's applies_to already stops it; this guards the direct callers.
+        result.outcome = "skipped_corrupted"
+        return
     user_id = str(row.get("user_id") or "")
     if not preview and not segmenter_enabled(user_id):
         result.outcome = "skipped_disabled"
@@ -936,6 +942,10 @@ async def _run_bundle(
             results[i].outcome = "skipped_not_attachment"
         elif not (row.get("content_md") or "").strip():
             results[i].outcome = "skipped_short"
+        elif is_corrupted(row):
+            # Its summary landed during the wait above with the ``corrupted`` label
+            # (owner 2026-12-10): the rest of the bundle runs without it.
+            results[i].outcome = "skipped_corrupted"
         else:
             live.append(row)
     if not live:

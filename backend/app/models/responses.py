@@ -440,11 +440,12 @@ class WorkspaceItemListResponse(BaseModel):
 
 #: ``agents/memory/artifact_summarizer/models.py`` ``DocType`` — the summarizer's
 #: ``metadata.doc_type``. A drift test in backend/tests/test_files_service.py
-#: keeps the two lists equal.
+#: keeps the two lists equal. ``corrupted`` (2026-12-10) is additive: the web and
+#: app clients coerce a label they do not know to untyped ("other" group).
 FileDocType = Literal[
     "judgment", "hearing_minutes", "claim", "memo", "contract", "chat", "letter",
     "financial", "official_record", "expert_report", "statement", "user_notes",
-    "reference", "other",
+    "reference", "other", "corrupted",
 ]
 
 

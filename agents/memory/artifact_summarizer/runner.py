@@ -20,7 +20,9 @@ from .agent import (
     create_attachment_summarizer,
 )
 from .deps import ArtifactSummaryDeps
+from .garble import reads_reversed
 from .models import (
+    CORRUPTED_DOC_TYPE,
     ArtifactSummaryInput,
     ArtifactSummaryOutput,
     AttachmentSummaryInput,
@@ -33,6 +35,13 @@ _logfire = get_logfire()
 
 
 _FALLBACK_LEN = 500
+
+#: The summary of a reversed-text file when the model gave none (failed or empty
+#: call): never a slice of the garbled text itself.
+REVERSED_TEXT_SUMMARY_AR = (
+    "النص المستخرج من هذا الملف مقلوب الحروف في كل كلماته (طبقة نص تالفة في ملف PDF)، "
+    "فلا يُعتمد على شيء منه. يلزم نسخة أوضح من الملف."
+)
 
 
 async def handle_artifact_summary_turn(
@@ -232,6 +241,9 @@ async def handle_attachment_summary_turn(
             content_md=input.content_md,
             conversation_context=input.conversation_context,
         )
+        # Reversed throughout (garble.py): ``corrupted`` whatever the model says —
+        # it reads such text back and would summarise it as clean (convo 71f57f5c).
+        reversed_text = reads_reversed(input.content_md)
 
         agent = create_attachment_summarizer()
 
@@ -252,6 +264,13 @@ async def handle_attachment_summary_turn(
                 })
             except Exception:
                 pass
+            if reversed_text:
+                return AttachmentSummaryOutput(
+                    title=(input.filename or "").strip(),
+                    summary_md=REVERSED_TEXT_SUMMARY_AR,
+                    doc_type=CORRUPTED_DOC_TYPE,
+                    fallback_used=True,
+                )
             return AttachmentSummaryOutput(
                 title=(input.filename or "").strip(),
                 summary_md=input.content_md[:_FALLBACK_LEN],
@@ -263,7 +282,9 @@ async def handle_attachment_summary_turn(
         title = (result.output.title or "").strip()
         summary_md = (result.output.summary_md or "").strip()
         context_link = (result.output.context_link or "").strip()
-        doc_type = result.output.doc_type or ""
+        doc_type = CORRUPTED_DOC_TYPE if reversed_text else (result.output.doc_type or "")
+        if reversed_text and not summary_md:
+            summary_md = REVERSED_TEXT_SUMMARY_AR
         if not summary_md:
             logger.warning("attachment_summarizer: empty summary — using fallback")
             try:

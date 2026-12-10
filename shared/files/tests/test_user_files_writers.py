@@ -127,6 +127,8 @@ def test_ocr_content_write(write_on, monkeypatch):
     p = _pointer(metadata={"filename": "upload.pdf", "mime_type": "application/pdf",
                            "file_size_bytes": 10, "upload_status": "ready", "page_count": 1})
     sb = db(p)
+    # OCR reads only files a message carried (2026-12-10): this one was sent.
+    sb.tables["message_attachments"] = [{"message_id": "m1", "document_id": ITEM}]
     stats = OcrExtractionStats()
     asyncio.run(ocr._run_inner(sb, CONV, USER, stats, SimpleNamespace(STORAGE_BUCKET_DOCUMENTS="documents")))
     assert stats.extracted == 1

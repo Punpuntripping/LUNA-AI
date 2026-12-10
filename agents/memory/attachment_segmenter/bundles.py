@@ -25,6 +25,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from agents.memory.artifact_summarizer.models import metadata_is_corrupted
 from agents.utils.attachment_delivery import SEGMENT_MIN_CHARS
 from shared.files import store as files_store
 
@@ -40,7 +41,9 @@ BUNDLE_NAMESPACE = uuid.UUID("5b0f5c1e-2d1f-4f43-9a52-8f1b6a0c2d13")
 #: Mixed doc_types (no single most common one) → the generic label list.
 MIXED_DOC_TYPE = "mixed"
 
-_MEMBER_COLUMNS = "item_id, user_id, kind, content_md, wi_seq, created_at, deleted_at"
+#: ``metadata`` carries the summarizer's ``doc_type``: a ``corrupted`` file is never
+#: segmented, alone or in a bundle (owner 2026-12-10).
+_MEMBER_COLUMNS = "item_id, user_id, kind, content_md, metadata, wi_seq, created_at, deleted_at"
 
 
 # ---------------------------------------------------------------------------
@@ -157,9 +160,16 @@ def _live_attachment(row: Mapping[str, Any] | None) -> bool:
     return bool(row) and str(row.get("kind") or "") == "attachment" and not row.get("deleted_at")
 
 
+def is_corrupted(row: Mapping[str, Any] | None) -> bool:
+    """The summarizer labelled the file ``corrupted``: its extracted text is garbled
+    throughout, so it is never segmented (nor mapped into angles, nor scanned for
+    citations). A file with no label yet is not."""
+    return bool(row) and metadata_is_corrupted(row.get("metadata"))
+
+
 def message_members(supabase: Any, message_id: str, user_id: str | None = None) -> list[dict]:
     """The live attachments whose FIRST message is ``message_id``, with ``chars`` and
-    ``order``, in upload order."""
+    ``order``, in upload order. A ``corrupted`` file is left out (never bundled)."""
     links = _data(
         supabase.table("message_attachments")
         .select("document_id")
@@ -178,7 +188,7 @@ def message_members(supabase: Any, message_id: str, user_id: str | None = None) 
     if user_id:
         q = q.eq("user_id", user_id)
     rows = files_store.overlay_files(supabase, _data(q.execute()), user_id=user_id)
-    rows = [r for r in rows if _live_attachment(r)]
+    rows = [r for r in rows if _live_attachment(r) and not is_corrupted(r)]
     rows.sort(key=upload_order)
     return [
         {
@@ -228,10 +238,11 @@ def bundle_for_item(supabase: Any, item_id: str, *, min_chars: int = SEGMENT_MIN
 
 def segmenter_applies_to_item(supabase: Any, item_id: str, *, min_chars: int = SEGMENT_MIN_CHARS) -> bool:
     """For the helper frame's ``applies_to``: an attachment over ``min_chars``, or a
-    member of a qualifying bundle. A failed read = ``False``. Never raises."""
+    member of a qualifying bundle — never a ``corrupted`` one. A failed read =
+    ``False``. Never raises."""
     try:
         row = _item_row(supabase, str(item_id))
-        if not _live_attachment(row):
+        if not _live_attachment(row) or is_corrupted(row):
             return False
         if len(row.get("content_md") or "") > min_chars:
             return True
@@ -239,6 +250,56 @@ def segmenter_applies_to_item(supabase: Any, item_id: str, *, min_chars: int = S
     except Exception as exc:  # noqa: BLE001
         logger.warning("attachment_segmenter: applies_to failed for %s (%s)", item_id, type(exc).__name__)
         return False
+
+
+def corrupted_message_attachment(supabase: Any, item_id: str) -> bool:
+    """A live attachment labelled ``corrupted`` that was sent with a message. It is
+    never segmented, but the angle mapper still runs for it: when it was the last
+    file of its message to finish, the other files' runs saw it pending and left the
+    group to it. The group run then leaves it out («sent but could not be read»). A
+    failed read = ``False``. Never raises."""
+    try:
+        row = _item_row(supabase, str(item_id))
+        if not _live_attachment(row) or not is_corrupted(row):
+            return False
+        return bool(primary_messages(supabase, [str(item_id)]).get(str(item_id)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("attachment_segmenter: corrupted lookup failed for %s (%s)", item_id, type(exc).__name__)
+        return False
+
+
+_NAME_COLUMNS = "item_id, kind, title, metadata, deleted_at"
+
+
+def corrupted_attachment_names(supabase: Any, item_ids: Iterable[str]) -> list[str]:
+    """The upload names of the live attachments among ``item_ids`` labelled
+    ``corrupted``, in the order given: the notice above the reply names them
+    (owner 2026-12-10). The upload name, not the title: the summarizer titles such
+    a file «ملف غير مقروء — …». A failed read = ``[]``. Never raises."""
+    ids = [str(i) for i in item_ids or [] if i]
+    if not ids:
+        return []
+    try:
+        rows = _data(
+            supabase.table("workspace_items")
+            .select(files_store.with_file_id(_NAME_COLUMNS, supabase=supabase))
+            .in_("item_id", ids)
+            .execute()
+        )
+        rows = files_store.overlay_files(supabase, rows)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("attachment_segmenter: corrupted names read failed (%s)", type(exc).__name__)
+        return []
+    by_id = {str(r.get("item_id")): r for r in rows if isinstance(r, dict)}
+    names: list[str] = []
+    for item_id in ids:
+        row = by_id.get(item_id)
+        if not _live_attachment(row) or not is_corrupted(row):
+            continue
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        name = str(meta.get("filename") or "").strip() or str(row.get("title") or "").strip()
+        names.append(name or "الملف المرفق")
+    return names
 
 
 # ---------------------------------------------------------------------------

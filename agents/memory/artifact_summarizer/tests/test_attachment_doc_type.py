@@ -13,7 +13,12 @@ from agents.memory.artifact_summarizer import (
 )
 from agents.memory.artifact_summarizer import runner as runner_mod
 from agents.memory.artifact_summarizer.agent import create_attachment_summarizer
-from agents.memory.artifact_summarizer.models import DOC_TYPES
+from agents.memory.artifact_summarizer.models import (
+    CORRUPTED_DOC_TYPE,
+    DOC_TYPES,
+    is_corrupted_doc_type,
+    metadata_is_corrupted,
+)
 from agents.memory.artifact_summarizer.prompts import SYSTEM_PROMPT_ATTACHMENT_AR
 from agents.memory.summarize import _persist_attachment_summary
 
@@ -46,6 +51,79 @@ def test_llm_output_maps_an_unknown_label_to_other():
 def test_llm_output_schema_still_lists_the_labels():
     schema = AttachmentSummaryLLMOutput.model_json_schema()
     assert schema["properties"]["doc_type"]["enum"] == list(DOC_TYPES)
+
+
+def test_the_corrupted_label():
+    """A file whose extracted text is garbled throughout (owner 2026-12-10): its
+    own label, kept as is, and the prompt says what its title and summary hold."""
+    assert CORRUPTED_DOC_TYPE in DOC_TYPES
+    assert AttachmentSummaryLLMOutput(title="t", summary_md="s", doc_type=" Corrupted ").doc_type == "corrupted"
+    assert is_corrupted_doc_type("corrupted") and not is_corrupted_doc_type("other")
+    assert metadata_is_corrupted({"doc_type": "corrupted"})
+    assert not metadata_is_corrupted({}) and not metadata_is_corrupted(None)
+    assert "#### A `corrupted` file" in SYSTEM_PROMPT_ATTACHMENT_AR
+    assert "«ملف غير مقروء»" in SYSTEM_PROMPT_ATTACHMENT_AR
+    # A partly garbled file keeps its own label.
+    assert "only PARTLY garbled is not `corrupted`" in SYSTEM_PROMPT_ATTACHMENT_AR
+
+
+# ── reversed text (garble.py): the label is decided by a check, not the model ──
+
+_SENTENCE = (
+    "قررت المحكمة إحالة القضية إلى الدائرة المختصة في مدينة مكة المكرمة "
+    "بعد دراسة الأدلة المقدمة من النيابة العامة"
+)
+NORMAL = "\n".join([_SENTENCE] * 10)
+#: Every word's letters reversed, as the broken PDF text layer of convo 71f57f5c.
+REVERSED = "\n".join(" ".join(w[::-1] for w in _SENTENCE.split()) for _ in range(10))
+
+
+def test_the_check_tells_reversed_text_from_real_text():
+    from agents.memory.artifact_summarizer.garble import extraction_check_block, reads_reversed, reversed_share
+
+    assert reversed_share(NORMAL)[0] == 0.0 and not reads_reversed(NORMAL)
+    share, seen = reversed_share(REVERSED)
+    assert share == 1.0 and seen >= 30 and reads_reversed(REVERSED)
+    assert not reads_reversed(" ".join(w[::-1] for w in _SENTENCE.split()))  # too few words to tell
+    # Half reversed (some pages readable): not corrupted — the model says which part.
+    assert not reads_reversed(NORMAL + "\n" + REVERSED)
+    assert extraction_check_block(NORMAL) == ""
+    assert "<extraction_check>" in extraction_check_block(REVERSED)
+
+
+def test_the_check_reaches_the_model_only_for_reversed_text():
+    from agents.memory.artifact_summarizer.prompts import build_attachment_user_message
+
+    assert "<extraction_check>" not in build_attachment_user_message("a.pdf", NORMAL)
+    assert "<extraction_check>" in build_attachment_user_message("a.pdf", REVERSED)
+
+
+@pytest.mark.asyncio
+async def test_reversed_text_is_corrupted_whatever_the_model_says(pinned_agent):
+    model = TestModel(
+        custom_output_args={"title": "حكم", "summary_md": "ملف غير مقروء", "doc_type": "judgment"}
+    )
+    with pinned_agent.override(model=model):
+        out = await run_attachment_summary(
+            AttachmentSummaryInput(filename="scan.pdf", content_md=REVERSED),
+            build_artifact_summary_deps(),
+        )
+    assert out.doc_type == "corrupted" and not out.fallback_used
+
+
+@pytest.mark.asyncio
+async def test_a_failed_call_on_reversed_text_never_shows_the_garble(pinned_agent):
+    class Boom(TestModel):
+        async def request(self, *a, **k):
+            raise RuntimeError("provider down")
+
+    with pinned_agent.override(model=Boom()):
+        out = await run_attachment_summary(
+            AttachmentSummaryInput(filename="scan.pdf", content_md=REVERSED),
+            build_artifact_summary_deps(),
+        )
+    assert out.fallback_used and out.doc_type == "corrupted"
+    assert out.summary_md == runner_mod.REVERSED_TEXT_SUMMARY_AR
 
 
 # ── runner ───────────────────────────────────────────────────────────────────

@@ -271,6 +271,21 @@ def test_uploaded_document_carries_its_doc_type():
     assert 'doc_type="judgment"' in render_workspace_items_fence(items)
 
 
+def test_a_corrupted_file_brings_its_instruction_and_only_then():
+    """owner 2026-12-10: the router tells the user a garbled file could not be
+    read. The line is there only while such a file is in the list."""
+    from agents.utils.router_context_render import CORRUPTED_FILE_INSTRUCTION
+
+    corrupted = {"wi_seq": 4, "kind": "attachment", "title": "ملف غير مقروء — يبدو صك حكم",
+                 "summary": "النص المستخرج مشوّه كله", "doc_type": "corrupted"}
+    readable = {"wi_seq": 5, "kind": "attachment", "title": "عقد", "summary": "ملخّص", "doc_type": "contract"}
+    out = inject_workspace_summaries(_ctx(workspace_item_summaries=[readable, corrupted]))
+    assert CORRUPTED_FILE_INSTRUCTION in out
+    assert out.index(CORRUPTED_FILE_INSTRUCTION) < out.index("\n<workspace_items>\n")  # before the fence
+    assert '<item wi="WI-4" kind="attachment" doc_type="corrupted">' in out
+    assert CORRUPTED_FILE_INSTRUCTION not in inject_workspace_summaries(_ctx(workspace_item_summaries=[readable]))
+
+
 def test_representative_inputs_exercise_every_branch():
     """Guard against a vacuous identity test: the rich case renders every block."""
     ctx = _ctx(**_DEPS_CASES[1])
