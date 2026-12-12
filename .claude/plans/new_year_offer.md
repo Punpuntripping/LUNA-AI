@@ -1,6 +1,10 @@
 # «عرض السنة الجديدة» — a message-only yearly offer
 
-**Status:** BUILT in worktree `C:\Programming\LUNA_AI_new_year` (branch `feat/new-year-offer`), 2026-12-12. Nothing applied, pushed or sent.
+**Status:** BUILT in worktree `C:\Programming\LUNA_AI_new_year` (branch `feat/new-year-offer`), 2026-12-12.
+Owner approved the terms §12 line + applying 244/245 (12-12). **244 + 245 APPLIED to prod 12-12 ~14:50 Riyadh**
+(verified: grant = full weekly, pricing doc updated, campaign tables RLS on / no client access, «رسائل ريحان» unchanged
+for 400 sampled users). NOT pushed, no campaign row (245b), nothing sent.
+⚠ Until the web deploy, /pricing + terms still say half (50/125/250) while new yearly buyers already get 100/250/500.
 **Base:** origin/master `683b64d` (the main checkout is 180 commits behind: build in a new worktree off master).
 **Migrations:**
 - `244_extra_usage_full_weekly.sql`: extra usage on **every** yearly purchase = the weekly limit (Pro 100 · Pro Plus 250 · Max 500; was half). Owner 12-12. Apply **before** the web deploy.
