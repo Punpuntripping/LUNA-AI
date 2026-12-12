@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   AlertTriangle,
+  Info,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -26,6 +27,8 @@ import {
   findPricingPlan,
   formatHalalas,
   formatSar,
+  offerCampaignView,
+  offerSlugFromSearch,
   promoBillingNoteFor,
   yearlyCheckoutView,
 } from "@/lib/pricing";
@@ -77,6 +80,11 @@ import {
  * month under a yearly heading. A running yearly term answers anything but a
  * higher yearly plan with 409 `PAYMENT_YEARLY_ACTIVE`, whose Arabic detail is
  * the error text.
+ *
+ * `&offer=<slug>` (a message-only yearly offer, new_year_offer.md §2) likewise
+ * only ASKS: the server prices the row and answers in `offer_campaign`, which
+ * renames the two offer lines (`ok`) or puts a neutral note above the summary
+ * (`offerCampaignView`). No `offer_campaign` = the page exactly as before.
  */
 /** 409 from checkout while a yearly term runs (yearly_and_extra_usage.md §3). */
 const PAYMENT_YEARLY_ACTIVE: ErrorCode = "PAYMENT_YEARLY_ACTIVE";
@@ -94,8 +102,15 @@ export default function PayPlanPage() {
   // `?term=yearly`, read once after mount — the idiom of /pay/callback (no
   // useSearchParams, no Suspense bail-out). Step 1 waits for it: the checkout
   // fires exactly once and must ask for the right term the first time.
+  //
+  // `?offer=<slug>` (a message-only yearly offer, new_year_offer.md §2) is read
+  // in the SAME effect, before the term, so both land in one commit and the
+  // first checkout already carries it. It only asks; the server answers in
+  // `offer_campaign`.
   const [term, setTerm] = useState<BillingTerm | null>(null);
+  const [offer, setOffer] = useState<string | null>(null);
   useEffect(() => {
+    setOffer(offerSlugFromSearch(window.location.search));
     setTerm(billingTermFromSearch(window.location.search));
   }, []);
   const requestedYearly = term === "yearly";
@@ -103,6 +118,9 @@ export default function PayPlanPage() {
   // block). Basic with `?term=yearly` still asks the server, which refuses it
   // in Arabic — the page never invents its own refusal.
   const yearlyView = yearlyCheckoutView(session);
+  // The offer's verdict: renames the two offer lines (`ok`) or explains why
+  // the ordinary yearly price is shown. Null = the page exactly as without it.
+  const campaignView = offerCampaignView(session);
   // The server answered with a row that is NOT yearly although yearly was
   // asked for: do not sell it under this URL.
   const termMismatch = Boolean(requestedYearly && session && !yearlyView);
@@ -154,8 +172,13 @@ export default function PayPlanPage() {
   useEffect(() => {
     if (!plan || term === null || startedRef.current || managingStore) return;
     startedRef.current = true;
-    startCheckout({ planId: plan.id, billingTerm: term });
-  }, [plan, term, startCheckout, managingStore]);
+    startCheckout({
+      planId: plan.id,
+      billingTerm: term,
+      // A yearly offer only — a monthly checkout never carries one.
+      offer: term === "yearly" ? offer : null,
+    });
+  }, [plan, term, offer, startCheckout, managingStore]);
 
   // Steps 2–4 — mount the form once the server has answered. Never for a
   // store-managed plan: the notice below replaces the form's mount node.
@@ -416,7 +439,7 @@ export default function PayPlanPage() {
   const nonRefundable = Boolean(session?.non_refundable || introOfferTerms);
 
   const headerNote = yearlyView
-    ? yearlyView.headerNote
+    ? (campaignView?.headerNote ?? yearlyView.headerNote)
     : requestedYearly
       ? YEARLY_LABEL
       : introOfferTerms
@@ -433,6 +456,25 @@ export default function PayPlanPage() {
         </h1>
         <p className="text-sm text-muted-foreground">{headerNote}</p>
       </header>
+
+      {/* A message-only offer was asked for but not granted (ended, another
+          account or plan, already used): the price below is the ordinary
+          yearly one, and this says why. Neutral, not an error — the purchase
+          itself is fine. Never a date. */}
+      {campaignView?.notice && (
+        <div
+          className="flex items-start gap-3 rounded-xl border border-border bg-surface-2/70 px-4 py-3.5"
+          data-testid="pay-offer-campaign-notice"
+        >
+          <Info
+            className="mt-1 h-4 w-4 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <p className="text-sm leading-relaxed text-text-secondary">
+            {campaignView.notice}
+          </p>
+        </div>
+      )}
 
       {/* Order summary. When a prorated upgrade credit applies, the charged
           amount is what gets the visual weight — the catalog price is context,
@@ -466,7 +508,7 @@ export default function PayPlanPage() {
                 data-testid="pay-yearly-offer-price"
               >
                 <span className="text-sm font-medium text-primary">
-                  سعر العرض للسنة الأولى
+                  {campaignView?.offerPriceLabel ?? "سعر العرض للسنة الأولى"}
                 </span>
                 <span className="flex items-center gap-1 text-sm font-medium tabular-nums text-primary">
                   {yearlyView.offerSar}

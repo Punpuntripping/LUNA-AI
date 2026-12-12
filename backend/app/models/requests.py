@@ -430,8 +430,14 @@ class CheckoutRequest(BaseModel):
     # refused with the Arabic envelope, not FastAPI's English 422 (rule 5).
     # Old app builds never send it.
     billing_term: Optional[str] = Field(None, max_length=16)
+    # Optional, additive (new_year_offer.md §2, migration 245): the slug of a
+    # message-only yearly offer campaign, from the message's link
+    # (/pay/pro?term=yearly&offer=new-year). Only asks: the server decides
+    # whether this user gets the campaign price. Ignored unless the term is
+    # yearly. Old app builds never send it.
+    offer: Optional[str] = Field(None, max_length=32)
 
-    @field_validator("plan_id", "billing_term", mode="before")
+    @field_validator("plan_id", "billing_term", "offer", mode="before")
     @classmethod
     def check_null_bytes(cls, v):
         return _reject_null_bytes(v) if isinstance(v, str) else v

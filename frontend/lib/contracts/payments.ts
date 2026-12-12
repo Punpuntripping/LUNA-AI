@@ -74,6 +74,28 @@ export interface AppOffersResponse {
  *  yearly subscriber keeps the same `plan_id`, so the app reads them as usual. */
 export type BillingTerm = "standard" | "yearly";
 
+/** A message-only yearly offer («عرض السنة الجديدة», `.claude/plans/new_year_offer.md`
+ *  §2): the answer to a yearly checkout that carried `offer: <slug>`.
+ *  `ok` = the row is priced at the campaign price (`yearly.offer` true); any
+ *  other status = the row is the ordinary yearly checkout and the page says why.
+ *  Web only (yearly is web only). Never carries a date or a price. */
+export type OfferCampaignStatus =
+  | "ok"
+  | "ended"
+  | "not_started"
+  | "not_recipient"
+  | "wrong_plan"
+  | "used"
+  | "not_found"
+  | "not_on_sale";
+
+/** `offer_campaign` on the checkout response (ADDITIVE). `title_ar` null when
+ *  the slug matched no campaign. */
+export interface CheckoutOfferCampaign {
+  status: OfferCampaignStatus;
+  title_ar: string | null;
+}
+
 /** `GET /api/v1/payments/subscription` (and `POST /api/v1/payments/app-sync`, app only) — the existing payload (web settings),
  *  as the app reads it. `managed_by` + `store_billing_issue` are ADDITIVE (Phase 4b);
  *  older backends omit them. `store_billing_issue` = Apple billing retry / Google

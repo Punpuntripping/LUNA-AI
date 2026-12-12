@@ -14,9 +14,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
+import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import {
   isInAppPath,
   type AnnouncementAction,
+  type AnnouncementPriceHeadline,
 } from "@/components/announcements/announcement-parts";
 import { AR_DATE_LOCALE } from "@/lib/format/numerals";
 import { cn } from "@/lib/utils";
@@ -40,6 +42,58 @@ export function formatAnnouncementDate(iso: string): string {
 /** Body text of a message (popup and row alike). */
 export const ANNOUNCEMENT_PROSE_CLASS =
   "text-text-secondary [&_p]:mb-3 [&_p]:text-[15px] [&_p]:leading-7";
+
+/** Sizes of the price headline: the popup (phone sheet → `sm` dialog) and the
+ *  smaller /messages row. */
+const PRICE_SIZES = {
+  popup: {
+    now: "text-[40px] sm:text-[46px]",
+    riyal: "h-[30px] sm:h-[34px]",
+    was: "text-[22px]",
+  },
+  row: {
+    now: "text-[34px]",
+    riyal: "h-[26px]",
+    was: "text-[18px]",
+  },
+} as const;
+
+/**
+ * The price headline under a message's title (a body line
+ * `**690.90** ~~990.90~~`, see `splitAnnouncementBody`): the price large with
+ * the riyal symbol in green, the list price beside it, muted and struck. Both
+ * strings are shown exactly as the message writes them (Latin digits).
+ */
+export function AnnouncementPrice({
+  price,
+  size,
+  className,
+}: {
+  price: AnnouncementPriceHeadline;
+  size: keyof typeof PRICE_SIZES;
+  className?: string;
+}) {
+  const s = PRICE_SIZES[size];
+  return (
+    <div
+      className={cn("flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5", className)}
+      data-testid="announcement-price"
+    >
+      <span
+        className={`inline-flex items-center gap-2 font-bold leading-[1.15] tracking-[-0.5px] tabular-nums text-foreground ${s.now}`}
+      >
+        {price.now}
+        <RiyalSymbol className={`w-auto shrink-0 text-primary ${s.riyal}`} />
+      </span>
+      <span
+        className={`font-medium tabular-nums text-muted-foreground line-through decoration-2 ${s.was}`}
+      >
+        <span className="sr-only">بدلاً من </span>
+        {price.was}
+      </span>
+    </div>
+  );
+}
 
 /** «جديد» — the popup always (it only shows unread messages), a row while fresh. */
 export function AnnouncementNewPill() {

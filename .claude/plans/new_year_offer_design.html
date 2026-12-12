@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>عرض السنة الجديدة — معاينة التصميم</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Tokens copied from frontend/app/globals.css (origin/master): L1 Herbarium Paper + dark. */
+.theme-light {
+  --canvas:#F7F2EC; --card:#FCF8F2; --surface-2:#EFE9E1; --surface-3:#E5DED2;
+  --border:#E0D6CA; --border-strong:#C9BDAB;
+  --fg:#18141A; --text-secondary:#373541; --muted:#6A6581; --subtle:#9A93A0;
+  --primary:#4A6B5F; --primary-fg:#FCF8F2; --primary-hover:#3D5A4D;
+  --file-ref:#ECE8F1; --file-ref-fg:#4C4158; --file-ref-border:#D3CCDD; --file-ref-hover:#E0DAE8;
+  --success-fg:#2A4438;
+  --overlay:rgba(24,20,26,.42);
+  --shadow-lg:0 18px 50px -12px rgba(24,20,26,.28), 0 4px 14px -6px rgba(24,20,26,.14);
+  --shadow-md:0 4px 10px -3px rgba(24,20,26,.22);
+}
+.theme-dark {
+  --canvas:#191714; --card:#272421; --surface-2:#322E2B; --surface-3:#3E3A35;
+  --border:#47433E; --border-strong:#655F59;
+  --fg:#F1ECE6; --text-secondary:#C8C5CF; --muted:#9D98AA; --subtle:#736F7E;
+  --primary:#5E9385; --primary-fg:#101C18; --primary-hover:#6FA697;
+  --file-ref:#372B46; --file-ref-fg:#DCD0EC; --file-ref-border:#5A4B6B; --file-ref-hover:#443654;
+  --success-fg:#9FC9B8;
+  --overlay:rgba(0,0,0,.6);
+  --shadow-lg:0 18px 50px -12px rgba(0,0,0,.7), 0 4px 14px -6px rgba(0,0,0,.5);
+  --shadow-md:0 4px 10px -3px rgba(0,0,0,.55);
+}
+:root { --ease-standard:cubic-bezier(.4,0,.2,1); --ease-emphasized:cubic-bezier(.2,0,0,1); }
+* { box-sizing:border-box; }
+body { margin:0; font-family:"Noto Naskh Arabic", "Noto Naskh", serif; background:var(--canvas); color:var(--fg); transition:background .2s; }
+.page { max-width:1180px; margin:0 auto; padding:28px 20px 80px; }
+
+/* ---------- page chrome (not part of the design) ---------- */
+.top { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:16px; margin-bottom:22px; }
+.top h1 { margin:0; font-size:26px; font-weight:700; }
+.top p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+.controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.seg { display:inline-flex; border:1px solid var(--border); border-radius:10px; background:var(--card); padding:3px; gap:2px; }
+.seg button { font:inherit; font-size:13px; border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:7px; cursor:pointer; white-space:nowrap; }
+.seg button[aria-pressed="true"] { background:var(--primary); color:var(--primary-fg); font-weight:600; }
+.seg button small { opacity:.75; font-size:11px; margin-inline-start:4px; }
+.replay { font:inherit; font-size:13px; border:1px solid var(--border); background:var(--card); color:var(--fg); padding:7px 12px; border-radius:10px; cursor:pointer; }
+.section-label { display:flex; align-items:baseline; gap:10px; margin:34px 0 12px; }
+.section-label h2 { margin:0; font-size:18px; font-weight:700; }
+.section-label span { color:var(--muted); font-size:13px; }
+.grid { display:grid; grid-template-columns: minmax(0,1fr) 400px; gap:24px; align-items:start; }
+@media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+
+/* ---------- desktop stage ---------- */
+.stage { position:relative; border:1px solid var(--border); border-radius:18px; overflow:hidden; background:var(--canvas); min-height:720px; display:flex; align-items:center; justify-content:center; padding:40px 16px; }
+.fake-app { position:absolute; inset:0; display:flex; }
+.fake-side { width:220px; background:var(--surface-2); border-inline-start:1px solid var(--border); padding:18px 14px; }
+.fake-side i { display:block; height:10px; border-radius:5px; background:var(--border); margin-bottom:12px; }
+.fake-main { flex:1; padding:40px; }
+.fake-main i { display:block; height:12px; border-radius:6px; background:var(--surface-2); margin:0 0 14px auto; }
+.overlay { position:absolute; inset:0; background:var(--overlay); }
+
+/* ---------- the popup (AnnouncementPopup.tsx, design «المسار») ---------- */
+.popup { position:relative; width:100%; max-width:32rem; background:var(--card); border:1px solid var(--border); border-radius:16px; box-shadow:var(--shadow-lg); overflow:hidden; }
+.popup .close { position:absolute; top:14px; left:14px; z-index:2; width:28px; height:28px; display:flex; align-items:center; justify-content:center; border-radius:8px; color:var(--muted); opacity:.75; }
+.plate { position:relative; overflow:hidden; border-bottom:1px solid var(--border); background:color-mix(in srgb, var(--surface-2) 70%, transparent); padding:28px 24px 16px; }
+.plate .dots { position:absolute; inset:0; opacity:.7; background-image:radial-gradient(var(--border-strong) 1px, transparent 1px); background-size:16px 16px; -webkit-mask-image:radial-gradient(ellipse at center, #000 35%, transparent 80%); mask-image:radial-gradient(ellipse at center, #000 35%, transparent 80%); }
+.plate svg.art { position:relative; display:block; margin:0 auto; width:100%; max-width:400px; height:auto; }
+.pbody { padding:20px 24px 24px; }
+.meta { display:flex; align-items:center; gap:8px; }
+.pill { display:inline-flex; align-items:center; border-radius:999px; padding:0 10px; font-size:11px; font-weight:700; line-height:20px; color:var(--primary); background:color-mix(in srgb, var(--primary) 10%, transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--primary) 25%, transparent); }
+.date { font-size:12px; color:var(--muted); }
+.ptitle { margin:10px 0 0; font-size:17px; font-weight:700; line-height:1.6; color:var(--fg); text-wrap:balance; }
+/* NEW: the price headline — read from a body line `**690.90** ~~990.90~~`. */
+.price { margin-top:10px; display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 14px; }
+.price .now { display:inline-flex; align-items:center; gap:8px; font-size:46px; font-weight:700; line-height:1.15; color:var(--fg); font-variant-numeric:tabular-nums; letter-spacing:-.5px; }
+.price .now .riyal { height:34px; color:var(--primary); }
+.price .was { font-size:22px; font-weight:500; color:var(--muted); text-decoration:line-through; text-decoration-thickness:2px; text-decoration-color:var(--muted); font-variant-numeric:tabular-nums; }
+.sheet .price .now { font-size:40px; }
+.sheet .price .now .riyal { height:30px; }
+.row .price .now { font-size:34px; }
+.row .price .now .riyal { height:26px; }
+.row .price .was { font-size:18px; }
+.prose { margin-top:12px; color:var(--text-secondary); }
+.prose p { margin:0 0 12px; font-size:15px; line-height:28px; white-space:pre-line; text-wrap:pretty; }
+.tiles { margin-top:20px; display:grid; gap:12px; }
+.tile { display:flex; align-items:center; gap:12px; border-radius:12px; padding:14px; text-decoration:none; cursor:pointer; transition:background .15s; }
+.tile.primary { background:var(--primary); color:var(--primary-fg); box-shadow:var(--shadow-md); }
+.tile.primary:hover { background:var(--primary-hover); }
+.tile .ic { flex-shrink:0; width:36px; height:36px; border-radius:8px; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--primary-fg) 15%, transparent); }
+.tile .lbl { flex:1; min-width:0; font-size:15px; font-weight:600; line-height:24px; }
+.tile .arr { width:16px; height:16px; opacity:.9; transition:transform .15s; }
+.tile:hover .arr { transform:translateX(-4px); }
+.tile.compact { padding:12px; }
+.tile.compact .ic { width:32px; height:32px; }
+.tile.compact .lbl { font-size:14px; }
+.note { margin-top:20px; display:flex; justify-content:center; align-items:flex-start; gap:6px; text-align:center; }
+.note svg { margin-top:3px; width:14px; height:14px; flex-shrink:0; color:var(--primary); }
+.note p { margin:0; font-size:12px; line-height:20px; color:var(--muted); white-space:pre-line; }
+.ico { width:18px; height:18px; }
+
+/* ---------- phone sheet ---------- */
+.phone { width:390px; max-width:100%; height:800px; margin:0 auto; border-radius:46px; border:10px solid #111; background:#111; box-shadow:0 20px 40px -18px rgba(0,0,0,.5); overflow:hidden; position:relative; }
+.screen { position:absolute; inset:0; background:var(--canvas); border-radius:36px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
+.screen .fake-main { position:absolute; inset:0; padding:70px 20px; }
+.sheet { position:relative; background:var(--card); border-top-left-radius:22px; border-top-right-radius:22px; border-top:1px solid var(--border); max-height:92%; overflow:hidden; box-shadow:var(--shadow-lg); }
+.sheet .grab { position:absolute; top:8px; left:50%; transform:translateX(-50%); width:40px; height:4px; border-radius:2px; background:var(--border-strong); z-index:3; }
+.sheet .plate { padding:30px 18px 14px; }
+.sheet .pbody { padding:18px 20px 30px; }
+.sheet .ptitle { font-size:20px; }
+
+/* ---------- /messages row ---------- */
+.msgpage { border:1px solid var(--border); border-radius:18px; background:var(--canvas); padding:28px 22px; }
+.msgpage h3 { margin:0; font-size:24px; font-weight:600; }
+.msgpage .sub { margin:4px 0 20px; font-size:14px; color:var(--muted); }
+.row { border:1px solid var(--border); background:var(--card); border-radius:12px; padding:20px; box-shadow:0 0 0 1px color-mix(in srgb, var(--primary) 18%, transparent); }
+.row .head { display:flex; align-items:center; gap:14px; }
+.row .glyph { width:56px; height:56px; flex-shrink:0; border-radius:14px; border:1px solid var(--border); background:var(--surface-2); display:flex; align-items:center; justify-content:center; }
+.row .rmeta { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+.row h4 { margin:2px 0 0; font-size:16px; font-weight:700; line-height:28px; }
+.row .prose { margin-top:16px; }
+.row .tiles { margin-top:16px; gap:10px; }
+.row .note { margin-top:16px; justify-content:flex-start; text-align:start; }
+.row.read { box-shadow:none; opacity:.92; }
+
+/* ---------- /pay ---------- */
+.pay { border:1px solid var(--border); border-radius:18px; background:var(--canvas); padding:28px 22px; display:flex; flex-direction:column; gap:22px; }
+.pay h3 { margin:0; font-size:24px; font-weight:700; }
+.pay .hn { margin:4px 0 0; font-size:14px; color:var(--muted); }
+.sum { border:1px solid var(--border); background:var(--card); border-radius:16px; padding:20px; display:flex; flex-direction:column; gap:12px; }
+.line { display:flex; align-items:baseline; justify-content:space-between; gap:12px; font-size:14px; }
+.line .k { color:var(--muted); }
+.line .v { display:flex; align-items:center; gap:4px; font-variant-numeric:tabular-nums; }
+.line.offer .k, .line.offer .v { color:var(--primary); font-weight:600; }
+.line .strike { text-decoration:line-through; color:var(--muted); }
+.line.credit .v { color:var(--success-fg); }
+.due { margin-top:4px; padding-top:12px; border-top:1px solid var(--border); display:flex; align-items:flex-end; justify-content:space-between; }
+.due .k { font-size:14px; font-weight:600; }
+.due .v { display:flex; align-items:center; gap:6px; font-size:30px; font-weight:700; line-height:1; font-variant-numeric:tabular-nums; }
+.term { border-top:1px solid var(--border); padding-top:12px; display:flex; flex-direction:column; gap:6px; font-size:14px; }
+.term a { color:var(--primary); font-size:12px; font-weight:600; text-decoration:none; width:fit-content; margin-bottom:4px; }
+.riyal { height:14px; width:auto; fill:currentColor; }
+.due .riyal { height:24px; }
+.disclosure { display:flex; gap:8px; font-size:14px; line-height:1.7; color:var(--muted); }
+.disclosure svg { width:16px; height:16px; color:var(--primary); flex-shrink:0; margin-top:4px; }
+.card-form { border:1px dashed var(--border-strong); border-radius:12px; padding:22px; text-align:center; color:var(--subtle); font-size:13px; }
+.info { display:flex; align-items:flex-start; gap:12px; border-radius:12px; border:1px solid var(--border); background:var(--surface-2); padding:14px 16px; }
+.info svg { width:16px; height:16px; margin-top:4px; flex-shrink:0; color:var(--muted); }
+.info p { margin:0; font-size:14px; line-height:1.7; color:var(--text-secondary); }
+.toggle { display:inline-flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); cursor:pointer; user-select:none; }
+.refused { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+@media (max-width: 760px) { .refused { grid-template-columns:1fr; } }
+.refused .cap { font-size:13px; color:var(--muted); margin:0 0 8px; }
+
+/* ---------- drawing notes ---------- */
+.explain { border:1px solid var(--border); background:var(--card); border-radius:16px; padding:18px 20px; font-size:14px; line-height:1.9; color:var(--text-secondary); }
+.explain b { color:var(--fg); }
+.explain ul { margin:6px 0 0; padding-inline-start:20px; }
+.legend { margin-top:30px; font-size:12px; color:var(--subtle); line-height:1.8; }
+
+/* ---------- drawing animation (same idiom as AnnouncementArt.tsx) ---------- */
+@keyframes ny-draw { to { stroke-dashoffset:0; } }
+@keyframes ny-pop { to { opacity:1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ny-fill { opacity:0; animation:ny-pop .32s var(--ease-standard) forwards; }
+  .ny-draw { stroke-dasharray:1; stroke-dashoffset:1; animation:ny-draw .9s var(--ease-emphasized) 1.25s forwards; }
+  .ny-spark { opacity:0; animation:ny-pop .45s var(--ease-standard) 2s forwards; }
+  .ny-spark.late { animation-delay:2.25s; }
+}
+</style>
+</head>
+<body class="theme-light">
+<div class="page">
+
+  <div class="top">
+    <div>
+      <h1>عرض السنة الجديدة — معاينة التصميم</h1>
+      <p>مبنية من كود «رسائل ريحان» الحالي (تصميم «المسار») وألوان التطبيق، والجديد فيها الرسم والنصوص وملخص الدفع.</p>
+    </div>
+    <div class="controls">
+      <div class="seg" id="plan-seg" aria-label="الباقة">
+        <button data-plan="pro" aria-pressed="true">الاحترافية<small>821</small></button>
+        <button data-plan="pro_plus" aria-pressed="false">الاحترافية بلس<small>1</small></button>
+        <button data-plan="max" aria-pressed="false">القصوى<small>6</small></button>
+      </div>
+      <div class="seg" id="wave-seg" aria-label="الرسالة">
+        <button data-wave="1" aria-pressed="true">الرسالة الأولى</button>
+        <button data-wave="2" aria-pressed="false">تذكير 29 ديسمبر</button>
+      </div>
+      <div class="seg" id="theme-seg" aria-label="المظهر">
+        <button data-theme="light" aria-pressed="true">فاتح</button>
+        <button data-theme="dark" aria-pressed="false">داكن</button>
+      </div>
+      <button class="replay" id="replay">↻ أعد الرسم</button>
+    </div>
+  </div>
+
+  <div class="section-label"><h2>1. النافذة المنبثقة</h2><span>تظهر مرة واحدة عند فتح ريحان، وتُغلق بـ X أو بالنقر خارجها</span></div>
+  <div class="grid">
+    <div class="stage">
+      <div class="fake-app" aria-hidden="true">
+        <div class="fake-main"><i style="width:40%"></i><i style="width:65%"></i><i style="width:52%"></i><i style="width:70%"></i><i style="width:35%"></i></div>
+        <div class="fake-side"><i style="width:70%"></i><i></i><i style="width:85%"></i><i style="width:60%"></i><i style="width:75%"></i></div>
+      </div>
+      <div class="overlay"></div>
+      <div class="popup" id="popup-desktop"></div>
+    </div>
+    <div class="phone" aria-label="على الجوال">
+      <div class="screen">
+        <div class="fake-main" aria-hidden="true"><i style="width:60%"></i><i style="width:80%"></i><i style="width:45%"></i></div>
+        <div class="overlay"></div>
+        <div class="sheet" id="popup-phone"><span class="grab"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section-label"><h2>2. صفحة «رسائل ريحان»</h2><span>إذا تجاهل المستخدم النافذة، تبقى الرسالة هنا مع زر العرض حتى ينتهي</span></div>
+  <div class="grid">
+    <div class="msgpage" id="messages"></div>
+    <div class="explain" id="explain"></div>
+  </div>
+
+  <div class="section-label"><h2>3. صفحة الدفع بعد الضغط على «احصل على العرض»</h2><span>/pay/…?term=yearly&amp;offer=new-year</span></div>
+  <div class="grid">
+    <div class="pay" id="pay"></div>
+    <div>
+      <label class="toggle"><input type="checkbox" id="credit"> مثال: مشترك شهري بقي له 15 يوماً من شهره</label>
+      <div class="explain" style="margin-top:12px">
+        <b>ما الذي تغيّر في صفحة الدفع؟</b> سطران فقط:
+        <ul>
+          <li>تحت العنوان: «اشتراك سنوي · عرض السنة الجديدة».</li>
+          <li>سطر السعر: «سعر عرض السنة الجديدة» بدل «سعر العرض للسنة الأولى».</li>
+        </ul>
+        باقي الصفحة كما هو اليوم: السعر المعتاد مشطوب، خصم ما تبقّى من الشهر للمشترك الشهري، مدة السنة، وسعر التجديد. ولا يظهر تاريخ انتهاء العرض في أي مكان.
+      </div>
+    </div>
+  </div>
+
+  <div class="section-label"><h2>4. إذا فُتح الرابط ولم يكن العرض متاحاً</h2><span>يظهر السعر السنوي المعتاد مع سطر يشرح السبب</span></div>
+  <div class="refused" id="refused"></div>
+
+  <p class="legend">
+    المأخوذ من الكود كما هو: النافذة وأبعادها وخطوطها، النقاط في خلفية الرسم، شارة «جديد»، زر البطاقة، السطر الهادئ في الأسفل، ملخص الدفع.
+    الجديد: الرسم (12 شهراً تمتلئ ثم يلتفّ حولها قوس «سنة كاملة»)، ونص الرسالة، والسطران في صفحة الدفع، وسطرا الرفض.
+    الأرقام في صفحة الرسائل والدفع أمثلة؛ تاريخ الرسالة الأولى = يوم الإرسال.
+  </p>
+</div>
+
+<script>
+const PLANS = {
+  pro:      { name:"الاحترافية",     slug:"pro",      price:"690.90",   list:"990.90",   regular:"790.90",   monthly:"أقل من 58 ريال",  points:100, credit:"47.45",  due:"643.45" },
+  pro_plus: { name:"الاحترافية بلس", slug:"pro_plus", price:"1,190.90", list:"1,490.90", regular:"1,290.90", monthly:"أقل من 100 ريال", points:250, credit:"74.95",  due:"1,115.95" },
+  max:      { name:"القصوى",         slug:"max",      price:"1,690.90", list:"1,990.90", regular:"1,790.90", monthly:"أقل من 141 ريال", points:500, credit:"109.95", due:"1,580.95" },
+};
+const state = { plan:"pro", wave:"1", credit:false };
+
+const ICON = {
+  gem:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/></svg>',
+  arrow:'<svg class="arr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>',
+  x:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+  info:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  refresh:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>',
+  riyal:'<svg class="riyal" viewBox="0 0 1124.14 1256.39" aria-label="ريال سعودي"><path d="M699.62,1113.02h0c-20.06,44.48-33.32,92.75-38.4,143.37l424.51-90.24c20.06-44.47,33.31-92.75,38.4-143.37l-424.51,90.24Z"/><path d="M1085.73,895.8c20.06-44.47,33.32-92.75,38.4-143.37l-330.68,70.33v-135.2l292.27-62.11c20.06-44.47,33.32-92.75,38.4-143.37l-330.68,70.27V66.13c-50.67,28.45-95.67,66.32-132.25,110.99v403.35l-132.25,28.11V0c-50.67,28.44-95.67,66.32-132.25,110.99v525.69l-295.91,62.88c-20.06,44.47-33.33,92.75-38.42,143.37l334.33-71.05v170.26l-358.3,76.14c-20.06,44.47-33.32,92.75-38.4,143.37l375.04-79.7c30.53-6.35,56.77-24.4,73.83-49.24l68.78-101.97v-.02c7.14-10.55,11.3-23.27,11.3-36.97v-149.98l132.25-28.11v270.4l424.53-90.28Z"/></svg>',
+};
+
+/* The new drawing: twelve months fill in green (right → left, like the text),
+   a mauve brace closes round all twelve = one year, two sparkles pop. Same
+   440×132 frame, colours and animation idiom as ComprehensiveSearchArt. */
+function yearArt() {
+  const cells = [];
+  for (let i = 0; i < 12; i++) {
+    const x = 386 - 25 * i, d = (0.15 + i * 0.08).toFixed(2);
+    cells.push(
+      `<rect x="${x}" y="40" width="19" height="34" rx="6" fill="var(--card)" stroke="var(--border-strong)" stroke-width="1.25"/>` +
+      `<g class="ny-fill" style="animation-delay:${d}s">` +
+        `<rect x="${x}" y="40" width="19" height="34" rx="6" fill="var(--primary)"/>` +
+        `<rect x="${x + 4}" y="46" width="11" height="3" rx="1.5" fill="var(--primary-fg)" opacity=".55"/>` +
+        `<rect x="${x + 4}" y="53" width="7" height="3" rx="1.5" fill="var(--primary-fg)" opacity=".3"/>` +
+      `</g>`);
+  }
+  const spark = (cx, cy, s) =>
+    `M${cx} ${cy - s} L${cx + s * .24} ${cy - s * .24} L${cx + s} ${cy} L${cx + s * .24} ${cy + s * .24} L${cx} ${cy + s} L${cx - s * .24} ${cy + s * .24} L${cx - s} ${cy} L${cx - s * .24} ${cy - s * .24} Z`;
+  return `<svg class="art" viewBox="0 0 440 132" fill="none" aria-hidden="true">
+    ${cells.join("")}
+    <path class="ny-draw" pathLength="1" d="M405 84 C405 92 401 95 395 95 H266 C261 95 258 98 258 104 C258 98 255 95 250 95 H121 C115 95 111 92 111 84" stroke="var(--file-ref-fg)" stroke-width="1.75" stroke-linecap="round" opacity=".85"/>
+    <g class="ny-spark"><path d="${spark(80, 50, 10)}" fill="var(--file-ref-fg)" opacity=".85"/></g>
+    <g class="ny-spark late"><path d="${spark(62, 78, 6)}" fill="var(--primary)" opacity=".8"/></g>
+  </svg>`;
+}
+
+/* Icon-size version for the /messages row (48×48). */
+function yearGlyph() {
+  let r = "";
+  for (let row = 0; row < 3; row++)
+    for (let col = 0; col < 4; col++)
+      r += `<rect x="${33 - col * 9}" y="${8 + row * 9}" width="7" height="7" rx="2" fill="var(--primary)" opacity="${row === 2 && col === 3 ? .45 : .9}"/>`;
+  return `<svg width="38" height="38" viewBox="0 0 48 48" fill="none" aria-hidden="true">${r}
+    <path d="M40 38 C40 41 38.5 42 36 42 H26 C24.5 42 24 43 24 44.5 C24 43 23.5 42 22 42 H12 C9.5 42 8 41 8 38" stroke="var(--file-ref-fg)" stroke-width="1.75" stroke-linecap="round"/></svg>`;
+}
+
+function message(p) {
+  const body = `اشترك في الباقة ${p.name} سنة كاملة، يعني ${p.monthly} في الشهر، ومعها ${p.points} نقطة استخدام إضافي تشتغل تلقائياً إذا خلصت حدودك.`;
+  return {
+    title: "عرض السنة الجديدة — سنة كاملة من ريحان بسعر خاص",
+    date: state.wave === "1" ? "12 ديسمبر 2026" : "29 ديسمبر 2026",
+    lead: state.wave === "1" ? [body] : ["نذكّركم بـ«عرض السنة الجديدة»، وهو متاح لفترة محدودة.", body],
+    tile: "احصل على العرض",
+    note: "العرض لفترة محدودة وسعره للسنة الأولى.",
+  };
+}
+
+function priceHeadline(p) {
+  return `<div class="price"><span class="now">${p.price}${ICON.riyal}</span><span class="was" aria-label="بدلاً من ${p.list}">${p.list}</span></div>`;
+}
+
+function popupInner(m, withClose) {
+  const p = PLANS[state.plan];
+  return `${withClose ? `<span class="close">${ICON.x}</span>` : ""}
+    <div class="plate"><div class="dots"></div>${yearArt()}</div>
+    <div class="pbody">
+      <div class="meta"><span class="pill">جديد</span><span class="date">${m.date}</span></div>
+      <h3 class="ptitle">${m.title}</h3>
+      ${priceHeadline(p)}
+      <div class="prose">${m.lead.map(t => `<p>${t}</p>`).join("")}</div>
+      <div class="tiles"><a class="tile primary"><span class="ic">${ICON.gem}</span><span class="lbl">${m.tile}</span>${ICON.arrow}</a></div>
+      <div class="note">${ICON.gem.replace('class="ico"', '')}<p>${m.note}</p></div>
+    </div>`;
+}
+
+function render() {
+  const p = PLANS[state.plan], m = message(p);
+  document.getElementById("popup-desktop").innerHTML = popupInner(m, true);
+  document.getElementById("popup-phone").innerHTML = `<span class="grab"></span>` + popupInner(m, false);
+
+  document.getElementById("messages").innerHTML = `
+    <h3>رسائل ريحان</h3>
+    <p class="sub">آخر الأخبار والتحديثات من فريق ريحان</p>
+    <div class="row">
+      <div class="head">
+        <span class="glyph">${yearGlyph()}</span>
+        <div>
+          <div class="rmeta"><span>${m.date}</span><span class="pill">جديد</span></div>
+          <h4>${m.title}</h4>
+        </div>
+      </div>
+      ${priceHeadline(p)}
+      <div class="prose">${m.lead.map(t => `<p>${t}</p>`).join("")}</div>
+      <div class="tiles"><a class="tile primary compact"><span class="ic">${ICON.gem}</span><span class="lbl">${m.tile}</span>${ICON.arrow}</a></div>
+      <div class="note">${ICON.gem.replace('class="ico"', '')}<p>${m.note}</p></div>
+    </div>`;
+
+  document.getElementById("explain").innerHTML = `
+    <b>كيف طبّقنا تصميم رسالة «البحث الشامل»</b>
+    <ul>
+      <li><b>العنوان:</b> الاسم — وعد قصير، مثل «البحث الشامل — مستوى جديد من البحث».</li>
+      <li><b>السعر هو العنوان:</b> ${PLANS[state.plan].price} بخط كبير، و${PLANS[state.plan].list} بجانبه مشطوب.</li>
+      <li><b>فقرة واحدة</b> قصيرة: الباقة، كم يطلع بالشهر، والنقاط الإضافية.</li>
+      <li><b>زر بطاقة واحد</b> أخضر بأيقونة الجوهرة، يفتح صفحة الدفع في نفس التبويب.</li>
+      <li><b>سطر هادئ</b> في الأسفل: «لفترة محدودة» بلا تاريخ.</li>
+      <li><b>رسم بلا كلمات</b> بلوني ريحان: 12 شهراً تمتلئ بالأخضر، ثم قوس بنفسجي يجمعها = سنة كاملة.</li>
+      <li><b>تذكير 29 ديسمبر</b> يحلّ محل الرسالة الأولى، فلا تظهر رسالتان. ويختفي ممن اشترى.</li>
+    </ul>`;
+
+  const creditRow = state.credit
+    ? `<div class="line credit"><span class="k">خصم القيمة المتبقية من باقتك الحالية</span><span class="v">−${p.credit}${ICON.riyal}</span></div>` : "";
+  const due = state.credit ? p.due : p.price;
+  document.getElementById("pay").innerHTML = `
+    <header><h3>إتمام الاشتراك — باقة ${p.name}</h3><p class="hn">اشتراك سنوي · عرض السنة الجديدة</p></header>
+    <section class="sum">
+      <div class="line"><span class="k">سعر الاشتراك السنوي</span><span class="v"><span class="strike">${p.list}</span>${ICON.riyal}</span></div>
+      <div class="line offer"><span class="k">سعر عرض السنة الجديدة</span><span class="v">${p.price}${ICON.riyal}</span></div>
+      ${creditRow}
+      <div class="due"><span class="k">المبلغ المستحق</span><span class="v">${due}${ICON.riyal}</span></div>
+      <div class="term"><a>شروط العرض</a><span>فترة الاشتراك سنة (365 يوماً)</span><span>يتجدد تلقائياً بعد سنة بـ ${p.list} ريال</span></div>
+    </section>
+    <p class="disclosure">${ICON.refresh}<span>(نص الموافقة على التجديد التلقائي كما هو اليوم)</span></p>
+    <div class="card-form">نموذج البطاقة (ميسّر)</div>`;
+
+  const refused = (cap, text, showRegular) => `
+    <div>
+      <p class="cap">${cap}</p>
+      <div class="pay" style="padding:20px 18px; gap:16px">
+        <header><h3 style="font-size:20px">إتمام الاشتراك — باقة ${p.name}</h3><p class="hn">اشتراك سنوي · سعر العرض للسنة الأولى</p></header>
+        <div class="info">${ICON.info}<p>${text}</p></div>
+        <section class="sum">
+          <div class="line"><span class="k">سعر الاشتراك السنوي</span><span class="v"><span class="strike">${p.list}</span>${ICON.riyal}</span></div>
+          <div class="line offer"><span class="k">سعر العرض للسنة الأولى</span><span class="v">${showRegular}${ICON.riyal}</span></div>
+          <div class="due"><span class="k">المبلغ المستحق</span><span class="v">${showRegular}${ICON.riyal}</span></div>
+        </section>
+      </div>
+    </div>`;
+  document.getElementById("refused").innerHTML =
+    refused("بعد انتهاء العرض (من 6 يناير)", "انتهى عرض السنة الجديدة، وهذا سعر الاشتراك السنوي المتاح لك الآن.", p.regular) +
+    refused("رابط وصل لحساب غير مشمول، أو لباقة غير باقته", "هذا العرض غير متاح لحسابك، وهذا سعر الاشتراك السنوي المتاح لك.", p.regular);
+}
+
+function bindSeg(id, key, attr) {
+  document.getElementById(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    for (const x of e.currentTarget.querySelectorAll("button")) x.setAttribute("aria-pressed", String(x === b));
+    if (key === "theme") { document.body.className = "theme-" + b.dataset.theme; return; }
+    state[key] = b.dataset[attr]; render();
+  });
+}
+bindSeg("plan-seg", "plan", "plan");
+bindSeg("wave-seg", "wave", "wave");
+bindSeg("theme-seg", "theme", "theme");
+document.getElementById("credit").addEventListener("change", (e) => { state.credit = e.target.checked; render(); });
+document.getElementById("replay").addEventListener("click", render);
+render();
+</script>
+</body>
+</html>

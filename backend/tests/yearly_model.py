@@ -10,7 +10,9 @@ or both suites ImportError on a clean checkout.
 ``shared/db/migrations/239_yearly_subscriptions.sql`` (yearly_offer_available,
 yearly_full_refund_available, yearly_checkout_price) and
 ``240_extra_usage.sql`` (extra_usage_grant_balances → extra_usage_state,
-grant_extra_usage_for_payment, void_extra_usage_for_payment). Anything that
+grant_extra_usage_for_payment, void_extra_usage_for_payment), with
+``244_extra_usage_full_weekly.sql`` (grant = the weekly limit, not half) and
+``245_offer_campaigns.sql`` (yearly_campaign_price). Anything that
 turns on locking or the FIFO allocation must be re-verified against those
 files before it is believed. grant_plan / revoke_plan_grant stay in each
 suite's own fake (each models its own slice of them).
@@ -63,6 +65,30 @@ def launch_yearly(db: Any, plans: Optional[dict[str, tuple[Optional[str], Option
                 row["yearly_offer_price_sar"] = offer_sar
 
 
+def open_campaign(
+    db: Any,
+    recipients: dict[str, str],
+    *,
+    slug: str = "new-year",
+    campaign_id: str = "new_year_2027",
+    title_ar: str = "عرض السنة الجديدة",
+    prices: Optional[dict[str, str]] = None,
+    starts_at: Optional[datetime] = None,
+    ends_at: Optional[datetime] = None,
+) -> dict:
+    """Seed a 245 campaign on the fake (245b/245c's INSERTs). Open now by default."""
+    now = _now()
+    c = {
+        "campaign_id": campaign_id, "title_ar": title_ar,
+        "starts_at": starts_at or now - timedelta(hours=1),
+        "ends_at": ends_at or now + timedelta(days=20),
+        "prices": prices or {"pro": "690.90", "pro_plus": "1190.90", "max": "1690.90"},
+        "recipients": dict(recipients),
+    }
+    db.offer_campaigns[slug] = c
+    return c
+
+
 class YearlyModel:
     """Mixin for the suites' FakeSupabase. Call ``_init_yearly_model()`` in
     ``__init__`` and route ``rpc`` through ``yearly_rpc`` before the promo
@@ -73,6 +99,10 @@ class YearlyModel:
         self.extra_spend: list[dict] = []
         # Names in here raise, like a missing function / a dropped connection.
         self.yearly_rpc_fail: set[str] = set()
+        # 245 — offer campaigns by slug: {"campaign_id", "title_ar",
+        # "starts_at", "ends_at", "prices": {plan: "690.90"},
+        # "recipients": {user_id: plan}}. Seed with ``open_campaign(db, …)``.
+        self.offer_campaigns: dict[str, dict] = {}
 
     # ── 239 ──────────────────────────────────────────────────────────────
     def _y_plan(self, plan_id: Any) -> Optional[dict]:
@@ -112,6 +142,46 @@ class YearlyModel:
             "refund_policy": ("full_30d" if offer and self._yearly_full_refund_available(user_id)
                               else None),
         }]
+
+    # ── 245 ──────────────────────────────────────────────────────────────
+    def _yearly_campaign_price(self, user_id: Any, plan_id: Any, slug: Any) -> list[dict]:
+        """yearly_campaign_price — always ONE row with a status."""
+        def answer(status: str, c: Optional[dict] = None, **price: Any) -> list[dict]:
+            return [{
+                "price_sar": price.get("price_sar"), "list_sar": price.get("list_sar"),
+                "offer": bool(price.get("offer", False)), "refund_policy": price.get("refund_policy"),
+                "campaign_id": (c or {}).get("campaign_id"), "title_ar": (c or {}).get("title_ar"),
+                "status": status,
+            }]
+        c = self.offer_campaigns.get(slug)
+        if c is None:
+            return answer("not_found")
+        plan = self._y_plan(plan_id)
+        if not plan or plan.get("yearly_price_sar") is None:
+            return answer("not_on_sale", c)
+        now = _now()
+        if now < c["starts_at"]:
+            return answer("not_started", c)
+        if now >= c["ends_at"]:
+            return answer("ended", c)
+        if user_id not in c["recipients"]:
+            return answer("not_recipient", c)
+        price = c["prices"].get(plan_id)
+        if c["recipients"][user_id] != plan_id or price is None:
+            return answer("wrong_plan", c)
+        used = any(
+            t.get("user_id") == user_id and t.get("offer_campaign_id") == c["campaign_id"]
+            and t.get("status") in ("paid", "refunded")
+            for t in self.tables["payment_transactions"]
+        )
+        if used or not self._yearly_offer_available(user_id, plan_id):
+            return answer("used", c)
+        list_sar = plan["yearly_price_sar"]
+        return answer(
+            "ok", c,
+            price_sar=f"{min(float(price), float(list_sar)):.2f}", list_sar=list_sar, offer=True,
+            refund_policy="full_30d" if self._yearly_full_refund_available(user_id) else None,
+        )
 
     # ── 240 ──────────────────────────────────────────────────────────────
     def extra_balances(self, user_id: Any) -> list[dict]:
@@ -173,7 +243,8 @@ class YearlyModel:
         weekly = plan.get("points_weekly")
         if weekly is None:
             return 0.0
-        amount = float(math.floor(float(weekly) / 2.0))
+        # 244: the weekly limit itself (240 granted half).
+        amount = float(math.floor(float(weekly)))
         if amount <= 0:
             return 0.0
         now = _now()
@@ -205,11 +276,15 @@ class YearlyModel:
         handled = {
             "yearly_offer_available", "yearly_full_refund_available", "yearly_checkout_price",
             "extra_usage_state", "grant_extra_usage_for_payment", "void_extra_usage_for_payment",
+            "yearly_campaign_price",
         }
         if name not in handled:
             return NOT_MINE
         if name in self.yearly_rpc_fail:
             raise RuntimeError(f"simulated {name} failure")
+        if name == "yearly_campaign_price":
+            return self._yearly_campaign_price(
+                params.get("p_user_id"), params.get("p_plan_id"), params.get("p_slug"))
         if name == "yearly_offer_available":
             return self._yearly_offer_available(params.get("p_user_id"), params.get("p_plan_id"))
         if name == "yearly_full_refund_available":

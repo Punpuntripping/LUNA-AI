@@ -7,6 +7,7 @@ import {
   ANNOUNCEMENT_PROSE_CLASS,
   AnnouncementNewPill,
   AnnouncementNote,
+  AnnouncementPrice,
   AnnouncementProse,
   AnnouncementTile,
   formatAnnouncementDate,
@@ -107,12 +108,13 @@ export function MessagesPage() {
 
 /**
  * One message on /messages — design ب «المسار»: the message's small icon (its
- * subject's glyph, or the generic bell), «جديد» + date, the title, the prose,
- * the actions as compact tiles (side by side from `sm`) and the note. Only a
- * fresh message gets the green first tile; an older one stays quiet.
+ * subject's glyph, or the generic bell), «جديد» + date, the title, the price
+ * headline (only when the body has one), the prose, the actions as compact
+ * tiles (side by side from `sm`) and the note. Only a fresh message gets the
+ * green first tile; an older one stays quiet.
  */
 function AnnouncementRow({ item, fresh }: { item: Announcement; fresh: boolean }) {
-  const { lead, actions, note } = splitAnnouncementBody(item);
+  const { lead, actions, note, price } = splitAnnouncementBody(item);
   const art = announcementArt(item);
 
   return (
@@ -142,6 +144,8 @@ function AnnouncementRow({ item, fresh }: { item: Announcement; fresh: boolean }
           </h2>
         </div>
       </div>
+
+      {price && <AnnouncementPrice price={price} size="row" className="mt-2.5" />}
 
       <AnnouncementProse markdown={lead} className={cn("mt-4", ANNOUNCEMENT_PROSE_CLASS)} />
 

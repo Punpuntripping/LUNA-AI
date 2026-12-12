@@ -92,6 +92,8 @@ import { parseRefusal, type LibraryRefusal } from "@/lib/library/full-content";
 // Pure string predicate — the same shape test the `/blog/[slug]` dispatcher
 // uses, so the client and the router can never disagree about what a key is.
 import { isLegacyTokenShape } from "@/lib/blog/slug";
+// Pure — the checkout body is built (and unit-tested) beside the yearly view.
+import { checkoutRequestBody } from "@/lib/pricing";
 
 interface ApiErrorNested {
   code: string;
@@ -1305,13 +1307,21 @@ export const paymentsApi = {
    * `yearly_checkout_price`. Monthly sends `{plan_id}` exactly as before. A
    * running yearly term refuses anything but a higher yearly plan with 409
    * `PAYMENT_YEARLY_ACTIVE` (Arabic detail).
+   *
+   * `offer` (new_year_offer.md §2) is the slug of a message-only yearly offer
+   * from `/pay/{plan}?term=yearly&offer=…`. It only ASKS: the server checks the
+   * user, plan and dates and answers in `offer_campaign`. Sent only with a
+   * yearly term; without one the body is byte-identical to before
+   * (`checkoutRequestBody`).
    */
-  checkout: (planId: string, billingTerm: BillingTerm = "standard") =>
+  checkout: (
+    planId: string,
+    billingTerm: BillingTerm = "standard",
+    offer: string | null = null,
+  ) =>
     api.post<PaymentCheckoutResponse>(
       "/payments/checkout",
-      billingTerm === "yearly"
-        ? { plan_id: planId, billing_term: "yearly" }
-        : { plan_id: planId },
+      checkoutRequestBody(planId, billingTerm, offer),
     ),
 
   /**

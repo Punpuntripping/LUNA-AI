@@ -41,7 +41,7 @@ from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.services import payment_service as ps
 from backend.app.services import subscription_service as ss
 from backend.tests.promo_ladder_model import NOT_MINE, PromoLadderModel
-from backend.tests.yearly_model import YearlyModel, launch_yearly
+from backend.tests.yearly_model import YearlyModel, launch_yearly, open_campaign
 from shared.config import get_settings
 
 USER = "11111111-1111-1111-1111-111111111111"
@@ -4067,7 +4067,8 @@ def test_a_yearly_purchase_grants_365_days_and_extra_usage_but_no_seat(keys, mon
     assert s["billing_term"] == "yearly"
     assert ps._parse_ts(s["expires_at"]) > _now() + timedelta(days=364)
     grants = db.extra_usage_grants
-    assert [(g["points"], g["payment_id"]) for g in grants] == [(50.0, quote["payment_id"])]
+    # 244: the weekly limit itself (pro 100), not half of it.
+    assert [(g["points"], g["payment_id"]) for g in grants] == [(100.0, quote["payment_id"])]
 
     # The webhook arrives too — one grant, still.
     run(ps.handle_webhook_event(db, _event(quote["payment_id"])))
@@ -4096,7 +4097,7 @@ def test_a_standard_purchase_never_asks_for_extra_usage(keys, monkeypatch):
 
 
 def test_a_yearly_upgrade_tops_the_balance_up_to_the_new_plan(keys, monkeypatch):
-    """Pro yearly (50, 20 spent → 30 left) → Max yearly grants 220 → 250."""
+    """Pro yearly (100, 20 spent → 80 left) → Max yearly grants 420 → 500 (244)."""
     db = FakeSupabase(sub("free"))
     launch_yearly(db)
     first = yearly_checkout(db, "pro")
@@ -4111,9 +4112,9 @@ def test_a_yearly_upgrade_tops_the_balance_up_to_the_new_plan(keys, monkeypatch)
     assert run(ps.verify_payment(db, USER, MOYASAR_ID))["granted"] is True
     # The re-derivation priced the yearly row from yearly_checkout_price.
     assert "yearly_checkout_price" in [n for n, _ in db.rpc_params]
-    assert [g["points"] for g in db.extra_usage_grants] == [50.0, 220.0]
+    assert [g["points"] for g in db.extra_usage_grants] == [100.0, 420.0]
     state = db._extra_usage_state(USER)[0]
-    assert state["remaining_points"] == 250.0
+    assert state["remaining_points"] == 500.0
 
 
 def test_a_yearly_credit_no_longer_owed_is_held(keys, monkeypatch):
@@ -4324,7 +4325,7 @@ def test_yearly_state_is_empty_while_dark(keys):
     db = FakeSupabase(sub("free"))
     state = run(ps.yearly_state(db, USER))
     assert state == {"plans": {}, "full_refund_available": True,
-                     "extra_points": {"pro": 50, "pro_plus": 125, "max": 250}}
+                     "extra_points": {"pro": 100, "pro_plus": 250, "max": 500}}
 
 
 def test_yearly_state_quotes_per_person(keys):
@@ -4372,6 +4373,189 @@ def test_the_yearly_routes_are_wired_uncached_and_static(keys, monkeypatch):
     old_app = run(api.checkout(CheckoutRequest(plan_id="max"), _Resp(),
                                current_user=user, supabase=db))
     assert old_app["billing_term"] == "standard" and old_app["amount_sar"] == "219.90"
+    assert old_app["offer_campaign"] is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# «عرض السنة الجديدة» — message-only yearly offer campaigns (migration 245,
+# .claude/plans/new_year_offer.md §2). The SQL rule is the MODEL's
+# _yearly_campaign_price; these pin the PYTHON side of the checkout.
+# ═══════════════════════════════════════════════════════════════════════════
+
+TITLE_NY = "عرض السنة الجديدة"
+
+
+def campaign_checkout(db, plan_id="pro", user_id=USER, offer="new-year", term="yearly"):
+    return run(ps.create_checkout(db, user_id, plan_id, billing_term=term, offer=offer))
+
+
+def test_a_recipient_pays_the_campaign_price_and_the_row_names_the_campaign(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    result = campaign_checkout(db, "pro")
+
+    assert result["amount_sar"] == "690.90" and result["amount_halalas"] == 69090
+    assert result["offer_campaign"] == {"status": "ok", "title_ar": TITLE_NY}
+    # It IS the first-year offer: list struck, renews at list, 30-day full refund.
+    assert result["yearly"] == {"offer": True, "list_sar": "990.90", "renews_sar": "990.90",
+                                "refund_policy": "full_30d"}
+    assert TITLE_NY in result["description"] and "(اشتراك سنوي)" in result["description"]
+    row = db.tables["payment_transactions"][-1]
+    assert (row["offer_campaign_id"], row["yearly_offer"], row["refund_policy"], row["term_days"]) == (
+        "new_year_2027", True, "full_30d", 365)
+    # ONE read priced it: the campaign's — the ordinary yearly read was not needed.
+    asked = [n for n, _ in db.rpc_params]
+    assert "yearly_campaign_price" in asked and "yearly_checkout_price" not in asked
+    audit = db.tables["audit_logs"][-1]["metadata"]
+    assert audit["offer_campaign_id"] == "new_year_2027" and audit["offer_campaign_status"] == "ok"
+
+
+@pytest.mark.parametrize("plan_id, expected", [
+    ("pro_plus", "1190.90"),
+    ("max", "1690.90"),
+])
+def test_each_recipient_gets_the_price_of_the_plan_in_their_message(keys, plan_id, expected):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: plan_id})
+    result = campaign_checkout(db, plan_id)
+    assert result["amount_sar"] == expected
+    assert result["offer_campaign"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("case, plan_id, status, amount", [
+    ("not_recipient", "pro", "not_recipient", "790.90"),   # a forwarded link
+    ("wrong_plan", "max", "wrong_plan", "1790.90"),        # a pro recipient asking max
+    ("ended", "pro", "ended", "790.90"),
+    ("not_started", "pro", "not_started", "790.90"),
+    ("unknown_slug", "pro", "not_found", "790.90"),
+    ("offer_used", "pro", "used", "990.90"),               # refunded offer = used (239)
+])
+def test_when_the_campaign_does_not_apply_the_sale_is_the_ordinary_yearly_one(
+    keys, case, plan_id, status, amount
+):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    now = _now()
+    recipients = {OTHER_USER: "pro"} if case == "not_recipient" else {USER: "pro"}
+    window = {}
+    if case == "ended":
+        window = {"starts_at": now - timedelta(days=10), "ends_at": now - timedelta(minutes=1)}
+    elif case == "not_started":
+        window = {"starts_at": now + timedelta(hours=1), "ends_at": now + timedelta(days=10)}
+    open_campaign(db, recipients, **window)
+    if case == "offer_used":
+        yearly_paid_row(db, "pro", status="refunded")
+    offer = "something-else" if case == "unknown_slug" else "new-year"
+
+    result = campaign_checkout(db, plan_id, offer=offer)
+    assert result["amount_sar"] == amount
+    assert result["offer_campaign"]["status"] == status
+    if status != "not_found":
+        assert result["offer_campaign"]["title_ar"] == TITLE_NY
+    row = db.tables["payment_transactions"][-1]
+    assert "offer_campaign_id" not in row
+    assert TITLE_NY not in result["description"]
+    # Priced by the ordinary yearly read after the campaign said no.
+    assert "yearly_checkout_price" in [n for n, _ in db.rpc_params]
+
+
+def test_offer_is_ignored_on_a_standard_checkout(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    result = campaign_checkout(db, "pro", term=None)
+    assert result["amount_sar"] == "94.90" and result["billing_term"] == "standard"
+    assert result["offer_campaign"] is None
+    assert "yearly_campaign_price" not in [n for n, _ in db.rpc_params]
+    assert "offer_campaign_id" not in db.tables["payment_transactions"][-1]
+
+
+@pytest.mark.parametrize("offer", [None, "", "NEW YEAR!", "x" * 40, "../pay"])
+def test_no_or_a_malformed_offer_is_the_ordinary_yearly_checkout(keys, offer):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    result = campaign_checkout(db, "pro", offer=offer)
+    assert result["amount_sar"] == "790.90"
+    assert result["offer_campaign"] is None
+    assert "yearly_campaign_price" not in [n for n, _ in db.rpc_params]
+
+
+def test_the_slug_is_read_case_and_space_insensitively(keys):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    assert campaign_checkout(db, "pro", offer="  New-Year ")["amount_sar"] == "690.90"
+
+
+def test_a_campaign_read_failure_is_a_503_and_writes_nothing(keys):
+    """Fail-closed: a recipient who opened the message's link is never silently
+    charged the ordinary price."""
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    db.yearly_rpc_fail.add("yearly_campaign_price")
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="yearly", offer="new-year"))
+    assert err.status_code == 503 and err.code == ErrorCode.PAYMENT_PRICING_UNAVAILABLE
+    assert db.tables["payment_transactions"] == []
+
+
+def test_a_monthly_subscriber_is_credited_on_the_campaign_price(keys):
+    """243's month → year credit applies to the campaign price like any yearly
+    sale: max bought at 160, 15 days left → 1690.90 − 80."""
+    db = FakeSupabase(sub("max", source="payment", days_left=15))
+    launch_yearly(db)
+    paid_row(db, "max", "160.00")
+    open_campaign(db, {USER: "max"})
+    result = campaign_checkout(db, "max")
+    assert result["credit_sar"] == "80.00"
+    assert result["amount_sar"] == "1610.90"
+    assert result["offer_campaign"]["status"] == "ok"
+
+
+def test_a_campaign_sale_settles_at_its_price_grants_the_year_and_extra_usage(keys, monkeypatch):
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    quote = campaign_checkout(db, "pro")
+    db.calls.clear()
+    patch_fetch(monkeypatch, moyasar_payment(quote["payment_id"], amount=69090))
+
+    result = run(ps.verify_payment(db, USER, MOYASAR_ID))
+    assert result["granted"] is True and result["status"] == "paid"
+    s = db.tables["user_subscriptions"][0]
+    assert s["plan_id"] == "pro" and s["billing_term"] == "yearly"
+    assert ps._parse_ts(s["expires_at"]) > _now() + timedelta(days=364)
+    assert [g["points"] for g in db.extra_usage_grants] == [100.0]
+
+    # Bought: the link cannot sell a second year over the running one (239's
+    # yearly-active guard); the 'used' answer itself is pinned above.
+    err = _raises(ps.create_checkout(db, USER, "pro", billing_term="yearly", offer="new-year"))
+    assert err.status_code == 409 and err.code == ErrorCode.PAYMENT_YEARLY_ACTIVE
+    assert db._yearly_campaign_price(USER, "pro", "new-year")[0]["status"] == "used"
+
+
+def test_the_checkout_route_passes_offer_through(keys, monkeypatch):
+    from backend.app.api import payments as api
+    from backend.app.models.requests import CheckoutRequest
+
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    open_campaign(db, {USER: "pro"})
+    monkeypatch.setattr(api, "get_user_id", lambda _sb, _auth: USER)
+
+    class _Resp:
+        def __init__(self):
+            self.headers: dict = {}
+
+    user = type("U", (), {"auth_id": "auth-1"})()
+    out = run(api.checkout(CheckoutRequest(plan_id="pro", billing_term="yearly", offer="new-year"),
+                           _Resp(), current_user=user, supabase=db))
+    assert out["amount_sar"] == "690.90" and out["offer_campaign"]["status"] == "ok"
+    with pytest.raises(Exception):
+        CheckoutRequest(plan_id="pro", billing_term="yearly", offer="x" * 33)
 
 
 # ── the test-account allowlist (YEARLY_ENABLED / YEARLY_USERS) ─────────────────

@@ -1,5 +1,6 @@
 import type {
   EarlyAdopterCampaign,
+  PaymentCheckoutBody,
   PaymentCheckoutResponse,
   PaymentHistoryItem,
   YearlyPlanQuote,
@@ -156,7 +157,8 @@ export interface YearlyPricing {
   offerSar: string;
   /**
    * «الاستخدام الإضافي» granted with a NEW yearly subscription: the plan's
-   * weekly points ÷ 2, valid one year. Renewals grant nothing.
+   * full weekly points (owner 2026-12-12; was half), valid one year. Renewals
+   * grant nothing. Display only — the grant itself is the server's.
    */
   extraPoints: number;
 }
@@ -194,7 +196,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     highlighted: true,
     // Migration 239's launch switch. Same rule as `price`: a price migration
     // and this block move as one.
-    yearly: { listSar: "990.90", offerSar: "790.90", extraPoints: 50 },
+    yearly: { listSar: "990.90", offerSar: "790.90", extraPoints: 100 },
     features: [
       "100 نقطة استخدام أسبوعياً",
       "20 نقطة لكل جلسة (5 ساعات)",
@@ -216,7 +218,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
-    yearly: { listSar: "1490.90", offerSar: "1290.90", extraPoints: 125 },
+    yearly: { listSar: "1490.90", offerSar: "1290.90", extraPoints: 250 },
     // Same lines as pro, in the same order. Its library-unlock allowance
     // (500) and its single parallel run are deliberately NOT bullets: no other
     // card states either (max states parallel runs only because it has more
@@ -241,7 +243,7 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
-    yearly: { listSar: "1990.90", offerSar: "1790.90", extraPoints: 250 },
+    yearly: { listSar: "1990.90", offerSar: "1790.90", extraPoints: 500 },
     features: [
       "500 نقطة استخدام أسبوعياً",
       "100 نقطة لكل جلسة (5 ساعات)",
@@ -761,6 +763,40 @@ export function checkoutPath(
   return term === "yearly" ? `/pay/${planId}?term=yearly` : `/pay/${planId}`;
 }
 
+/** A message-only offer's slug: letters, digits, `-`, `_`, at most 32 (the backend's cap). */
+const OFFER_SLUG = /^[A-Za-z0-9_-]{1,32}$/;
+
+/**
+ * `?offer=<slug>` from a message's link (new_year_offer.md §2) → the slug, or
+ * null when absent or not slug-shaped. It only ASKS for the offer: the server
+ * decides whether this user, plan and date get it.
+ */
+export function offerSlugFromSearch(search: string): string | null {
+  try {
+    const offer = new URLSearchParams(search).get("offer");
+    return offer !== null && OFFER_SLUG.test(offer) ? offer : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `POST /payments/checkout` body — a plan, a term and (yearly only) an
+ * offer slug; never an amount. An ordinary checkout is byte-identical to
+ * before: monthly `{plan_id}`, yearly `{plan_id, billing_term}`. `offer` is
+ * appended only to a yearly body; on a monthly one it is dropped.
+ */
+export function checkoutRequestBody(
+  planId: string,
+  billingTerm: "standard" | "yearly" = "standard",
+  offer: string | null = null,
+): PaymentCheckoutBody {
+  if (billingTerm !== "yearly") return { plan_id: planId };
+  return offer
+    ? { plan_id: planId, billing_term: "yearly", offer }
+    : { plan_id: planId, billing_term: "yearly" };
+}
+
 /** A wire amount («790.90» or 790.9) → a finite positive number, or null. */
 function positiveMoney(value: unknown): number | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
@@ -911,7 +947,7 @@ export function resolveYearlyPricing(
 
 /**
  * The yearly card's extra bullet (§4):
- * «+ 50 نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو
+ * «+ 100 نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو
  * الحدّ الأسبوعي». The leading «+» is a neutral at the START of an RTL line, so
  * it stays on the reading side (unlike «بلس» inside a name — see `nameAr`).
  */
@@ -985,6 +1021,73 @@ export function yearlyCheckoutView(
     headerNote: offer ? `${YEARLY_LABEL} · سعر العرض للسنة الأولى` : YEARLY_LABEL,
     termLine: `فترة الاشتراك سنة (${termDays} يوماً)`,
     renewLine: `يتجدد تلقائياً بعد سنة بـ ${renewsSar} ريال`,
+  };
+}
+
+/**
+ * What a message-only yearly offer («عرض السنة الجديدة», new_year_offer.md §2 +
+ * §3.3) changes on `/pay`. Either the two offer lines are renamed, or a note
+ * explains why the ordinary yearly price is on screen — never both. Nothing
+ * else on the page moves (the ⚠ CONSENT LAYOUT included), and no date is ever
+ * shown.
+ */
+export interface OfferCampaignView {
+  /** `ok`: «اشتراك سنوي · عرض السنة الجديدة» — replaces the yearly header note. */
+  headerNote: string | null;
+  /** `ok`: «سعر عرض السنة الجديدة» — replaces «سعر العرض للسنة الأولى». */
+  offerPriceLabel: string | null;
+  /** Refused: the neutral note above the order summary. */
+  notice: string | null;
+}
+
+/** The refused-offer note when the offer has ended. */
+export function offerEndedNotice(titleAr: string | null): string {
+  return titleAr
+    ? `انتهى ${titleAr}، وهذا سعر الاشتراك السنوي المتاح لك الآن.`
+    : "انتهى هذا العرض، وهذا سعر الاشتراك السنوي المتاح لك الآن.";
+}
+
+/** The refused-offer note for every other reason (not a recipient, another plan, used …). */
+export const OFFER_NOT_AVAILABLE_NOTICE =
+  "هذا العرض غير متاح لحسابك، وهذا سعر الاشتراك السنوي المتاح لك.";
+
+/**
+ * `offer_campaign` on a checkout row → what `/pay` changes, or null for "the
+ * page exactly as without an offer": no `offer_campaign` (none was asked, an
+ * older backend), a malformed one, or a row that is not yearly at all (the
+ * page refuses that row anyway).
+ *
+ * `ok` renames the offer lines only while the row really IS priced as an offer
+ * (`yearlyCheckoutView(...).offer`) and the campaign has a name; otherwise the
+ * page keeps its ordinary first-year wording.
+ */
+export function offerCampaignView(
+  session: PaymentCheckoutResponse | null | undefined,
+): OfferCampaignView | null {
+  const campaign = session?.offer_campaign;
+  if (!campaign || typeof campaign !== "object") return null;
+  const status: unknown = campaign.status;
+  if (typeof status !== "string" || status === "") return null;
+  const yearly = yearlyCheckoutView(session);
+  if (!yearly) return null;
+
+  const title =
+    typeof campaign.title_ar === "string" && campaign.title_ar.trim()
+      ? campaign.title_ar.trim()
+      : null;
+
+  if (status === "ok") {
+    if (!yearly.offer || !title) return null;
+    return {
+      headerNote: `${YEARLY_LABEL} · ${title}`,
+      offerPriceLabel: `سعر ${title}`,
+      notice: null,
+    };
+  }
+  return {
+    headerNote: null,
+    offerPriceLabel: null,
+    notice: status === "ended" ? offerEndedNotice(title) : OFFER_NOT_AVAILABLE_NOTICE,
   };
 }
 

@@ -173,6 +173,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid as uuid_module
 from datetime import datetime, timedelta, timezone
@@ -302,9 +303,22 @@ REFUND_POLICY_FULL_30D = "full_30d"
 FULL_REFUND_WINDOW = timedelta(days=30)
 YEARLY_REFUND_WINDOW = timedelta(days=7)
 # Shown on GET /payments/yearly when the catalog cannot be read. The truth is
-# 240's floor(plans.points_weekly / 2), read live below; this is only the
-# display fallback and never grants anything.
-EXTRA_POINTS_FALLBACK: dict[str, int] = {"pro": 50, "pro_plus": 125, "max": 250}
+# 244's floor(plans.points_weekly) — the weekly limit itself (owner 2026-12-12;
+# was weekly ÷ 2 in 240) — read live below; this is only the display fallback
+# and never grants anything.
+EXTRA_POINTS_FALLBACK: dict[str, int] = {"pro": 100, "pro_plus": 250, "max": 500}
+
+# ── Message-only yearly offer campaigns (new_year_offer.md, migration 245) ───
+# ``?offer=<slug>`` on /pay asks ``yearly_campaign_price`` for the campaign
+# price; the server grants it only to a recipient, for the plan in their
+# message, inside the window, while their first-year offer is unused. Every
+# other answer prices the sale the ordinary yearly way and the page says why.
+OFFER_SLUG_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+OFFER_CAMPAIGN_OK = "ok"
+OFFER_CAMPAIGN_STATUSES = frozenset({
+    OFFER_CAMPAIGN_OK, "not_found", "not_on_sale", "not_started", "ended",
+    "not_recipient", "wrong_plan", "used",
+})
 
 # ── Upgrade-credit integrity (security review 2026-08-07, H-4) ───────────────
 #
@@ -1258,6 +1272,91 @@ def _yearly_checkout_price(
     }
 
 
+def normalize_offer_slug(offer: Optional[str]) -> Optional[str]:
+    """The ``?offer=`` slug as the campaign table spells it, or None.
+
+    A malformed value is not an error (a hand-edited link must not break the
+    checkout): it simply names no campaign and the sale is the ordinary one."""
+    if not isinstance(offer, str):
+        return None
+    slug = offer.strip().lower()
+    return slug if OFFER_SLUG_RE.match(slug) else None
+
+
+def _yearly_campaign_price(
+    supabase: SupabaseClient,
+    user_id: Optional[str],
+    plan_id: Optional[str],
+    slug: str,
+) -> Optional[dict]:
+    """``yearly_campaign_price(user, plan, slug)`` (245) →
+    ``{"status": str, "title_ar": str | None, "campaign_id": str | None,
+    "quote": dict | None}``, or None when yearly is not sold to this user /
+    plan at all (the same gate as ``_yearly_checkout_price``). Sync — call
+    through ``run_db``.
+
+    ``quote`` is set only for status "ok" and has ``_yearly_checkout_price``'s
+    shape (offer is always true: a campaign sale IS the first-year offer).
+
+    FAIL-CLOSED like the other price reads: an RPC error or an unusable "ok"
+    row raises ``PricingUnavailable`` (checkout answers 503) — a recipient who
+    opened the message's link is never silently charged the ordinary price.
+    """
+    if not plan_id or str(plan_id) not in YEARLY_PLAN_IDS:
+        return None
+    if not yearly_sale_enabled(user_id):
+        return None
+    try:
+        res = supabase.rpc(
+            "yearly_campaign_price",
+            {
+                "p_user_id": str(user_id) if user_id else None,
+                "p_plan_id": str(plan_id),
+                "p_slug": slug,
+            },
+        ).execute()
+        data = getattr(res, "data", None)
+    except Exception as exc:  # noqa: BLE001 — includes 245 not being applied
+        raise PricingUnavailable(f"yearly_campaign_price failed: {exc}") from exc
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not isinstance(data, dict):
+        raise PricingUnavailable(f"yearly_campaign_price returned {data!r}")
+    status = data.get("status")
+    if status not in OFFER_CAMPAIGN_STATUSES:
+        raise PricingUnavailable(f"yearly_campaign_price: unknown status in {data!r}")
+    title = data.get("title_ar") or None
+    out: dict = {
+        "status": status,
+        "title_ar": str(title) if title else None,
+        "campaign_id": data.get("campaign_id") or None,
+        "quote": None,
+    }
+    if status != OFFER_CAMPAIGN_OK:
+        return out
+    price = _dec(data.get("price_sar"), default="0")
+    list_sar = _dec(data.get("list_sar"), default="0")
+    if (
+        data.get("price_sar") is None
+        or data.get("list_sar") is None
+        or not out["campaign_id"]
+        or price < MIN_CHARGE_SAR
+        or list_sar < price
+        or data.get("offer") is not True
+    ):
+        raise PricingUnavailable(f"yearly_campaign_price: unusable ok row {data!r}")
+    policy = data.get("refund_policy") or None
+    if policy not in (None, REFUND_POLICY_FULL_30D):
+        raise PricingUnavailable(f"yearly_campaign_price: unknown refund_policy in {data!r}")
+    out["quote"] = {
+        "price_sar": q2(price),
+        "list_sar": q2(list_sar),
+        "offer": True,
+        "refund_policy": policy,
+    }
+    return out
+
+
 def _yearly_full_refund_available(
     supabase: SupabaseClient, user_id: str, exclude_payment_id: Optional[str] = None
 ) -> bool:
@@ -1313,10 +1412,11 @@ def _needs_full_refund_check(row: Optional[dict]) -> bool:
 
 
 def _extra_points_catalog(supabase: SupabaseClient) -> dict[str, int]:
-    """The extra usage a NEW yearly subscription grants per plan — 240's rule,
-    ``floor(plans.points_weekly / 2)`` (pro 50, pro_plus 125, max 250). Display
-    only (GET /payments/yearly); the grant itself is decided in SQL. Never
-    raises: an unreadable catalog shows the launch figures."""
+    """The extra usage a NEW yearly subscription grants per plan — 244's rule,
+    ``floor(plans.points_weekly)`` = the weekly limit (pro 100, pro_plus 250,
+    max 500; 240 granted half). Display only (GET /payments/yearly); the grant
+    itself is decided in SQL. Never raises: an unreadable catalog shows the
+    fallback figures."""
     try:
         res = (
             supabase.table("plans")
@@ -1334,7 +1434,7 @@ def _extra_points_catalog(supabase: SupabaseClient) -> dict[str, int]:
             continue
         weekly = _dec(r.get("points_weekly"), default="0")
         if weekly > 0:
-            out[str(r["plan_id"])] = int(weekly // 2)
+            out[str(r["plan_id"])] = int(weekly // 1)
     return {pid: out.get(pid, EXTRA_POINTS_FALLBACK[pid]) for pid in YEARLY_PLAN_IDS}
 
 
@@ -2584,6 +2684,7 @@ async def create_checkout(
     user_id: str,
     plan_id: str,
     billing_term: Optional[str] = None,
+    offer: Optional[str] = None,
 ) -> dict:
     """Price a purchase and open an ``initiated`` ledger row.
 
@@ -2606,6 +2707,13 @@ async def create_checkout(
     lower one (243, owner 2026-12-09): the year starts the day it is paid and
     the unused part of the month is credited (cash basis). Monthly → a lower
     monthly plan is still 409 PAYMENT_DOWNGRADE_BLOCKED (scheduled instead).
+
+    ``offer`` (245, new_year_offer.md §2) — the slug of a message-only yearly
+    offer campaign. With a yearly term it asks ``yearly_campaign_price``
+    FIRST: "ok" prices the sale at the campaign price, stamped on the row
+    (``offer_campaign_id``, ``yearly_offer`` = true); any other status prices
+    it the ordinary yearly way. Either way the response's ``offer_campaign``
+    says which, so the page can explain. Ignored on a standard checkout.
     """
     _secret, publishable = _require_keys()
     settings = get_settings()
@@ -2659,10 +2767,23 @@ async def create_checkout(
     #
     # YEARLY (239) is priced by its own ONE read and nothing else: the monthly
     # ladder, the intro offer and effective_plan_price are never asked.
+    #
+    # A CAMPAIGN (245) is asked first when the link carried ``offer``: its "ok"
+    # replaces the ordinary yearly quote; anything else leaves the ordinary
+    # quote in place and only travels to the response as ``offer_campaign``.
     yearly_quote: Optional[dict] = None
+    offer_slug = normalize_offer_slug(offer) if yearly else None
+    campaign: Optional[dict] = None
     try:
         if yearly:
-            yearly_quote = await run_db(_yearly_checkout_price, supabase, user_id, plan_id)
+            if offer_slug is not None:
+                campaign = await run_db(
+                    _yearly_campaign_price, supabase, user_id, plan_id, offer_slug
+                )
+            if campaign is not None and campaign["quote"] is not None:
+                yearly_quote = campaign["quote"]
+            else:
+                yearly_quote = await run_db(_yearly_checkout_price, supabase, user_id, plan_id)
             pricing = {"ladder_v2": False, "price_sar": None, "batch": None, "intro_group": None}
         else:
             pricing = await run_db(_checkout_price, supabase, user_id, plan_id)
@@ -2796,6 +2917,9 @@ async def create_checkout(
     description = f"ريحان — {plan_name}" + (" (ترقية)" if upgrade else "")
     if yearly:
         description += " (اشتراك سنوي)"
+    campaign_sale = bool(campaign and campaign["quote"] is not None)
+    if campaign_sale and campaign.get("title_ar"):
+        description += f" ({campaign['title_ar']})"
     if batch is not None:
         description += " (سعر العرض)"
     elif intro is not None:
@@ -2877,6 +3001,11 @@ async def create_checkout(
         payload["yearly_offer"] = bool(yearly_quote["offer"])
         if yearly_quote["refund_policy"]:
             payload["refund_policy"] = yearly_quote["refund_policy"]
+        # 245 — only a campaign sale names the column, so every other yearly
+        # INSERT is byte-identical to the pre-245 one. The row is the record of
+        # the campaign price (settlement keeps the quote: min(now, quoted)).
+        if campaign_sale:
+            payload["offer_campaign_id"] = campaign["campaign_id"]
         yearly_out = {
             "offer": bool(yearly_quote["offer"]),
             "list_sar": _money(yearly_quote["list_sar"]),
@@ -2945,6 +3074,11 @@ async def create_checkout(
             **({"billing_term": BILLING_TERM_YEARLY,
                 "yearly_offer": payload.get("yearly_offer"),
                 "refund_policy": payload.get("refund_policy")} if yearly else {}),
+            # 245: present only when the link asked for a campaign.
+            **({"offer_slug": offer_slug,
+                "offer_campaign_status": campaign["status"] if campaign else None,
+                "offer_campaign_id": payload.get("offer_campaign_id")}
+               if offer_slug is not None else {}),
         },
     )
 
@@ -3021,6 +3155,14 @@ async def create_checkout(
         "billing_term": term,
         "term_days": YEARLY_TERM_DAYS if yearly else plan.get("duration_days"),
         "yearly": yearly_out,
+        # 245 — ADDITIVE. Null unless a yearly checkout carried ``offer``. The
+        # status lets the page say why a campaign did not apply ("ended", "not
+        # for this account"); never an end date, a seat count or a campaign id.
+        "offer_campaign": (
+            {"status": campaign["status"], "title_ar": campaign.get("title_ar")}
+            if campaign is not None
+            else ({"status": "not_on_sale", "title_ar": None} if offer_slug is not None else None)
+        ),
     }
 
 

@@ -12,11 +12,12 @@ import {
   ANNOUNCEMENT_PROSE_CLASS,
   AnnouncementNewPill,
   AnnouncementNote,
+  AnnouncementPrice,
   AnnouncementProse,
   AnnouncementTile,
   formatAnnouncementDate,
 } from "@/components/announcements/AnnouncementBody";
-import { AnnouncementIcon, ComprehensiveSearchArt } from "@/components/announcements/AnnouncementArt";
+import { AnnouncementDrawing, AnnouncementIcon } from "@/components/announcements/AnnouncementArt";
 import {
   announcementArt,
   splitAnnouncementBody,
@@ -108,7 +109,8 @@ export function AnnouncementPopup() {
 /**
  * Design ب «المسار»: a dotted plate on top — the message's drawing when it has
  * one (`announcementArt`), otherwise the generic icon — then «جديد» + date, the
- * title, the prose, the actions as tiles, and the note centred under them.
+ * title, the price headline (only when the body has one), the prose, the
+ * actions as tiles, and the note centred under them.
  */
 function AnnouncementPopupBody({
   item,
@@ -117,7 +119,7 @@ function AnnouncementPopupBody({
   item: Announcement;
   onNavigate: () => void;
 }) {
-  const { lead, actions, note } = splitAnnouncementBody(item);
+  const { lead, actions, note, price } = splitAnnouncementBody(item);
   const art = announcementArt(item);
   const sideBySide = actions.length > 1;
 
@@ -133,8 +135,8 @@ function AnnouncementPopupBody({
           aria-hidden
           className="absolute inset-0 bg-[radial-gradient(var(--border-strong)_1px,transparent_1px)] opacity-70 [background-size:16px_16px] [mask-image:radial-gradient(ellipse_at_center,black_35%,transparent_80%)]"
         />
-        {art === "comprehensive-search" ? (
-          <ComprehensiveSearchArt className="relative mx-auto h-auto w-full max-w-[400px]" />
+        {art ? (
+          <AnnouncementDrawing art={art} className="relative mx-auto h-auto w-full max-w-[400px]" />
         ) : (
           <span className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-card shadow-sm">
             <AnnouncementIcon art={art} muted={false} className="h-6 w-6" />
@@ -149,9 +151,17 @@ function AnnouncementPopupBody({
             {formatAnnouncementDate(item.published_at)}
           </DialogDescription>
         </div>
-        <DialogTitle className="mt-2.5 text-[22px] font-bold leading-[1.55] tracking-normal text-foreground [text-wrap:balance]">
+        {/* With a price headline the price leads, so the title steps down. */}
+        <DialogTitle
+          className={cn(
+            "mt-2.5 font-bold leading-[1.55] tracking-normal text-foreground [text-wrap:balance]",
+            price ? "text-[17px]" : "text-[22px]",
+          )}
+        >
           {item.title}
         </DialogTitle>
+
+        {price && <AnnouncementPrice price={price} size="popup" className="mt-2.5" />}
 
         <AnnouncementProse
           markdown={lead}

@@ -11,6 +11,7 @@ export type { User, AuthTokens, AuthResponse } from "@/lib/contracts";
 // re-exports its names in place. These are the ones this file uses itself.
 import type {
   BillingTerm,
+  CheckoutOfferCampaign,
   ConversationSummary,
   DemoKey,
   ManagedBy,
@@ -1014,6 +1015,8 @@ export type {
 
 /** `standard` | `yearly` — shared with the app (`lib/contracts/payments.ts`). */
 export type { BillingTerm } from "@/lib/contracts";
+/** A message-only yearly offer's verdict on a checkout (`lib/contracts/payments.ts`). */
+export type { CheckoutOfferCampaign, OfferCampaignStatus } from "@/lib/contracts";
 
 /**
  * `payment_transactions.status`. `initiated` is the row before the browser form
@@ -1120,6 +1123,25 @@ export interface PaymentCheckoutResponse {
   term_days?: number | null;
   /** Set on a yearly row, null otherwise. */
   yearly?: CheckoutYearly | null;
+  /**
+   * The message-only yearly offer's verdict (new_year_offer.md §2) — set only
+   * when the checkout carried `offer`. ADDITIVE: null/absent = no offer was
+   * asked (or an older backend), and the page is exactly as before. `ok` = the
+   * row is priced at the campaign price (`yearly.offer` true).
+   */
+  offer_campaign?: CheckoutOfferCampaign | null;
+}
+
+/**
+ * `POST /payments/checkout` body. A plan, a term and (yearly only) the slug of
+ * a message-only offer — never an amount. `billing_term` / `offer` are sent
+ * only when set, so an ordinary checkout stays `{plan_id}`.
+ */
+export interface PaymentCheckoutBody {
+  plan_id: string;
+  billing_term?: "yearly";
+  /** The `?offer=` slug from the message's link; the server decides the price. */
+  offer?: string;
 }
 
 /**

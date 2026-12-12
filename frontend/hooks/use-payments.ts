@@ -75,12 +75,14 @@ export interface CheckoutRequest {
   planId: string;
   /** Absent = `standard`; `yearly` only from `/pay/{plan}?term=yearly`. */
   billingTerm?: BillingTerm;
+  /** A message-only yearly offer's slug (`?offer=`); yearly only, else ignored. */
+  offer?: string | null;
 }
 
 export function useCheckout() {
   return useMutation<PaymentCheckoutResponse, ApiClientError, CheckoutRequest>({
-    mutationFn: ({ planId, billingTerm }: CheckoutRequest) =>
-      paymentsApi.checkout(planId, billingTerm),
+    mutationFn: ({ planId, billingTerm, offer }: CheckoutRequest) =>
+      paymentsApi.checkout(planId, billingTerm, offer ?? null),
     // A checkout inserts a row — never retried automatically.
     retry: false,
   });

@@ -118,6 +118,125 @@ export function ComprehensiveSearchArt({ className }: { className?: string }) {
   );
 }
 
+/** The year drawing's own keyframes (namespaced like `DRAW_CSS`, and carried
+ *  by its own <style>: it is never on screen beside «البحث الشامل»'s). */
+const YEAR_CSS = `
+@keyframes rayhan-ann-year-draw { to { stroke-dashoffset: 0; } }
+@keyframes rayhan-ann-year-pop { to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .rayhan-ann-year-fill { opacity: 0; animation: rayhan-ann-year-pop .32s var(--ease-standard) forwards; }
+  .rayhan-ann-year-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: rayhan-ann-year-draw .9s var(--ease-emphasized) 1.25s forwards; }
+  .rayhan-ann-year-spark { opacity: 0; animation: rayhan-ann-year-pop .45s var(--ease-standard) 2s forwards; }
+  .rayhan-ann-year-late { animation-delay: 2.25s; }
+}`;
+
+/** The twelve month cells, first month on the right: x and fill-in delay (s). */
+const YEAR_MONTHS: readonly { x: number; delay: string }[] = Array.from({ length: 12 }, (_, i) => ({
+  x: 386 - 25 * i,
+  delay: `${(0.15 + i * 0.08).toFixed(2)}s`,
+}));
+
+/** The brace that closes under all twelve cells (x 111 → 405, point at 258). */
+const YEAR_BRACE =
+  "M405 84 C405 92 401 95 395 95 H266 C261 95 258 98 258 104 C258 98 255 95 250 95 H121 C115 95 111 92 111 84";
+
+/** A four-point sparkle centred on (cx, cy), `s` from centre to tip. */
+function sparkle(cx: number, cy: number, s: number): string {
+  const k = s * 0.24;
+  return (
+    `M${cx} ${cy - s} L${cx + k} ${cy - k} L${cx + s} ${cy} L${cx + k} ${cy + k} ` +
+    `L${cx} ${cy + s} L${cx - k} ${cy + k} L${cx - s} ${cy} L${cx - k} ${cy - k} Z`
+  );
+}
+
+/**
+ * A yearly offer (any `/pay/<plan>?term=yearly` message): twelve month cells
+ * fill in green one after another, right → left like the text; a mauve brace
+ * closes under all twelve (= one year); two sparkles pop at the left end. Same
+ * 440×132 frame and draw-in idiom as `ComprehensiveSearchArt`; static and fully
+ * drawn under reduced motion.
+ */
+export function YearlyOfferArt({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 440 132" fill="none" aria-hidden className={className}>
+      <style>{YEAR_CSS}</style>
+
+      {YEAR_MONTHS.map(({ x, delay }) => (
+        <g key={x}>
+          <rect x={x} y="40" width="19" height="34" rx="6" strokeWidth="1.25" className="fill-card stroke-border-strong" />
+          <g className="rayhan-ann-year-fill" style={{ animationDelay: delay }}>
+            <rect x={x} y="40" width="19" height="34" rx="6" className="fill-primary" />
+            <rect x={x + 4} y="46" width="11" height="3" rx="1.5" className="fill-primary-fg" opacity="0.55" />
+            <rect x={x + 4} y="53" width="7" height="3" rx="1.5" className="fill-primary-fg" opacity="0.3" />
+          </g>
+        </g>
+      ))}
+
+      <path
+        d={YEAR_BRACE}
+        pathLength={1}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        opacity="0.85"
+        className="rayhan-ann-year-draw stroke-file-ref-fg"
+      />
+
+      <g className="rayhan-ann-year-spark">
+        <path d={sparkle(80, 50, 10)} className="fill-file-ref-fg" opacity="0.85" />
+      </g>
+      <g className="rayhan-ann-year-spark rayhan-ann-year-late">
+        <path d={sparkle(62, 78, 6)} className="fill-primary" opacity="0.8" />
+      </g>
+    </svg>
+  );
+}
+
+/** The year at icon size: a 4×3 grid of months (the last one paler) and the
+ *  brace under it. `muted` = an already-read message. */
+function YearlyOfferGlyph({ muted, className }: { muted: boolean; className?: string }) {
+  const cells: { x: number; y: number; last: boolean }[] = [];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 4; col++) {
+      cells.push({ x: 33 - col * 9, y: 8 + row * 9, last: row === 2 && col === 3 });
+    }
+  }
+  return (
+    <svg viewBox="0 0 48 48" fill="none" aria-hidden className={className}>
+      {cells.map(({ x, y, last }) => (
+        <rect
+          key={`${x}-${y}`}
+          x={x}
+          y={y}
+          width="7"
+          height="7"
+          rx="2"
+          className={muted ? "fill-text-muted" : "fill-primary"}
+          opacity={last ? 0.45 : 0.9}
+        />
+      ))}
+      <path
+        d="M40 38 C40 41 38.5 42 36 42 H26 C24.5 42 24 43 24 44.5 C24 43 23.5 42 22 42 H12 C9.5 42 8 41 8 38"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        className={muted ? "stroke-text-subtle" : "stroke-file-ref-fg"}
+      />
+    </svg>
+  );
+}
+
+/**
+ * A message's big drawing (the popup's plate), for a message that has one —
+ * `announcementArt()` decides which.
+ */
+export function AnnouncementDrawing({ art, className }: { art: AnnouncementArt; className?: string }) {
+  switch (art) {
+    case "comprehensive-search":
+      return <ComprehensiveSearchArt className={className} />;
+    case "yearly-offer":
+      return <YearlyOfferArt className={className} />;
+  }
+}
+
 /** «البحث الشامل» at icon size: three threads running in from the right and
  *  ending in one small report. `muted` = an already-read message. */
 function ComprehensiveSearchGlyph({ muted, className }: { muted: boolean; className?: string }) {
@@ -150,6 +269,9 @@ export function AnnouncementIcon({
 }) {
   if (art === "comprehensive-search") {
     return <ComprehensiveSearchGlyph muted={muted} className={cn("h-9 w-9", className)} />;
+  }
+  if (art === "yearly-offer") {
+    return <YearlyOfferGlyph muted={muted} className={cn("h-9 w-9", className)} />;
   }
   return (
     <Bell

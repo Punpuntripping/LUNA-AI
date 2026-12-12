@@ -164,3 +164,120 @@ test("drawing OFF for every other message", () => {
   const buttonOnly = { ...FIRST, body_md: "نص", link_url: GUIDE };
   assert.equal(announcementArt(buttonOnly), null);
 });
+
+// --- «عرض السنة الجديدة» (.claude/plans/new_year_offer.md §4) ---------------
+
+const OFFER_LINK = "/pay/pro?term=yearly&offer=new-year";
+const OFFER_PARA =
+  "اشترك في الباقة الاحترافية سنة كاملة، يعني أقل من 58 ريال في الشهر، ومعها 100 نقطة استخدام إضافي تشتغل تلقائياً إذا خلصت حدودك.";
+const OFFER_NOTE = "العرض لفترة محدودة وسعره للسنة الأولى.";
+const REMINDER = "نذكّركم بـ«عرض السنة الجديدة»، وهو متاح لفترة محدودة.";
+
+/** Wave 1 as it will be inserted (§4.1). */
+const OFFER_BODY = [
+  "**690.90** ~~990.90~~",
+  "",
+  OFFER_PARA,
+  "",
+  `[احصل على العرض](${OFFER_LINK})`,
+  "",
+  OFFER_NOTE,
+].join("\n");
+
+test("the offer body: price headline pulled out, one paragraph, one tile, the note", () => {
+  const parts = splitAnnouncementBody(body(OFFER_BODY));
+  assert.deepEqual(parts.price, { now: "690.90", was: "990.90" });
+  assert.equal(parts.lead, OFFER_PARA);
+  assert.deepEqual(parts.actions, [{ label: "احصل على العرض", href: OFFER_LINK }]);
+  assert.equal(parts.note, OFFER_NOTE);
+});
+
+test("wave 2: the reminder line stays in the text, the price still leads", () => {
+  const md = ["**1,690.90** ~~1,990.90~~", "", REMINDER, OFFER_PARA, "", `[احصل على العرض](${OFFER_LINK})`].join("\n");
+  const parts = splitAnnouncementBody(body(md));
+  assert.deepEqual(parts.price, { now: "1,690.90", was: "1,990.90" });
+  assert.equal(parts.lead, `${REMINDER}\n${OFFER_PARA}`);
+});
+
+test("price line: thousands commas, no decimals, no grouping, whitespace around", () => {
+  const cases: [string, { now: string; was: string }][] = [
+    ["**1,190.90** ~~1,490.90~~", { now: "1,190.90", was: "1,490.90" }],
+    ["**690** ~~990~~", { now: "690", was: "990" }],
+    ["**1190.90** ~~1490.90~~", { now: "1190.90", was: "1490.90" }],
+    ["   **690.90**   ~~990.90~~  ", { now: "690.90", was: "990.90" }],
+    ["**690.90**\t~~990.90~~\r", { now: "690.90", was: "990.90" }],
+  ];
+  for (const [line, want] of cases) {
+    const parts = splitAnnouncementBody(body(`${line}\n${OFFER_PARA}`));
+    assert.deepEqual(parts.price, want, line);
+    assert.equal(parts.lead, OFFER_PARA, line);
+  }
+});
+
+test("price line: anything but the exact shape stays prose", () => {
+  const lines = [
+    "**690.90**",
+    "~~990.90~~ **690.90**",
+    "**690.90**~~990.90~~",
+    "**690.90** ~~990.90~~ ريال",
+    "السعر **690.90** ~~990.90~~",
+    "**690.9** ~~990.90~~",
+    "**1,69.90** ~~990.90~~",
+    // eslint-disable-next-line no-restricted-syntax -- input the parser must REJECT: Arabic-Indic digits are never a price
+    "**٦٩٠٫٩٠** ~~٩٩٠٫٩٠~~",
+    "*690.90* ~~990.90~~",
+    "**690.90** ~990.90~",
+    "**عرض** ~~990.90~~",
+  ];
+  for (const line of lines) {
+    const parts = splitAnnouncementBody(body(line));
+    assert.equal(parts.price, undefined, line);
+    assert.equal(parts.lead, line, line);
+  }
+});
+
+test("price line: only the first one; later ones stay in the text", () => {
+  const second = "**790.90** ~~990.90~~";
+  const parts = splitAnnouncementBody(body(["**690.90** ~~990.90~~", OFFER_PARA, second].join("\n")));
+  assert.deepEqual(parts.price, { now: "690.90", was: "990.90" });
+  assert.equal(parts.lead, `${OFFER_PARA}\n${second}`);
+});
+
+test("price line after the tiles (the note) is not a price", () => {
+  const line = "**690.90** ~~990.90~~";
+  const parts = splitAnnouncementBody(body([OFFER_PARA, `[احصل على العرض](${OFFER_LINK})`, line].join("\n")));
+  assert.equal(parts.price, undefined);
+  assert.equal(parts.note, line);
+});
+
+test("old messages have no price part", () => {
+  assert.equal("price" in splitAnnouncementBody(FIRST), false);
+  assert.equal("price" in splitAnnouncementBody(body(SHAMIL_BODY)), false);
+});
+
+test("yearly drawing for a body link to /pay/<plan> with term=yearly", () => {
+  assert.equal(announcementArt(body(OFFER_BODY)), "yearly-offer");
+  assert.equal(announcementArt(body("[اشترك](/pay/max?term=yearly)")), "yearly-offer");
+  assert.equal(announcementArt(body("[اشترك](/pay/pro_plus?offer=new-year&term=yearly)")), "yearly-offer");
+  assert.equal(announcementArt(body("[اشترك](/pay/pro/?term=yearly#x)")), "yearly-offer");
+  assert.equal(announcementArt(body("اشترك [من هنا](/pay/pro?term=yearly) الآن.")), "yearly-offer");
+});
+
+test("no yearly drawing without term=yearly, or off /pay/<plan>", () => {
+  assert.equal(announcementArt(body("[اشترك](/pay/pro)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay/pro?offer=new-year)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay/pro?term=monthly)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay/pro?term=YEARLY)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay/pro#term=yearly)")), null);
+  assert.equal(announcementArt(body("[الأسعار](/pricing?term=yearly)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay?term=yearly)")), null);
+  assert.equal(announcementArt(body("[اشترك](/pay/pro/x?term=yearly)")), null);
+  assert.equal(announcementArt(body("[اشترك](https://rayhanai.com/pay/pro?term=yearly)")), null);
+  // Only the body counts — not the link button.
+  const buttonOnly = { ...FIRST, body_md: "نص", link_url: OFFER_LINK };
+  assert.equal(announcementArt(buttonOnly), null);
+});
+
+test("«البحث الشامل» keeps its drawing", () => {
+  assert.equal(announcementArt(body(SHAMIL_BODY)), "comprehensive-search");
+});

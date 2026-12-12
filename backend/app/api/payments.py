@@ -134,9 +134,10 @@ async def checkout(
                                            #   tier number or seat count
           "billing_term": "standard",      # 239 — "standard" | "yearly" (additive)
           "term_days": 30,                 # what this purchase buys (365 for yearly)
-          "yearly": null                   # yearly sale: {"offer": true, "list_sar": "990.90",
+          "yearly": null,                  # yearly sale: {"offer": true, "list_sar": "990.90",
                                            #   "renews_sar": "990.90",
                                            #   "refund_policy": "full_30d" | null}
+          "offer_campaign": null           # 245 — asked with ``offer``: {"status", "title_ar"}
         }
 
     ``billing_term`` (body, optional — 239, yearly_and_extra_usage.md §3):
@@ -162,10 +163,23 @@ async def checkout(
     PAYMENT_YEARLY_ACTIVE (a paid yearly term runs; only a higher YEARLY plan
     may be bought — the move to monthly is scheduled in the settings), 503
     PAYMENT_PRICING_UNAVAILABLE (yearly_checkout_price failed).
+
+    ``offer`` (body, optional — 245, new_year_offer.md §2): the slug of a
+    message-only yearly offer campaign («عرض السنة الجديدة» = "new-year"),
+    from the message's link. With ``billing_term: "yearly"`` it asks for the
+    campaign price; the server grants it only to a recipient, for the plan in
+    their message, inside the campaign window, while their first-year offer is
+    unused. The response then carries ``"offer_campaign": {"status": "ok" |
+    "ended" | "not_started" | "not_recipient" | "wrong_plan" | "used" |
+    "not_found" | "not_on_sale", "title_ar": ... | null}`` — on anything but
+    "ok" the row is the ordinary yearly sale. Without ``offer`` (or on a
+    standard checkout) ``offer_campaign`` is null. Never an end date.
+    503 PAYMENT_PRICING_UNAVAILABLE when the campaign read fails.
     """
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     result = await payment_service.create_checkout(
-        supabase, user_id, payload.plan_id, billing_term=payload.billing_term
+        supabase, user_id, payload.plan_id, billing_term=payload.billing_term,
+        offer=payload.offer,
     )
     response.headers["Cache-Control"] = _NO_STORE
     return result
@@ -472,7 +486,7 @@ async def yearly(
                            "offer": true}, …},      # false once this person used the offer
          "full_refund_available": true,             # the one 30-day full refund on a new
                                                     #   yearly purchase is unused
-         "extra_points": {"pro": 50, "pro_plus": 125, "max": 250}}
+         "extra_points": {"pro": 100, "pro_plus": 250, "max": 500}}   # 244: = the weekly limit
 
     A plan is MISSING from ``plans`` when yearly is not on sale for it (or its
     price is unreadable right now — checkout re-decides). Never an error.

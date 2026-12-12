@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  OFFER_NOT_AVAILABLE_NOTICE,
   YEARLY_FULL_REFUND_CARD_NOTE,
   YEARLY_PRICING_PLANS,
   YEARLY_REFUND_DAYS,
   billingTermFromSearch,
   checkoutPath,
+  checkoutRequestBody,
   findPricingPlan,
   isFullRefundQuote,
   normalizeYearlyPricing,
+  offerCampaignView,
+  offerSlugFromSearch,
   resolveYearlyPricing,
   yearlyCheckoutView,
   yearlyExtraUsageFeature,
@@ -60,19 +64,27 @@ test("yearly is sold for pro / pro_plus / max only, at the owner's prices", () =
   assert.deepEqual(plan("pro").yearly, {
     listSar: "990.90",
     offerSar: "790.90",
-    extraPoints: 50,
+    extraPoints: 100,
   });
   assert.deepEqual(plan("pro_plus").yearly, {
     listSar: "1490.90",
     offerSar: "1290.90",
-    extraPoints: 125,
+    extraPoints: 250,
   });
   assert.deepEqual(plan("max").yearly, {
     listSar: "1990.90",
     offerSar: "1790.90",
-    extraPoints: 250,
+    extraPoints: 500,
   });
   assert.equal(YEARLY_REFUND_DAYS, 30);
+});
+
+test("extra usage = the plan's full weekly points (owner 2026-12-12)", () => {
+  for (const p of YEARLY_PRICING_PLANS) {
+    const weekly = p.features.find((f) => f.endsWith("نقطة استخدام أسبوعياً"));
+    assert.ok(weekly, p.id);
+    assert.equal(p.yearly.extraPoints, Number(weekly.split(" ")[0]), p.id);
+  }
 });
 
 test("?term=yearly opens yearly; anything else is monthly", () => {
@@ -91,8 +103,47 @@ test("checkout path: monthly unchanged, yearly carries ?term=yearly", () => {
 
 test("the extra-usage bullet reads exactly as §4", () => {
   assert.equal(
-    yearlyExtraUsageFeature(50),
-    "+ 50 نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو الحدّ الأسبوعي",
+    yearlyExtraUsageFeature(plan("pro").yearly?.extraPoints ?? 0),
+    "+ 100 نقطة استخدام إضافي صالحة لسنة — تُستخدم عند انتهاء حدّ الـ 5 ساعات أو الحدّ الأسبوعي",
+  );
+});
+
+// ── «عرض السنة الجديدة» — the checkout request (new_year_offer.md §2) ──────
+
+test("?offer= is read as a slug, or not at all", () => {
+  assert.equal(offerSlugFromSearch("?term=yearly&offer=new-year"), "new-year");
+  assert.equal(offerSlugFromSearch("?offer=new_year_2027"), "new_year_2027");
+  assert.equal(offerSlugFromSearch("?term=yearly"), null);
+  assert.equal(offerSlugFromSearch(""), null);
+  assert.equal(offerSlugFromSearch("?offer="), null);
+  assert.equal(offerSlugFromSearch("?offer=a%20b"), null);
+  assert.equal(offerSlugFromSearch("?offer=%00x"), null);
+  assert.equal(offerSlugFromSearch(`?offer=${"a".repeat(33)}`), null);
+  assert.equal(offerSlugFromSearch(`?offer=${"a".repeat(32)}`), "a".repeat(32));
+});
+
+test("checkout body: an ordinary checkout is byte-identical, offer only on yearly", () => {
+  assert.equal(JSON.stringify(checkoutRequestBody("pro")), '{"plan_id":"pro"}');
+  assert.equal(
+    JSON.stringify(checkoutRequestBody("pro", "standard", null)),
+    '{"plan_id":"pro"}',
+  );
+  assert.equal(
+    JSON.stringify(checkoutRequestBody("max", "yearly")),
+    '{"plan_id":"max","billing_term":"yearly"}',
+  );
+  assert.equal(
+    JSON.stringify(checkoutRequestBody("max", "yearly", null)),
+    '{"plan_id":"max","billing_term":"yearly"}',
+  );
+  assert.equal(
+    JSON.stringify(checkoutRequestBody("pro", "yearly", "new-year")),
+    '{"plan_id":"pro","billing_term":"yearly","offer":"new-year"}',
+  );
+  // A monthly checkout never carries an offer.
+  assert.equal(
+    JSON.stringify(checkoutRequestBody("pro", "standard", "new-year")),
+    '{"plan_id":"pro"}',
   );
 });
 
@@ -132,7 +183,7 @@ const PERSONAL: YearlyPricingResponse = {
     pro_plus: { price_sar: "1290.90", list_sar: "1490.90", offer: true },
   },
   full_refund_available: true,
-  extra_points: { pro: 50, pro_plus: 125, max: 250 },
+  extra_points: { pro: 100, pro_plus: 250, max: 500 },
 };
 
 test("signed in, offer used: the list price alone, no strike-through", () => {
@@ -201,14 +252,14 @@ test("normalizeYearlyPricing drops what it cannot render", () => {
       junk: 5,
     },
     full_refund_available: "yes",
-    extra_points: { pro: 50, max: "250", pro_plus: -1 },
+    extra_points: { pro: 100, max: "500", pro_plus: -1 },
   });
   assert.ok(n);
   assert.deepEqual(Object.keys(n.plans), ["pro"]);
   assert.equal(n.plans.pro.offer, true);
   // Only a literal `true` promises a full refund.
   assert.equal(n.full_refund_available, false);
-  assert.deepEqual(n.extra_points, { pro: 50 });
+  assert.deepEqual(n.extra_points, { pro: 100 });
 });
 
 // ── /pay ────────────────────────────────────────────────────────────────────
@@ -293,6 +344,141 @@ test("/pay: a monthly row (or an older backend) is never shown as yearly", () =>
     null,
   );
   assert.equal(yearlyCheckoutView(session({ yearly: null })), null);
+});
+
+// ── /pay — «عرض السنة الجديدة» (new_year_offer.md §3.3) ─────────────────────
+
+const NEW_YEAR = "عرض السنة الجديدة";
+
+/** Max at the campaign price 1,690.90 (list 1,990.90). */
+function campaignSession(
+  over: Partial<PaymentCheckoutResponse> = {},
+): PaymentCheckoutResponse {
+  return session({
+    amount_halalas: 169090,
+    yearly: {
+      offer: true,
+      list_sar: "1990.90",
+      renews_sar: "1990.90",
+      refund_policy: "full_30d",
+    },
+    offer_campaign: { status: "ok", title_ar: NEW_YEAR },
+    ...over,
+  });
+}
+
+test("/pay offer ok: the campaign names the header note and the offer row", () => {
+  const s = campaignSession();
+  assert.deepEqual(offerCampaignView(s), {
+    headerNote: "اشتراك سنوي · عرض السنة الجديدة",
+    offerPriceLabel: "سعر عرض السنة الجديدة",
+    notice: null,
+  });
+  // Every number and the consent lines are the ordinary yearly view's.
+  const view = yearlyCheckoutView(s);
+  assert.ok(view);
+  assert.equal(view.offerSar, "1,690.90");
+  assert.equal(view.listSar, "1,990.90");
+  assert.equal(view.renewLine, "يتجدد تلقائياً بعد سنة بـ 1,990.90 ريال");
+  assert.equal(view.termLine, "فترة الاشتراك سنة (365 يوماً)");
+});
+
+test("/pay offer ok with an upgrade credit: still the campaign's lines", () => {
+  const s = campaignSession({ amount_halalas: 158095, credit_sar: "109.95" });
+  assert.equal(offerCampaignView(s)?.offerPriceLabel, "سعر عرض السنة الجديدة");
+  assert.equal(yearlyCheckoutView(s)?.offerSar, "1,690.90");
+});
+
+test("/pay offer ended: a note above the summary, ordinary lines", () => {
+  const s = campaignSession({
+    amount_halalas: 179090,
+    offer_campaign: { status: "ended", title_ar: NEW_YEAR },
+  });
+  assert.deepEqual(offerCampaignView(s), {
+    headerNote: null,
+    offerPriceLabel: null,
+    notice: "انتهى عرض السنة الجديدة، وهذا سعر الاشتراك السنوي المتاح لك الآن.",
+  });
+  assert.equal(yearlyCheckoutView(s)?.headerNote, "اشتراك سنوي · سعر العرض للسنة الأولى");
+});
+
+test("/pay offer ended with no title: the generic ended note", () => {
+  const s = campaignSession({ offer_campaign: { status: "ended", title_ar: null } });
+  assert.equal(
+    offerCampaignView(s)?.notice,
+    "انتهى هذا العرض، وهذا سعر الاشتراك السنوي المتاح لك الآن.",
+  );
+});
+
+test("/pay offer refused for any other reason: the not-available note", () => {
+  const statuses = [
+    "not_started",
+    "not_recipient",
+    "wrong_plan",
+    "used",
+    "not_found",
+    "not_on_sale",
+  ] as const;
+  for (const status of statuses) {
+    for (const title_ar of [NEW_YEAR, null]) {
+      const view = offerCampaignView(
+        campaignSession({ amount_halalas: 179090, offer_campaign: { status, title_ar } }),
+      );
+      assert.deepEqual(
+        view,
+        { headerNote: null, offerPriceLabel: null, notice: OFFER_NOT_AVAILABLE_NOTICE },
+        status,
+      );
+    }
+  }
+  assert.equal(
+    OFFER_NOT_AVAILABLE_NOTICE,
+    "هذا العرض غير متاح لحسابك، وهذا سعر الاشتراك السنوي المتاح لك.",
+  );
+  // A refused offer at the LIST price (first-year offer already used) too.
+  const atList = campaignSession({
+    amount_halalas: 199090,
+    yearly: { offer: false, list_sar: "1990.90", renews_sar: "1990.90", refund_policy: null },
+    offer_campaign: { status: "used", title_ar: NEW_YEAR },
+  });
+  assert.equal(offerCampaignView(atList)?.notice, OFFER_NOT_AVAILABLE_NOTICE);
+});
+
+test("/pay without offer_campaign: the page exactly as before", () => {
+  assert.equal(offerCampaignView(null), null);
+  assert.equal(offerCampaignView(session()), null);
+  assert.equal(offerCampaignView(session({ offer_campaign: null })), null);
+  assert.equal(offerCampaignView(session({ offer_campaign: undefined })), null);
+  // Not a yearly row: the page refuses that row anyway, no offer copy on it.
+  assert.equal(
+    offerCampaignView(
+      campaignSession({ billing_term: "standard", yearly: null }),
+    ),
+    null,
+  );
+});
+
+test("/pay offer ok but the row is not priced as an offer: no campaign wording", () => {
+  const notOffer = campaignSession({
+    amount_halalas: 199090,
+    yearly: { offer: false, list_sar: "1990.90", renews_sar: "1990.90", refund_policy: null },
+  });
+  assert.equal(offerCampaignView(notOffer), null);
+  assert.equal(
+    offerCampaignView(campaignSession({ offer_campaign: { status: "ok", title_ar: "  " } })),
+    null,
+  );
+});
+
+test("/pay offer copy never states a date", () => {
+  const texts = [
+    offerCampaignView(campaignSession()),
+    offerCampaignView(campaignSession({ offer_campaign: { status: "ended", title_ar: NEW_YEAR } })),
+    offerCampaignView(campaignSession({ offer_campaign: { status: "used", title_ar: NEW_YEAR } })),
+  ].flatMap((v) => [v?.headerNote, v?.offerPriceLabel, v?.notice]);
+  for (const t of texts) {
+    if (t) assert.doesNotMatch(t, /\d|يناير|ديسمبر/, t);
+  }
 });
 
 // ── سجل المدفوعات ───────────────────────────────────────────────────────────
@@ -471,7 +657,7 @@ test("yearly is public; on sale = the server named a plan for this reader", asyn
     yearlyOnSale({
       plans: { pro: { price_sar: "790.90", list_sar: "990.90", offer: true } },
       full_refund_available: true,
-      extra_points: { pro: 50 },
+      extra_points: { pro: 100 },
     }),
     true,
   );
