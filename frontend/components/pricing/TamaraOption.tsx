@@ -1,0 +1,155 @@
+"use client";
+
+import { useState } from "react";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useTamaraCheckout } from "@/hooks/use-payments";
+
+/** Only ever send the browser to Tamara's own checkout host. */
+function isTamaraCheckoutUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "tamara.co" || url.hostname.endsWith(".tamara.co"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A Saudi mobile as typed: 05XXXXXXXX (Arabic-Indic digits allowed). The
+ *  server re-checks and normalizes; this only spares a round trip. */
+function looksLikeSaudiMobile(raw: string): boolean {
+  const digits = raw
+    // A parser that must ACCEPT Arabic-Indic input (a phone typed on an Arabic
+    // keyboard) — nothing here is rendered.
+    // eslint-disable-next-line no-restricted-syntax
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/[\s\-()+]/g, "");
+  return /^(?:00966|966|0)?5\d{8}$/.test(digits);
+}
+
+/**
+ * «ادفع على دفعات مع تمارا» — under the card form on a YEARLY checkout only
+ * (246, .claude/plans/tamara_bnpl.md). Rendered only when the server's
+ * checkout said `tamara_available`.
+ *
+ * Opening Tamara prices the SAME yearly sale again on the server (the card
+ * quote above stops being the open one — money that still lands on it is
+ * honoured, so the card form keeps working if Tamara says no). The phone goes
+ * to Tamara only; Rayhan does not store it.
+ */
+export function TamaraOption({
+  planId,
+  offer,
+}: {
+  planId: string;
+  offer: string | null;
+}) {
+  const [phone, setPhone] = useState("");
+  const [localError, setLocalError] = useState<string | null>(null);
+  const tamara = useTamaraCheckout();
+
+  const submit = () => {
+    setLocalError(null);
+    if (!looksLikeSaudiMobile(phone)) {
+      setLocalError("أدخل رقم جوال سعودي صحيح يبدأ بـ 05");
+      return;
+    }
+    const isMobile =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(max-width: 768px)").matches;
+    tamara.mutate(
+      { planId, phone: phone.trim(), offer, isMobile },
+      {
+        onSuccess: (res) => {
+          if (!isTamaraCheckoutUrl(res.checkout_url)) {
+            setLocalError("تعذّر فتح صفحة تمارا الآن، حاول مجدداً أو ادفع بالبطاقة");
+            return;
+          }
+          window.location.assign(res.checkout_url);
+        },
+      },
+    );
+  };
+
+  // Still "pending" after success while the browser navigates away.
+  const busy = tamara.isPending || tamara.isSuccess;
+  const error =
+    localError ||
+    (tamara.isError
+      ? tamara.error?.message || "تعذّر فتح صفحة تمارا الآن، حاول مجدداً أو ادفع بالبطاقة"
+      : null);
+
+  return (
+    <section
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5"
+      data-testid="tamara-option"
+    >
+      <div className="flex flex-col gap-1">
+        <h2 className="text-base font-bold text-foreground">
+          أو قسّم المبلغ على دفعات مع تمارا
+        </h2>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          تختار خطة الدفع وتكمل العملية في صفحة تمارا، ثم تعود إلى ريحان ويُفعَّل
+          اشتراكك السنوي فور اعتماد الطلب. هذا الاشتراك لا يتجدد تلقائياً.
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <label htmlFor="tamara-phone" className="text-sm font-medium text-foreground">
+          رقم جوالك
+        </label>
+        <input
+          id="tamara-phone"
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel-national"
+          value={phone}
+          onChange={(e) => setPhone(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submit();
+          }}
+          placeholder="05XXXXXXXX"
+          disabled={busy}
+          className={`w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-colors ${
+            error ? "border-destructive" : "border-input"
+          }`}
+          dir="ltr"
+          data-testid="tamara-phone"
+        />
+        <p className="text-xs text-muted-foreground">
+          يُرسَل إلى تمارا للتحقق منك فقط، ولا نحفظه لدينا.
+        </p>
+      </div>
+
+      {error && (
+        <p
+          className="flex items-start gap-2 text-sm text-destructive"
+          data-testid="tamara-error"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </p>
+      )}
+
+      <Button
+        variant="outline"
+        className="w-full"
+        onClick={submit}
+        disabled={busy}
+        data-testid="tamara-submit"
+      >
+        {busy ? (
+          <>
+            <Loader2 className="h-4 w-4 animate-spin" />
+            جارٍ فتح صفحة تمارا…
+          </>
+        ) : (
+          "الدفع بالتقسيط عبر تمارا"
+        )}
+      </Button>
+    </section>
+  );
+}

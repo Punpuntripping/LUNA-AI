@@ -42,6 +42,7 @@ import type { BillingTerm } from "@/types";
 import { Button } from "@/components/ui/button";
 import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
+import { TamaraOption } from "@/components/pricing/TamaraOption";
 import {
   INTRO_OFFER_COPY,
   introOfferScheduleRows,
@@ -787,6 +788,13 @@ export default function PayPlanPage() {
             </div>
           )}
         </section>
+      )}
+
+      {/* «تمارا» (246, tamara_bnpl.md) — a YEARLY row only, and only when the
+          server offers it to this user. Below the card form, never instead of
+          it: the card stays the first way to pay. */}
+      {session?.tamara_available && yearlyView && !termMismatch && !storeManaged && plan && (
+        <TamaraOption planId={plan.id} offer={offer} />
       )}
 
       {/* Refund terms are deliberately NOT here (owner, 2026-08-04): shown

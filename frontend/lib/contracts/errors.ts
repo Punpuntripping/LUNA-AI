@@ -79,6 +79,7 @@ export type ErrorCode =
   // 409 — a yearly term is running; checkout sells only a higher YEARLY plan
   // (yearly_and_extra_usage.md §3). Arabic detail names the alternatives.
   | "PAYMENT_YEARLY_ACTIVE"
+  | "PAYMENT_TAMARA_NOT_ELIGIBLE"
   // Subscription lifecycle
   | "SUBSCRIPTION_NOT_CANCELLABLE"
   | "SUBSCRIPTION_ALREADY_CANCELLED"

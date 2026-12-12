@@ -160,7 +160,8 @@ name ``renewal_plan_id`` in their selects (this module's own reads go through
 In-app purchases (mobile Phase 4b, `.claude/plans/mobile/08_phase4b_build_spec.md`
 §3): migration 194 lets ``payment_transactions.provider`` be ``apple`` /
 ``google`` / ``test_store``. Apple and Google are merchant of record for those
-rows, so this module treats ONLY ``provider = 'moyasar'`` rows as its own:
+rows, so this module treats ONLY its own providers' rows (moyasar, and
+tamara since 246) as its own:
 history, refunds, receipts, the paid path and the funding-cash read all skip
 or refuse the rest, and checkout refuses 409 while a store bills the running
 plan. A web payment refunded after a store took the plan over (B5 crossover)
@@ -168,6 +169,14 @@ is recorded as refunded but never revokes the grant or releases the seat
 (``_store_crossover``). No new column is read here, and the one new table
 (``store_crossover_refunds``) is read defensively, so nothing depends on 194
 being applied.
+
+Tamara (246, `.claude/plans/tamara_bnpl.md`): ``provider = 'tamara'`` rows are
+OURS too (``OWN_PROVIDERS``) — history, receipts, the paid path, the
+funding-cash read and refunds (through Tamara) — but are YEARLY only, never
+carry a card token and never renew. ``tamara_service`` opens and settles them;
+this module only prices them (``create_checkout(provider="tamara")``) and runs
+the shared paid / failed / refunded paths. ⚠ APPLY 246 BEFORE DEPLOYING (the
+provider CHECK refuses 'tamara' before it).
 """
 from __future__ import annotations
 
@@ -188,6 +197,7 @@ from backend.app.errors import ErrorCode, LunaHTTPException, MSG_SERVICE_UNAVAIL
 from backend.app.services import (
     payment_method_service,
     subscription_service,
+    tamara_client,
     x_conversions_service,
 )
 from backend.app.services.audit_service import write_audit_log
@@ -206,6 +216,11 @@ _logfire = get_logfire()
 # ── provider constants ───────────────────────────────────────────────────────
 
 PROVIDER = "moyasar"
+# Tamara (246, .claude/plans/tamara_bnpl.md): buy now, pay later on YEARLY
+# plans. Its rows are OURS like Moyasar's — receipt, VAT split, grant, refund
+# (through Tamara) — but never a card token and never a renewal.
+PROVIDER_TAMARA = "tamara"
+OWN_PROVIDERS = (PROVIDER, PROVIDER_TAMARA)
 MOYASAR_API_BASE = "https://api.moyasar.com/v1"
 
 # One tight timeout for every provider call. Moyasar is on the critical path of
@@ -248,6 +263,7 @@ REFUND_MARGIN_HALALAS = 50           # our 0.50 SAR — break-even + a token mar
                                      # business nothing, not earn it anything)
 REFUND_FEE_FALLBACK_HALALAS = 340    # ≈ a mada basic refund; used ONLY when
                                      # raw_payload.fee is absent (legacy rows)
+TAMARA_REFUND_FEE_HALALAS = REFUND_FEE_FALLBACK_HALALAS  # 246 — see _refund_fee_halalas
 
 
 def _refund_fee_halalas(row: dict) -> int:
@@ -257,6 +273,11 @@ def _refund_fee_halalas(row: dict) -> int:
     Moyasar itself reported for the original charge — so mada vs Visa and
     49.90 vs 219.90 are each recovered exactly, with no rate table to drift.
     """
+    if _is_tamara_row(row):
+        # Tamara's order carries no per-order fee figure for us to read back,
+        # so its 7-day refund deducts the same flat figure a card refund with
+        # no recorded fee does (owner to set a Tamara-specific rule).
+        return TAMARA_REFUND_FEE_HALALAS
     payload = row.get("raw_payload") or {}
     provider_fee = payload.get("fee") if isinstance(payload, dict) else None
     try:
@@ -400,6 +421,7 @@ REFUND_SUPERSEDED_AR = (
 )
 APPLEPAY_URL_INVALID_AR = "رابط التحقق غير صالح"
 APPLEPAY_DISABLED_AR = "Apple Pay غير متاح حالياً"
+TAMARA_YEARLY_ONLY_AR = "الدفع بالتقسيط عبر تمارا متاح للاشتراكات السنوية فقط"
 YEARLY_ACTIVE_AR = (
     "اشتراكك السنوي فعّال. يمكنك الترقية إلى باقة سنوية أعلى، أو التحويل إلى "
     "الاشتراك الشهري من إعدادات الحساب ويبدأ التحويل عند التجديد."
@@ -851,17 +873,28 @@ _TXN_COLUMNS = (
 
 
 def _is_moyasar_row(row: Optional[dict]) -> bool:
-    """Is this OUR payment? (Phase 4b) Store rows (apple / google / test_store,
-    migration 194) belong to the store: no receipt, no refund, no grant from
-    this module. Strict on purpose — every row this backend inserts says
-    'moyasar', so a NULL provider is not one of ours either."""
+    """Was this payment taken by MOYASAR? Strict on purpose — a NULL provider is
+    not Moyasar's. Gates what only a card payment has: the Moyasar lookup by
+    ``provider_ref`` and the card token."""
     return bool(row) and (row or {}).get("provider") == PROVIDER
 
 
+def _is_own_row(row: Optional[dict]) -> bool:
+    """Is this OUR payment — Moyasar or Tamara (246)? Store rows (apple /
+    google / test_store, migration 194) belong to the store: no receipt, no
+    refund, no grant from this module (Phase 4b). Every row this backend
+    inserts names its provider, so a NULL provider is not one of ours either."""
+    return bool(row) and (row or {}).get("provider") in OWN_PROVIDERS
+
+
+def _is_tamara_row(row: Optional[dict]) -> bool:
+    return bool(row) and (row or {}).get("provider") == PROVIDER_TAMARA
+
+
 async def _send_payment_receipt(supabase: SupabaseClient, row: dict) -> None:
-    """``send_payment_receipt`` for a Moyasar row only. The store is merchant of
-    record for its own rows and issues their receipts (Phase 4b)."""
-    if not _is_moyasar_row(row):
+    """``send_payment_receipt`` for one of OUR rows only. The store is merchant
+    of record for its own rows and issues their receipts (Phase 4b)."""
+    if not _is_own_row(row):
         logger.warning("payment receipt skipped: payment=%s provider=%r is not ours",
                        row.get("payment_id"), row.get("provider"))
         return
@@ -869,8 +902,8 @@ async def _send_payment_receipt(supabase: SupabaseClient, row: dict) -> None:
 
 
 async def _send_refund_receipt(supabase: SupabaseClient, row: dict) -> None:
-    """``send_refund_receipt`` for a Moyasar row only (see above)."""
-    if not _is_moyasar_row(row):
+    """``send_refund_receipt`` for one of OUR rows only (see above)."""
+    if not _is_own_row(row):
         logger.warning("refund receipt skipped: payment=%s provider=%r is not ours",
                        row.get("payment_id"), row.get("provider"))
         return
@@ -2234,14 +2267,15 @@ def _revoke_plan_grant(supabase: SupabaseClient, payment_id: str) -> str:
 
 
 def _list_transactions(supabase: SupabaseClient, user_id: str) -> list[dict]:
-    # Moyasar rows only (Phase 4b): /history is OUR receipts list, and the store
-    # owns its own receipts and refunds. The M-1 sibling scan reads the same
-    # window, which is right — a store row never carries an upgrade credit.
+    # OUR rows only — Moyasar and Tamara (246). /history is our receipts list,
+    # and the store owns its own receipts and refunds (Phase 4b). The M-1
+    # sibling scan reads the same window, which is right — a store row never
+    # carries an upgrade credit, and a Tamara row can be superseded like any.
     res = (
         supabase.table("payment_transactions")
         .select(_TXN_COLUMNS)
         .eq("user_id", user_id)
-        .eq("provider", PROVIDER)
+        .in_("provider", list(OWN_PROVIDERS))
         .order("created_at", desc=True)
         .limit(HISTORY_LIMIT)
         .execute()
@@ -2476,10 +2510,9 @@ def _funding_payment_cash(
     already discounted by a credit is credited a share of what they actually
     paid for that term, which is what makes credits impossible to chain.
 
-    Moyasar rows only (Phase 4b): this values a WEB term — the upgrade credit,
-    and the store side's web → app crossover refund, which runs after the store
-    row for the same plan may already be granted. A store row's cash was never
-    ours to credit or refund.
+    Our rows only — Moyasar and Tamara (Phase 4b, 246): this values a WEB term
+    for the upgrade credit. A store row's cash was never ours to credit. (The
+    store side's web → app crossover reads its own, Moyasar-only query.)
 
     ``billing_term`` (239): only rows of that term count. A YEARLY running term
     is valued at the yearly payment funding it — never at a monthly row of the
@@ -2496,7 +2529,9 @@ def _funding_payment_cash(
         .select(columns)
         .eq("user_id", str(user_id))
         .eq("plan_id", str(plan_id))
-        .eq("provider", PROVIDER)
+        # Ours: Moyasar and Tamara (246) — a yearly term bought through Tamara
+        # is valued at the cash it was sold for, like a card purchase.
+        .in_("provider", list(OWN_PROVIDERS))
         .eq("status", "paid")
         .order("paid_at", desc=True)
         .limit(FUNDING_LOOKBACK)
@@ -2685,6 +2720,8 @@ async def create_checkout(
     plan_id: str,
     billing_term: Optional[str] = None,
     offer: Optional[str] = None,
+    *,
+    provider: str = PROVIDER,
 ) -> dict:
     """Price a purchase and open an ``initiated`` ledger row.
 
@@ -2714,8 +2751,18 @@ async def create_checkout(
     (``offer_campaign_id``, ``yearly_offer`` = true); any other status prices
     it the ordinary yearly way. Either way the response's ``offer_campaign``
     says which, so the page can explain. Ignored on a standard checkout.
+
+    ``provider`` (246, tamara_bnpl.md) — "moyasar" (the default: the card form)
+    or "tamara", which only ``tamara_service.create_checkout`` passes. The
+    price, the credit, every guard and the row are IDENTICAL; only the row's
+    ``provider`` differs, and a Tamara row is yearly or nothing. No Moyasar key
+    is needed to open one.
     """
-    _secret, publishable = _require_keys()
+    if provider not in OWN_PROVIDERS:
+        raise ValueError(f"unknown provider {provider!r}")
+    publishable: Optional[str] = None
+    if provider == PROVIDER:
+        _secret, publishable = _require_keys()
     settings = get_settings()
 
     term = normalize_billing_term(billing_term)
@@ -2726,6 +2773,13 @@ async def create_checkout(
             detail=BILLING_TERM_INVALID_AR,
         )
     yearly = term == BILLING_TERM_YEARLY
+    if provider == PROVIDER_TAMARA and not yearly:
+        # Owner 2026-12-12: buy-now-pay-later on yearly plans ONLY.
+        raise LunaHTTPException(
+            status_code=400,
+            code=ErrorCode.PAYMENT_PLAN_NOT_PURCHASABLE,
+            detail=TAMARA_YEARLY_ONLY_AR,
+        )
 
     subscription = await run_db(_fetch_subscription, supabase, user_id)
     # App Store / Google Play bill the running plan (Phase 4b, B6): selling over
@@ -2942,7 +2996,7 @@ async def create_checkout(
         "amount_sar": _money(charge),
         "currency": CURRENCY,
         "status": "initiated",
-        "provider": PROVIDER,
+        "provider": provider,
         "vat_amount_sar": _money(vat),
         "net_amount_sar": _money(net),
         "upgrade_credit_sar": _money(credit),
@@ -3065,7 +3119,7 @@ async def create_checkout(
             "amount_sar": _money(charge),
             "upgrade_credit_sar": _money(credit),
             "from_plan_id": current_plan_id,
-            "provider": PROVIDER,
+            "provider": provider,
             "intro_offer_group": payload.get("intro_offer_group"),
             # v2: present only on a batch sale, so a flag-off audit row is
             # byte-identical to the pre-192 one.
@@ -3162,6 +3216,12 @@ async def create_checkout(
             {"status": campaign["status"], "title_ar": campaign.get("title_ar")}
             if campaign is not None
             else ({"status": "not_on_sale", "title_ar": None} if offer_slug is not None else None)
+        ),
+        # 246 — ADDITIVE. May the page offer «ادفع بالتقسيط مع تمارا» under the
+        # card form? Yearly checkouts only, and only to the users
+        # TAMARA_ENABLED / TAMARA_USERS name. The app ignores it.
+        "tamara_available": bool(
+            yearly and provider == PROVIDER and tamara_client.sale_enabled(user_id)
         ),
     }
 
@@ -3633,7 +3693,7 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     """
     payment_id = row["payment_id"]
 
-    if not _is_moyasar_row(row):
+    if not _is_own_row(row):
         # A store row (Phase 4b) is the store's: writing status='paid' here
         # would also draw a receipt_no (114's trigger). Nothing is written.
         logger.error("paid path refused for payment=%s: provider=%r is not ours",
@@ -3848,7 +3908,12 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # webhook exist at all). The call is idempotent, never raises, and returns
     # immediately when SUBSCRIPTION_AUTO_RENEWAL_ENABLED is off — with the flag
     # down no token is ever extracted, let alone stored.
-    await payment_method_service.capture_payment_method(supabase, state, fetched)
+    #
+    # A Tamara row (246) has no card: the customer pays Tamara, never us, so
+    # there is nothing to tokenize — and a term bought that way never renews
+    # on a stored card (renewal_service refuses a term it did not fund).
+    if _is_moyasar_row(row):
+        await payment_method_service.capture_payment_method(supabase, state, fetched)
 
     # ── الاستخدام الإضافي (240) — a NEW yearly subscription only ──────────
     # After the grant, the usage reset and the card capture: a side concern
@@ -4394,7 +4459,8 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
 
     # An App Store / Google Play payment is refunded by the store, never through
     # Moyasar (Phase 4b). Before the status checks, so the answer is the reason.
-    if not _is_moyasar_row(row):
+    # A Tamara row (246) is ours: refunded through Tamara below.
+    if not _is_own_row(row):
         raise LunaHTTPException(
             status_code=409,
             code=ErrorCode.PAYMENT_NOT_REFUNDABLE,
@@ -4527,20 +4593,48 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
             status_code=400, code=ErrorCode.PAYMENT_PROVIDER_ERROR, detail=REFUND_FAILED_AR
         )
 
-    try:
-        provider_response = await refund_at_provider(str(provider_ref), refund_halalas)
-    except MoyasarUnconfigured:
-        raise LunaHTTPException(
-            status_code=503,
-            code=ErrorCode.SERVICE_UNAVAILABLE,
-            detail=PAYMENTS_UNAVAILABLE_AR,
-            headers={"Retry-After": "60"},
-        )
-    except MoyasarError as exc:
-        logger.error("refund: Moyasar refused payment=%s: %s", payment_id, exc)
-        raise LunaHTTPException(
-            status_code=502, code=ErrorCode.PAYMENT_PROVIDER_ERROR, detail=PROVIDER_ERROR_AR
-        )
+    if _is_tamara_row(row):
+        # 246 — the money goes back through Tamara (simplified refund, an
+        # EXPLICIT amount: partial when a fee is kept). Tamara takes it off the
+        # customer's remaining instalments / returns what they already paid.
+        try:
+            provider_response = {
+                "id": str(provider_ref),
+                "provider": PROVIDER_TAMARA,
+                "tamara_refund": await tamara_client.refund_order(
+                    str(provider_ref),
+                    q2(Decimal(refund_halalas) / Decimal(100)),
+                    f"Rayhan refund {payment_id}",
+                ),
+            }
+        except tamara_client.TamaraUnconfigured:
+            raise LunaHTTPException(
+                status_code=503,
+                code=ErrorCode.SERVICE_UNAVAILABLE,
+                detail=PAYMENTS_UNAVAILABLE_AR,
+                headers={"Retry-After": "60"},
+            )
+        except tamara_client.TamaraError as exc:
+            logger.error("refund: Tamara refused payment=%s: %s payload=%r",
+                         payment_id, exc, exc.payload)
+            raise LunaHTTPException(
+                status_code=502, code=ErrorCode.PAYMENT_PROVIDER_ERROR, detail=PROVIDER_ERROR_AR
+            )
+    else:
+        try:
+            provider_response = await refund_at_provider(str(provider_ref), refund_halalas)
+        except MoyasarUnconfigured:
+            raise LunaHTTPException(
+                status_code=503,
+                code=ErrorCode.SERVICE_UNAVAILABLE,
+                detail=PAYMENTS_UNAVAILABLE_AR,
+                headers={"Retry-After": "60"},
+            )
+        except MoyasarError as exc:
+            logger.error("refund: Moyasar refused payment=%s: %s", payment_id, exc)
+            raise LunaHTTPException(
+                status_code=502, code=ErrorCode.PAYMENT_PROVIDER_ERROR, detail=PROVIDER_ERROR_AR
+            )
 
     refunded_sar = q2(Decimal(refund_halalas) / Decimal(100))
     fee_sar = q2(Decimal(fee_halalas) / Decimal(100))

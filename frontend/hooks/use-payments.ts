@@ -18,6 +18,7 @@ import type {
   PaymentVerifyResponse,
   ScheduleDowngradeRequest,
   SubscriptionState,
+  TamaraCheckoutResponse,
   YearlyPricingResponse,
 } from "@/types";
 
@@ -172,6 +173,33 @@ export function useVerifyPayment() {
     onSuccess: async (data) => {
       if (data.status === "paid") await refreshEntitlements(queryClient);
     },
+  });
+}
+
+/** `POST /payments/tamara/verify` — the callback page's sync for a Tamara
+ *  order (246). Same answers and the same refresh as `useVerifyPayment`. */
+export function useVerifyTamara() {
+  const queryClient = useQueryClient();
+
+  return useMutation<PaymentVerifyResponse, ApiClientError, string>({
+    mutationFn: (paymentId: string) => paymentsApi.tamaraVerify(paymentId),
+    retry: false,
+    onSuccess: async (data) => {
+      if (data.status === "paid") await refreshEntitlements(queryClient);
+    },
+  });
+}
+
+/** `POST /payments/tamara/checkout`. Never retried: it opens an order. */
+export function useTamaraCheckout() {
+  return useMutation<
+    TamaraCheckoutResponse,
+    ApiClientError,
+    { planId: string; phone: string; offer?: string | null; isMobile?: boolean }
+  >({
+    mutationFn: ({ planId, phone, offer, isMobile }) =>
+      paymentsApi.tamaraCheckout(planId, phone, offer ?? null, Boolean(isMobile)),
+    retry: false,
   });
 }
 

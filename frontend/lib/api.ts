@@ -49,6 +49,7 @@ import type {
   ReferenceSourceError,
   PaymentCheckoutResponse,
   PaymentVerifyResponse,
+  TamaraCheckoutResponse,
   PaymentHistoryResponse,
   PaymentRefundResponse,
   PaymentConsentResponse,
@@ -1347,6 +1348,35 @@ export const paymentsApi = {
   verify: (moyasarId: string) =>
     api.post<PaymentVerifyResponse>("/payments/verify", {
       moyasar_id: moyasarId,
+    }),
+
+  /**
+   * «تمارا» (246, tamara_bnpl.md) — a YEARLY sale paid in instalments. Same
+   * rule as `checkout`: the server prices it; the body carries the plan, the
+   * optional offer slug and the customer's Saudi mobile (Tamara requires it;
+   * we never store it). Answers the Tamara page to send the browser to.
+   */
+  tamaraCheckout: (
+    planId: string,
+    phone: string,
+    offer: string | null = null,
+    isMobile = false,
+  ) =>
+    api.post<TamaraCheckoutResponse>("/payments/tamara/checkout", {
+      plan_id: planId,
+      phone,
+      is_mobile: isMobile,
+      ...(offer ? { offer } : {}),
+    }),
+
+  /**
+   * Sync one Tamara order (the callback page). `paymentId` is OUR id from the
+   * return URL; the server binds it to the caller and fetches the order from
+   * Tamara — whatever Tamara appended to the URL is never sent.
+   */
+  tamaraVerify: (paymentId: string) =>
+    api.post<PaymentVerifyResponse>("/payments/tamara/verify", {
+      payment_id: paymentId,
     }),
 
   /**

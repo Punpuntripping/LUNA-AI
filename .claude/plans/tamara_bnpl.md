@@ -1,0 +1,63 @@
+# Tamara — buy now, pay later on YEARLY plans (migration 246)
+
+Owner decisions (2026-12-12): BNPL on **yearly subscriptions only**, never monthly.
+Tamara merchant account accepted (merchant P4949990, live keys from partners.tamara.co).
+
+## What a Tamara purchase is
+
+- The SAME yearly sale as the card one: `payment_service.create_checkout(..., provider="tamara")`
+  prices it (first-year offer / list / campaign / month→year credit), runs every guard,
+  supersedes the open quote and inserts the row. Only `provider` differs.
+- OURS like a Moyasar row (246): receipt number, grant, extra usage (الاستخدام الإضافي),
+  history, self-serve refund (through Tamara's simplified refund, explicit amount).
+- NEVER: a card token, a renewal (renewal_service refuses a term whose funding payment is
+  not Moyasar → a Tamara term simply ends after 365 days), a VAT line on the Tamara order
+  (our receipts carry no tax language), the customer's phone stored by us.
+
+## Flow
+
+1. `/pay/{plan}?term=yearly` → `POST /payments/checkout` answers `tamara_available`.
+2. The «أو قسّم المبلغ على دفعات مع تمارا» box (phone 05…) → `POST /payments/tamara/checkout`
+   → Tamara pre-check (2s cap; `false` = 409 PAYMENT_TAMARA_NOT_ELIGIBLE, no answer = try)
+   → `POST /checkout` at Tamara (single checkout; if the account has it off, one retry as
+   PAY_BY_INSTALMENTS × 4) → row gets `provider_ref = order_id` → browser to `checkout_url`.
+3. Tamara returns to `/pay/callback?provider=tamara&payment_id=…` (success, failure and
+   cancel alike) → `POST /payments/tamara/verify`.
+4. Tamara also POSTs `/api/v1/payments/webhook/tamara?tamaraToken=…` (HS256 JWT,
+   iss "Tamara", exp ≈ 15 min).
+5. Both run `tamara_service._settle`: re-fetch `GET /orders/{id}`, check it names OUR
+   payment for OUR amount, then approved → authorise → capture; **paid + grant only when
+   Tamara reports `fully_captured`** (`payment_service._mark_paid_and_grant`).
+   declined / expired / canceled → failed; fully/partially_refunded → refunded (revoke).
+
+## Config (luna-backend)
+
+| Var | Value |
+|---|---|
+| `TAMARA_API_URL` | `https://api.tamara.co` (live) — default is the sandbox host |
+| `TAMARA_API_TOKEN` | merchant API token (Bearer) |
+| `TAMARA_NOTIFICATION_TOKEN` | the portal's Notification Token (HS256 key) |
+| `TAMARA_PUBLIC_KEY` | widgets only — unused today |
+| `TAMARA_ENABLED` | `true` to offer it |
+| `TAMARA_USERS` | comma-separated `users.user_id`; empty = everyone |
+
+## Deploy order
+
+1. Migration 246 (provider CHECK + receipt trigger + extra-usage grant admit 'tamara').
+2. Backend with the env vars (TAMARA_ENABLED + TAMARA_USERS = test accounts first).
+3. Frontend.
+4. Tamara portal → Settings → Webhooks: type Order, events Approved (mandatory),
+   Authorised, Captured, Canceled, Refunded, Expired, Declined →
+   `https://api.rayhanai.com/api/v1/payments/webhook/tamara`.
+5. Check the webhook path is not challenged at the Cloudflare edge (like /webhook/moyasar).
+
+## Open owner decisions
+
+- Refund fee on a 7-day (non-offer) Tamara refund: today the flat 3.40 SAR
+  (`TAMARA_REFUND_FEE_HALALAS`), same as a card refund with no recorded fee.
+  Tamara's own fee on refunded orders is unknown.
+- A PARTIAL refund issued by hand in the Tamara portal is treated as a refund of the
+  payment (the plan is revoked), exactly like a Moyasar dashboard refund.
+- No reconcile sweep: an order approved while BOTH the callback page and the webhook fail
+  expires after 72h unauthorised (the customer is not charged).
+- Settings «اشتراكي» may still say a Tamara-bought yearly term renews.

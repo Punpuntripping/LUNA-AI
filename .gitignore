@@ -210,6 +210,7 @@ agents/deep_search_v4/tests/*
 # never-5xx webhook contract, and the boot guard that stops a live key charging
 # real cards from a dev box.
 !backend/tests/test_payments.py
+!backend/tests/test_tamara.py
 # receipts guard the NO-TAX-LANGUAGE rule (no VAT registration) — durable.
 !backend/tests/test_receipts.py
 # edge-hardening suites are durable — they pin the deploy gate (origin lock must

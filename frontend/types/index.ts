@@ -1130,6 +1130,21 @@ export interface PaymentCheckoutResponse {
    * row is priced at the campaign price (`yearly.offer` true).
    */
   offer_campaign?: CheckoutOfferCampaign | null;
+  /**
+   * May `/pay` offer «ادفع بالتقسيط مع تمارا» under the card form (246,
+   * tamara_bnpl.md)? True only on a yearly row for a user Tamara is offered
+   * to. ADDITIVE: absent = false (an older backend), and the page is as before.
+   */
+  tamara_available?: boolean;
+}
+
+/** `POST /payments/tamara/checkout` — where to send the browser. */
+export interface TamaraCheckoutResponse {
+  payment_id: string;
+  /** Tamara's hosted checkout (https://checkout.tamara.co/…). */
+  checkout_url: string;
+  amount_sar: string;
+  plan_id: string;
 }
 
 /**

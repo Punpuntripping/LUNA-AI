@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Clock, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useVerifyPayment } from "@/hooks/use-payments";
+import { useVerifyPayment, useVerifyTamara } from "@/hooks/use-payments";
 import { useAuthStore } from "@/stores/auth-store";
 import { useIntroOfferStore } from "@/stores/intro-offer-store";
 import type { PaymentVerifyResponse } from "@/types";
@@ -33,6 +33,30 @@ type Phase =
   | "failed"
   /** The verify call itself failed (transport / 4xx). */
   | "error";
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/**
+ * A Tamara return (246): `/pay/callback?provider=tamara&payment_id=<ours>`,
+ * to which Tamara appends `paymentStatus` / `orderId`. Our id is the first
+ * UUID after `payment_id=` — read that way because Tamara may append its own
+ * parameters with a second `?`. `paymentStatus` is DISPLAY-ONLY: it may turn
+ * a still-pending answer into "not completed" (the customer cancelled), and
+ * never anything into "paid" — only the server says paid.
+ */
+function readTamaraReturn(search: string): {
+  paymentId: string | null;
+  cancelled: boolean;
+} {
+  const params = new URLSearchParams(search);
+  const raw = params.get("payment_id") ?? "";
+  const paymentId = raw.match(UUID_RE)?.[0] ?? null;
+  const status = /paymentStatus=([a-z_]+)/i.exec(search)?.[1]?.toLowerCase() ?? "";
+  return {
+    paymentId,
+    cancelled: status === "canceled" || status === "cancelled" || status === "declined",
+  };
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -64,8 +88,12 @@ export default function PayCallbackPage() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const authLoading = useAuthStore((s) => s.isLoading);
   const { mutateAsync: verifyPayment } = useVerifyPayment();
+  const { mutateAsync: verifyTamara } = useVerifyTamara();
 
+  // `moyasarId` holds OUR payment id on a Tamara return (`tamara` true).
   const [moyasarId, setMoyasarId] = useState<string | null>(null);
+  const [tamara, setTamara] = useState(false);
+  const [tamaraCancelled, setTamaraCancelled] = useState(false);
   const [idRead, setIdRead] = useState(false);
   const [phase, setPhase] = useState<Phase>("restoring");
   const [result, setResult] = useState<PaymentVerifyResponse | null>(null);
@@ -78,8 +106,16 @@ export default function PayCallbackPage() {
   // — the file-level idiom in this codebase (see LoginForm), and it keeps the
   // route out of the "wrap in a Suspense boundary" build failure.
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("id");
-    setMoyasarId(id && id.trim() ? id.trim() : null);
+    const search = window.location.search;
+    if (new URLSearchParams(search).get("provider") === "tamara") {
+      const ret = readTamaraReturn(search);
+      setTamara(true);
+      setTamaraCancelled(ret.cancelled);
+      setMoyasarId(ret.paymentId);
+    } else {
+      const id = new URLSearchParams(search).get("id");
+      setMoyasarId(id && id.trim() ? id.trim() : null);
+    }
     setIdRead(true);
   }, []);
 
@@ -112,7 +148,9 @@ export default function PayCallbackPage() {
         if (cancelled) return;
 
         try {
-          const res = await verifyPayment(moyasarId);
+          const res = tamara
+            ? await verifyTamara(moyasarId)
+            : await verifyPayment(moyasarId);
           if (cancelled) return;
           setResult(res);
 
@@ -131,6 +169,14 @@ export default function PayCallbackPage() {
             return;
           }
           if (res.status === "failed") {
+            setPhase("failed");
+            return;
+          }
+          // Tamara said the customer cancelled / was declined, and the server
+          // has nothing settled: nothing was charged — say so now instead of
+          // a "processing" screen promising an activation that won't come.
+          // (The server would still grant if the order were ever captured.)
+          if (tamara && tamaraCancelled && res.status !== "paid") {
             setPhase("failed");
             return;
           }
@@ -153,7 +199,17 @@ export default function PayCallbackPage() {
     return () => {
       cancelled = true;
     };
-  }, [idRead, moyasarId, authLoading, isAuthenticated, verifyPayment, attempt]);
+  }, [
+    idRead,
+    moyasarId,
+    tamara,
+    tamaraCancelled,
+    authLoading,
+    isAuthenticated,
+    verifyPayment,
+    verifyTamara,
+    attempt,
+  ]);
 
   const retryVerify = useCallback(() => {
     startedRef.current = false;
@@ -165,7 +221,14 @@ export default function PayCallbackPage() {
   // Where a failed payment sends the user back to. The plan comes from the
   // verify response when the server knows it; /pricing is the honest fallback
   // rather than guessing a plan the user did not choose.
-  const retryHref = result?.plan_id ? `/pay/${result.plan_id}` : "/pricing";
+  // A Tamara purchase is always yearly (246).
+  const retryHref = tamara
+    ? result?.plan_id
+      ? `/pay/${result.plan_id}?term=yearly`
+      : "/pricing?term=yearly"
+    : result?.plan_id
+      ? `/pay/${result.plan_id}`
+      : "/pricing";
 
   return (
     <div
@@ -259,8 +322,10 @@ export default function PayCallbackPage() {
               لم تكتمل عملية الدفع
             </h1>
             <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
-              {result?.message ||
-                "لم يقبل مزوّد الدفع هذه العملية ولم يُخصم منك أي مبلغ. يمكنك المحاولة ببطاقة أخرى."}
+              {tamara
+                ? "لم تكتمل عملية الدفع عبر تمارا ولم يُخصم منك أي مبلغ. يمكنك المحاولة مجدداً أو الدفع بالبطاقة."
+                : result?.message ||
+                  "لم يقبل مزوّد الدفع هذه العملية ولم يُخصم منك أي مبلغ. يمكنك المحاولة ببطاقة أخرى."}
             </p>
           </div>
           <div className="flex items-center gap-3">

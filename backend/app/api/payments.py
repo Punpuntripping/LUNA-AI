@@ -6,6 +6,9 @@ caller, delegate to ``backend.app.services.payment_service``, return.
     POST /checkout          authed   price a purchase, open an `initiated` row
     POST /verify            authed   sync one payment with Moyasar's truth
     POST /webhook/moyasar   NO JWT   Moyasar's server-to-server event
+    POST /tamara/checkout   authed   a YEARLY sale through Tamara (buy now, pay later) → its checkout URL
+    POST /tamara/verify     authed   sync one Tamara order (the callback page)
+    POST /webhook/tamara    NO JWT   Tamara's notification (tamaraToken JWT, HS256)
     POST /{payment_id}/refund authed self-serve refund inside 24h
     POST /{payment_id}/consent authed record auto-renewal consent (flag-gated)
     GET  /history           authed   the caller's receipts
@@ -60,12 +63,16 @@ from backend.app.models.requests import (
     CheckoutRequest,
     DowngradeSubscriptionRequest,
     RecurringConsentRequest,
+    TamaraCheckoutRequest,
+    TamaraVerifyRequest,
     VerifyPaymentRequest,
 )
 from backend.app.services import (
     payment_method_service,
     payment_service,
     subscription_service,
+    tamara_client,
+    tamara_service,
 )
 from backend.app.services.case_service import get_user_id
 from shared.auth.jwt import AuthUser
@@ -305,6 +312,113 @@ async def moyasar_webhook(
         logger.exception("Moyasar webhook handler crashed: %s", exc)
         return {"status": "ignored", "reason": "handler_error"}
 
+    return result
+
+
+# ── Tamara (246, .claude/plans/tamara_bnpl.md) — yearly plans only ──────────
+
+@router.post("/tamara/checkout")
+async def tamara_checkout(
+    payload: TamaraCheckoutRequest,
+    response: Response,
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """Price a YEARLY sale and open a Tamara checkout session for it.
+
+    Same price, upgrade credit and guards as ``POST /checkout`` with
+    ``billing_term: "yearly"`` (and it supersedes the caller's open quote the
+    same way); the row is ``provider = 'tamara'``. Returns::
+
+        {"payment_id": "…", "checkout_url": "https://checkout.tamara.co/…",
+         "amount_sar": "790.90", "plan_id": "pro"}
+
+    The browser goes to ``checkout_url``; Tamara sends the customer back to
+    ``/pay/callback?provider=tamara&payment_id=…`` whatever the outcome.
+
+    Errors: 403 FORBIDDEN (Tamara not offered to this user), 400
+    VALIDATION_ERROR (not a Saudi mobile), the card checkout's own refusals,
+    409 PAYMENT_TAMARA_NOT_ELIGIBLE (Tamara's pre-check declined), 502
+    PAYMENT_PROVIDER_ERROR (Tamara refused the session), 503.
+    """
+    user_id = await run_db(get_user_id, supabase, current_user.auth_id)
+    result = await tamara_service.create_checkout(
+        supabase, user_id, payload.plan_id, phone=payload.phone, offer=payload.offer,
+        is_mobile=payload.is_mobile,
+    )
+    response.headers["Cache-Control"] = _NO_STORE
+    return result
+
+
+@router.post("/tamara/verify")
+async def tamara_verify(
+    payload: TamaraVerifyRequest,
+    response: Response,
+    current_user: AuthUser = Depends(get_current_user),
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """Sync one Tamara order and grant the plan once Tamara has it captured.
+
+    Same answers as ``/verify``: ``pending`` (not finished on Tamara yet),
+    ``paid`` (+ ``granted``), ``failed`` (declined / canceled / expired),
+    ``refunded``. Safe to call repeatedly.
+    """
+    user_id = await run_db(get_user_id, supabase, current_user.auth_id)
+    result = await tamara_service.verify_order(supabase, user_id, payload.payment_id)
+    response.headers["Cache-Control"] = _NO_STORE
+    return result
+
+
+def _tamara_token(request: Request) -> str:
+    """``tamaraToken`` arrives as a query parameter AND as ``Authorization:
+    Bearer`` — either is accepted; both are the same JWT."""
+    token = request.query_params.get("tamaraToken") or ""
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:]
+    return token.strip()
+
+
+@router.post("/webhook/tamara")
+async def tamara_webhook(
+    request: Request,
+    supabase: SupabaseClient = Depends(get_supabase),
+):
+    """Tamara's server-to-server notification. NOT for browsers.
+
+    Flow: verify ``tamaraToken`` (HS256 with TAMARA_NOTIFICATION_TOKEN,
+    issuer "Tamara", unexpired) → parse the body for the order id → **re-fetch
+    the order** and act only on that (``tamara_service.handle_notification``).
+
+    Responses: 200 ``{"status": "ok"|"ignored", …}`` · 401 on a bad/absent
+    token · 503 only when a retry would help (Tamara retries at 1, 3, 10, 25
+    and 60 minutes, then never again).
+    """
+    if tamara_client.verify_notification_token(_tamara_token(request)) is None:
+        raise LunaHTTPException(
+            status_code=401, code=ErrorCode.AUTH_INVALID, detail="invalid tamara token"
+        )
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        logger.warning("Tamara webhook: unparseable body")
+        return {"status": "ignored", "reason": "unparseable_body"}
+    if not isinstance(body, dict):
+        return {"status": "ignored", "reason": "unparseable_body"}
+
+    try:
+        result = await tamara_service.handle_notification(supabase, body)
+    except payment_service.WebhookRetryable as exc:
+        logger.error("Tamara webhook asking for retry: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "retry", "detail": "temporary processing failure"},
+            headers={"Retry-After": "60"},
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Tamara webhook handler crashed: %s", exc)
+        return {"status": "ignored", "reason": "handler_error"}
     return result
 
 

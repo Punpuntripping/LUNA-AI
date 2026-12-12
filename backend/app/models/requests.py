@@ -443,6 +443,33 @@ class CheckoutRequest(BaseModel):
         return _reject_null_bytes(v) if isinstance(v, str) else v
 
 
+class TamaraCheckoutRequest(BaseModel):
+    """POST /api/v1/payments/tamara/checkout (246, tamara_bnpl.md)
+
+    A YEARLY sale paid through Tamara. ``plan_id`` / ``offer`` mean exactly what
+    they mean on /checkout (the server prices it the same way); ``phone`` is the
+    customer's Saudi mobile, which Tamara requires and we never store — it is
+    checked (05… / +9665…) in ``tamara_service`` so a bad value is refused in
+    Arabic, not with FastAPI's English 422 (rule 5).
+    """
+    plan_id: str = Field(..., min_length=1, max_length=64)
+    offer: Optional[str] = Field(None, max_length=32)
+    phone: str = Field(..., min_length=1, max_length=32)
+    is_mobile: bool = False
+
+    @field_validator("plan_id", "offer", "phone", mode="before")
+    @classmethod
+    def check_null_bytes(cls, v):
+        return _reject_null_bytes(v).strip() if isinstance(v, str) else v
+
+
+class TamaraVerifyRequest(BaseModel):
+    """POST /api/v1/payments/tamara/verify — OUR payment id, from the callback
+    URL. Bound to the caller and to a Tamara row server-side; whatever Tamara
+    appended to the redirect is never read."""
+    payment_id: str = Field(..., min_length=1, max_length=64)
+
+
 class VerifyPaymentRequest(BaseModel):
     """POST /api/v1/payments/verify
 
