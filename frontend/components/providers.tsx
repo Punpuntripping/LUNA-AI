@@ -39,7 +39,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         attribute="class"
         defaultTheme="system"
         enableSystem
-        themes={["light", "light-conservatory", "dark"]}
+        themes={["light", "dark"]}
       >
         <QueryClientProvider client={queryClient}>
           <AuthSync />

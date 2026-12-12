@@ -4,8 +4,7 @@
 
 /* ============================================================
  * Luna Color System v2 — Committed
- * Light L1 (Herbarium Paper) — primary light  (default)
- * Light L2 (Conservatory)    — alt light    ([data-theme="light-conservatory"])
+ * Light L1 (Herbarium Paper) — the only light theme (default)
  * Dark  D6 (Full Systematized Scales) — primary dark  (.dark)
  *   Two seed scales (Aubergine 25–900, Sage 25–900); every token a pointer.
  *   Replaces the disabled D1 (Aubergine + Sage Voice) and D4 (Twilight Garden).
@@ -27,6 +26,8 @@
     --surface-2:       #EFE9E1;
     --surface-3:       #E5DED2;
     --surface-sidebar: #EFE9E1;
+    /* «المخرجات» pane — a shade lighter than the chat canvas (see .wi-surface) */
+    --surface-workspace: #FFFDF9;
 
     --border:          #E0D6CA;
     --border-strong:   #C9BDAB;
@@ -235,55 +236,6 @@
   }
 
   /* ============================================================
-   * L2 — Conservatory (light alt — green-tinted, pairs with D4)
-   * Sage = identity (CTA, focus, brand). Aubergine = architecture (text, user voice).
-   * Canvas is faintly chlorophyll-touched — the room is the conservatory.
-   * ============================================================ */
-  .light-conservatory,
-  [data-theme="light-conservatory"] {
-    --canvas:          #F0F3EF;
-    --surface-1:       #FBFCFA;
-    --surface-2:       #E5EAE5;
-    --surface-3:       #D8E2DB;
-    --surface-sidebar: #E5EAE5;
-
-    --border:          #D4DDD7;
-    --border-strong:   #B5C2BA;
-
-    --text-primary:    #18141A;
-    --text-secondary:  #373541;
-    --text-muted:      #5A7367;
-    --text-subtle:     #8FA39A;
-
-    --primary:         #3D5A4D;
-    --primary-fg:      #FBFCFA;
-    --primary-hover:   #2D4439;
-
-    --brand-soft-bg:   #D8E2DB;
-    --brand-soft-fg:   #243A30;
-    --pill-bg:         #D8E2DB;
-    --pill-fg:         #243A30;
-
-    --accent:          #3D5A4D;
-    --accent-fg:       #FBFCFA;
-    --accent-soft:     rgba(61, 90, 77, 0.08);
-    --accent-line:     #3D5A4D;
-
-    --bubble-user-bg:  #373541;
-    --bubble-user-fg:  #F0F3EF;
-
-    --ring:            #3D5A4D;
-
-    /* Single shadow tone — aubergine-tinted, no neutral black under depth. */
-    --shadow-xs: 0 1px 2px rgba(24, 20, 26, 0.05);
-    --shadow-sm: 0 1px 2px rgba(24, 20, 26, 0.05);
-    --shadow-md: 0 1px 2px rgba(24, 20, 26, 0.05);
-    --shadow-lg: 0 1px 2px rgba(24, 20, 26, 0.05);
-    /* Soft sage halo — accent @ 8%, no hard outer ring. */
-    --ring-focus: 0 0 0 3px rgba(61, 90, 77, 0.08);
-  }
-
-  /* ============================================================
    * D — Warm Slate · Paper-Ink (dark primary) — depth pass 2026-11-29
    *
    * Warm-neutral charcoal surfaces; the brand carries ALL the color.
@@ -309,6 +261,9 @@
     --surface-2:       #322E2B;
     --surface-3:       #3E3A35;
     --surface-sidebar: #110F0D;  /* deepest plane (light sidebar also steps down) */
+    /* «المخرجات» pane — a shade lighter than the chat canvas, still under
+       surface-1 so the cards in it stay the raised plane (see .wi-surface) */
+    --surface-workspace: #221F1C;
 
     /* Borders — clear of the surface they outline */
     --border:          #47433E;
@@ -399,6 +354,16 @@
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
     --shadow-md: 0 6px 14px rgba(0, 0, 0, 0.50), 0 1px 2px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.05);
     --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.60), 0 2px 6px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  /* «المخرجات» pane (WorkspacePane and its phone overlay) — painted a shade
+     off the chat canvas so the two never read as one page (owner 2026-12-12).
+     It re-points --canvas inside the pane rather than recolouring one box, so
+     everything in it painted "on the canvas" — the add-item bar, sticky
+     headers, fades, inputs — moves with it. Dialogs and menus portalled out of
+     the pane keep the page canvas. Tweak the colour in --surface-workspace. */
+  .wi-surface {
+    --canvas: var(--surface-workspace);
   }
 
   /* Default border colour. A bare `border` / `border-b` / `divide-y` with no

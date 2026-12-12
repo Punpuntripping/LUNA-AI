@@ -221,7 +221,9 @@ function WorkspacePaneBody({ conversationId }: WorkspacePaneProps) {
   }
 
   return (
-    <div className="flex h-full flex-col bg-background">
+    // `wi-surface` (globals.css): the pane's own shade, so it never reads as
+    // the chat — every `bg-background` inside it follows.
+    <div className="wi-surface flex h-full flex-col bg-background">
       <PaneHeader
         item={inDetailMode ? item ?? null : null}
         inDetailMode={inDetailMode}

@@ -246,7 +246,7 @@ export function ChatLayoutClient({ children }: ChatLayoutClientProps) {
           page paint under the notch and the home indicator. */}
       {showOverlay && (
         <div
-          className="fixed inset-0 z-[60] flex flex-col bg-background md:hidden"
+          className="wi-surface fixed inset-0 z-[60] flex flex-col bg-background md:hidden"
           style={{
             paddingTop: "env(safe-area-inset-top)",
             paddingBottom: "env(safe-area-inset-bottom)",
