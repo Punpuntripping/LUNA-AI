@@ -1195,14 +1195,16 @@ def _public_page_urls_for_reference_rows(
             if article_id:
                 article_by_n[n] = article_id
         elif domain == "compliance":
-            # ``item_id`` IS ``services.id`` — verified live on all 509 rows
-            # (2026-08-19). There is deliberately NO ``ref_id`` fallback: unlike
-            # every other wing's prefix, ``compliance:<hash>`` carries a
-            # sha1[:16] of the ``service_ref``, not the id, and a digest cannot
-            # be inverted. A row with no ``item_id`` therefore gets no button
-            # rather than a guessed one.
-            if item_id:
-                service_by_n[n] = item_id
+            # ``item_id`` IS ``services.id``. deep_search's ``compliance:<hash>``
+            # ref_id is a sha1[:16] of the ``service_ref`` — a digest cannot be
+            # inverted, so it gets NO fallback and a row without ``item_id``
+            # gets no button rather than a guessed one. simple_search's
+            # ``service:<services.id>`` carries the id itself, so it does.
+            service_id = item_id or _uuid_or_empty(
+                ref_id[len("service:"):] if ref_id.startswith("service:") else ""
+            )
+            if service_id:
+                service_by_n[n] = service_id
         elif domain == "principles":
             # An official judicial principle has no page in our library (no
             # wing, no sidecar slug) — its official exit is the source PDF on

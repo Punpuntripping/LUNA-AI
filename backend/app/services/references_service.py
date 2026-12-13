@@ -146,6 +146,10 @@ _ARTICLE_SHELL_CONTENT_CHARS = 2_000
 # two: it hard-assumes a chunks_v2.id (plan §6.2 / §9 trap 4).
 _ARTICLE_PREFIX = "article:"
 _REGDOC_PREFIX = "regdoc:"
+# simple_search's government service: ``service:<services.id>`` under
+# ``domain='compliance'`` (``agents/simple_search/models.py`` LEVEL_REF_PREFIX).
+# Unlike deep_search's ``compliance:<sha1[:16]>`` digest, the id rides in whole.
+_SERVICE_PREFIX = "service:"
 
 
 # ---------------------------------------------------------------------------
@@ -812,18 +816,20 @@ async def _build_compliance_shells(
     resolve at write time fall through to a stub card via ``shells_by_n``
     omission.
 
-    ⚠ ``item_id`` being the ONLY usable handle is also what
-    ``library_items_service._guide_ids_for_services`` depends on to find the
-    service's published guide — so a row that loses it loses both its card
-    details and its «افتح الدليل الشامل للخدمة في ريحان» exit. Verified live
-    2026-08-19: all 509 compliance rows carry one.
+    ⚠ ``item_id`` is the handle ``library_items_service._guide_ids_for_services``
+    depends on to find the service's published guide.
+
+    simple_search rows (``service:<services.id>``) are the exception to "ref_id
+    is useless here": before 2026-12-13 the write path left their ``item_id``
+    NULL (27 rows), and every one rendered as «[المصدر غير متوفر]». They resolve
+    from the ref_id tail — see :func:`_service_id_from_row`.
     """
     rows_by_id: dict[str, list[dict]] = {}
     for row in rows:
-        service_id = row.get("item_id")
+        service_id = _service_id_from_row(row)
         if not service_id:
             continue
-        rows_by_id.setdefault(str(service_id), []).append(row)
+        rows_by_id.setdefault(service_id, []).append(row)
 
     if not rows_by_id:
         return {}
@@ -859,6 +865,23 @@ async def _build_compliance_shells(
             shells_by_n[n] = shell
 
     return shells_by_n
+
+
+def _service_id_from_row(row: dict) -> str:
+    """Return ``services.id`` (uuid text) for a ``compliance`` row, or ``""``.
+
+    Prefers ``item_id``; falls back to the ``service:<uuid>`` ref_id simple_search
+    emits. A deep_search ``compliance:<sha1[:16]>`` ref_id is a one-way digest and
+    yields ``""`` — those rows have always carried an ``item_id``.
+    """
+    item_id = row.get("item_id")
+    if item_id:
+        return str(item_id)
+    ref_id = (row.get("ref_id") or "").strip()
+    if ref_id.startswith(_SERVICE_PREFIX):
+        candidate = ref_id[len(_SERVICE_PREFIX):]
+        return candidate if _looks_like_uuid(candidate) else ""
+    return ""
 
 
 def _fetch_services_by_id(
@@ -1547,7 +1570,13 @@ def persist_item_references(
             item_uuid = case_id_by_ref.get(case_ref)
         elif ref.domain == "compliance":
             sref = service_ref_by_ura_ref_id.get(ref.ref_id, "")
-            item_uuid = service_id_by_ref.get(sref) if sref else None
+            if sref:
+                item_uuid = service_id_by_ref.get(sref)
+            else:
+                # simple_search: ``service:<services.id>`` — no URA result, the
+                # PK rides in directly. Without this the row was written with
+                # item_id=NULL and rendered as «[المصدر غير متوفر]».
+                item_uuid = _service_id_from_row({"ref_id": ref.ref_id}) or None
         elif ref.domain == "circulars":
             # ref_id = "circular:<uuid>" — the circulars.id rides in directly
             # (like regulations), so strip the prefix and validate as a uuid.

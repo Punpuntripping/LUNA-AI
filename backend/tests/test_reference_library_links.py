@@ -335,11 +335,9 @@ def test_the_stale_service_sidecar_rows_are_never_read() -> None:
 
 
 def test_a_compliance_row_with_no_item_id_gets_no_button() -> None:
-    """Unlike every other wing, compliance has NO ``ref_id`` fallback — and must
-    not grow one. ``compliance:<sha1>`` is a one-way digest of the service_ref,
-    so there is nothing to recover from it; a fallback here could only be a
-    guess. (Verified live 2026-08-19: all 509 rows carry an ``item_id``, so this
-    path is defensive, not load-bearing.)"""
+    """A deep_search ``compliance:<sha1>`` ref_id has NO fallback — and must not
+    grow one. It is a one-way digest of the service_ref, so there is nothing to
+    recover from it; a fallback here could only be a guess."""
     supabase = corpus(
         service_guides=[guide(SVC_ID)],
         seo_item_meta=[meta("compliance", GUIDE_ID, "isdar-sak")],
@@ -347,6 +345,19 @@ def test_a_compliance_row_with_no_item_id_gets_no_button() -> None:
     urls = run(lis.public_page_urls_for_reference_rows(supabase, [compliance_ref(1, None)]))
     assert urls == {}
     assert supabase.queries == []
+
+
+def test_a_simple_search_service_row_falls_back_to_its_ref_id_tail() -> None:
+    """simple_search writes ``service:<services.id>`` — unlike the digest above,
+    that tail IS the id. Rows written before 2026-12-13 have ``item_id=NULL``
+    and must still reach their guide."""
+    supabase = corpus(
+        service_guides=[guide(SVC_ID)],
+        seo_item_meta=[meta("compliance", GUIDE_ID, "isdar-sak")],
+    )
+    row = ref_row(n=1, domain="compliance", ref_id=f"service:{SVC_ID}", item_id=None)
+    urls = run(lis.public_page_urls_for_reference_rows(supabase, [row]))
+    assert urls == {1: "/compliance/isdar-sak"}
 
 
 def test_a_guide_lookup_failure_only_costs_the_service_cards() -> None:
