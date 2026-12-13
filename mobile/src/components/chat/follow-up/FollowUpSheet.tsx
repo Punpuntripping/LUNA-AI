@@ -68,11 +68,11 @@ import { MSG_PICKER_FAILED } from "../Composer";
 // sheet that opens with the same reply (a Modal; this is simply under it).
 
 const SLIDE_MS = 260;
-/** Of the window, with the keyboard down. */
-const CLOSED_MAX_FRACTION = 0.62;
+/** Of the window, with the keyboard down (owner 12-13: at most a third). */
+const CLOSED_MAX_FRACTION = 0.33;
 const MIN_HEIGHT = 168;
 const OUTER_MARGIN = 8;
-const BOX = 28;
+const BOX = 24;
 
 const MSG_QUESTION_FILES_MAX = `الحد الأقصى ${MAX_DOCUMENTS_PER_QUESTION} ملفات لكل سؤال`;
 const MSG_UPLOADING = "جارٍ رفع الملفات…";
@@ -342,7 +342,7 @@ export function FollowUpSheet({
                   ) : null}
                 </View>
               ) : null}
-              <AppText variant="xl" weight={500} accessibilityRole="header" style={styles.question} testID="follow-up-question">
+              <AppText variant="base" weight={600} accessibilityRole="header" style={styles.question} testID="follow-up-question">
                 {question.text}
               </AppText>
 
@@ -362,16 +362,16 @@ export function FollowUpSheet({
                       ]}
                     >
                       <View style={[styles.box, { backgroundColor: colours.surface2, borderRadius: radius.default }]}>
-                        <AppText variant="sm" tone="muted" style={styles.tabular}>
+                        <AppText variant="xs" weight={600} tone="muted" style={styles.tabular}>
                           {i + 1}
                         </AppText>
                       </View>
                       <View style={styles.choiceText}>
-                        <AppText variant="base" weight={600}>
+                        <AppText variant="sm" weight={700}>
                           {option.label}
                         </AppText>
                         {option.description ? (
-                          <AppText variant="sm" tone="muted">
+                          <AppText variant="xs" tone="muted">
                             {option.description}
                           </AppText>
                         ) : null}
@@ -397,11 +397,11 @@ export function FollowUpSheet({
                       <Icon name="attachFile" size={16} colour={colours.primary} />
                     </View>
                     <View style={styles.choiceText}>
-                      <AppText variant="base" weight={600}>
+                      <AppText variant="sm" weight={700}>
                         {FOLLOW_UP_COPY.attach}
                       </AppText>
                       {question.document ? (
-                        <AppText variant="sm" tone="muted">
+                        <AppText variant="xs" tone="muted">
                           {question.document}
                         </AppText>
                       ) : null}
@@ -458,7 +458,7 @@ export function FollowUpSheet({
               >
                 {/* Keyed by its text: a shrink-wrapped Naskh label can keep a
                     stale width on Android when only the text changes. */}
-                <AppText key={actionLabel} variant="base" weight={600} style={{ color: canAdvance ? colours.primaryFg : colours.textPrimary }}>
+                <AppText key={actionLabel} variant="sm" weight={700} style={{ color: canAdvance ? colours.primaryFg : colours.textPrimary }}>
                   {actionLabel}
                 </AppText>
               </Pressable>
@@ -528,20 +528,22 @@ const styles = StyleSheet.create({
   card: { borderWidth: StyleSheet.hairlineWidth },
   // Shrinks (and scrolls) when the cap is reached; never grows past its content.
   scroll: { flexGrow: 0, flexShrink: 1 },
-  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 },
+  // Compact like the web sheet (80d32f5): smaller type and spacing.
+  scrollContent: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 },
   // 40 = the ✕'s column: neither the counter nor any line of the question runs under it.
-  meta: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24, marginBottom: 4, paddingEnd: 40 },
+  meta: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 24, marginBottom: 2, paddingEnd: 40 },
   tag: { paddingHorizontal: 8, paddingVertical: 1 },
   tabular: { fontVariant: ["tabular-nums"] },
   question: { paddingEnd: 40 },
-  choices: { marginTop: 10 },
+  choices: { marginTop: 6 },
   // The pressed tint reaches a little past the text on both sides.
+  // minHeight 44 keeps a full-size touch target.
   choice: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
-    minHeight: 52,
-    paddingVertical: 10,
+    gap: 10,
+    minHeight: 44,
+    paddingVertical: 6,
     paddingHorizontal: 8,
     marginHorizontal: -8,
   },
@@ -553,29 +555,29 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 10,
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  // Centred on a one-line field (40 high), at the bottom of a taller one.
+  // Centred on a one-line field (36 high), at the bottom of a taller one.
   bottomBox: { marginBottom: 6 },
   input: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 36,
     maxHeight: 112,
-    paddingTop: 7,
-    paddingBottom: 7,
+    paddingTop: 5,
+    paddingBottom: 5,
     textAlign: "right",
     writingDirection: "rtl",
   },
   action: {
-    minWidth: 76,
-    height: 40,
-    paddingHorizontal: 16,
+    minWidth: 68,
+    height: 36,
+    paddingHorizontal: 14,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  finishing: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 14, gap: 8 },
+  finishing: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12, gap: 8 },
   finishingHead: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 28, paddingEnd: 40 },
   finishingText: { flex: 1 },
   finishAction: { alignSelf: "flex-start", marginTop: 4 },
