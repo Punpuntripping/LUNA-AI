@@ -8,7 +8,7 @@
 
 **Origin:** the design came out of /reflect, 2026-12-12 and 12-13, and the owner approved it with "go with your option, your conclusions are correct".
 **Code name:** `supplementary`. Do not use the name `completion_search`: that is already the exact-text helper («النصوص المثبّتة», `agents/completion_search/`, plan `completion_search.md`).
-**Rollout (D19):** test accounts first, behind `SUPPLEMENTARY_SEARCH_ENABLED` + `SUPPLEMENTARY_SEARCH_USERS`. The accounts are enterprise@ and xl0rch, the same two that have the search assessor today.
+**Rollout (D19):** test accounts first, behind `SUPPLEMENTARY_SEARCH_ENABLED` + `SUPPLEMENTARY_SEARCH_USERS`. The accounts are enterprise@ and xl0rch, the same two that have the search assessor today. **EVERYONE since 2026-12-13 ~20:03 UTC (owner "ship for all users")**: `SUPPLEMENTARY_SEARCH_USERS` set to `""` on luna-backend, code at 11840aa. Rollback: put enterprise@'s user_id back in `SUPPLEMENTARY_SEARCH_USERS`, or set `SUPPLEMENTARY_SEARCH_ENABLED=false`.
 **No new LLM agent.** The planner, the expanders and the aggregator already exist. Grading the earlier sub-queries and carrying their sources over is done in code.
 **No database change (owner question 12-13):** no new table, no new column, no new index (§10).
 **Revised 12-13 (owner):**
@@ -405,7 +405,7 @@ A blind pairwise judge compares the new report against the original. The report 
 | 4 | Local replay (§11), report, owner review. Fix and repeat until the owner is satisfied. | nothing |
 | 4b | Web: `WI-<n>` as a dark-green link (§8.3). It can be built alongside 1–4. | everyone (harmless) |
 | 5 | Deploy with the flag on for the 2 test accounts. Warn first: a master push kills searches that are running (`project_redeploy_kills_inflight_searches`). Then live checks in the test accounts: one attachment follow-up, one sheet answer, one thread not yet discussed. | test accounts |
-| 6 | The owner decides on a wider rollout. Users without the assessor get no `<open_points>`; the planner's brief carries the focus (D11). | owner's call |
+| 6 | The owner decides on a wider rollout. Users without the assessor get no `<open_points>`; the planner's brief carries the focus (D11). **Done 12-13: everyone** (`SUPPLEMENTARY_SEARCH_USERS=""`). | owner's call |
 
 Build on a branch off master. The local `C:\Programming\LUNA_AI` checkout is a dirty mobile branch with unrelated edits in the same agent files, so don't build there.
 
