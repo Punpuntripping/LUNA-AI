@@ -265,6 +265,13 @@ class PriorReport(BaseModel):
     alias: str = Field(description='The card alias the user sees, e.g. "WI-1"')
     title: str = Field(description="The report's title")
     body_md: str = Field(description="The report's full text, references stripped")
+    cites: list[str] = Field(
+        default_factory=list,
+        description=(
+            "ref_ids of the sources the planner recalled that this report cited "
+            "(D26); shown on the report's tag as their [n] in this turn's references"
+        ),
+    )
 
 
 class AggregatorOutput(BaseModel):

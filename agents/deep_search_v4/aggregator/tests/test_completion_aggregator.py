@@ -72,7 +72,7 @@ def _ref() -> Reference:
 
 
 def test_prompt_version():
-    assert COMPLETION_PROMPT_VERSION == "completion-v1"
+    assert COMPLETION_PROMPT_VERSION == "completion-v2"
 
 
 @pytest.mark.parametrize("key", KEYS)
@@ -123,8 +123,11 @@ def test_the_rules_say_what_the_plan_says():
         "Never reverse an earlier conclusion silently.",
         "`planner_brief`",
         "cite them with `[n]`",
+        '`sources="7, 9"`',
     ):
         assert text in rules, text
+    # Neutral: never framed as what the user asked about (D26).
+    assert "asked" not in rules
     # The alias is never bracketed, and documents keep the base rule.
     assert "[WI-" not in rules
     on = get_aggregator_prompt("prompt_1", completion=True)
@@ -166,6 +169,21 @@ def test_the_blocks_are_inserted_before_the_context_blocks_and_nothing_else_move
     assert msg.index("</prior_reports>") < msg.index("<completion_focus>")
     assert msg.index("</completion_focus>") < msg.index("<context_blocks>")
     assert '<report alias="WI-1" title="مدة الإخطار">' in msg
+    assert '<report alias="WI-3" title="التعويض">' in msg
+
+
+def test_a_report_names_the_recalled_sources_it_cited_by_their_n():
+    """D26: the report's tag carries this turn's [n] of the recalled sources it
+    cited — sorted, once each; a source with no reference here is left out."""
+    refs = [
+        Reference(n=n, source_type="article", regulation_title="نظام", title="مادة", relevance="high",
+                  ref_id=f"reg:{n}")
+        for n in (1, 7, 9)
+    ]
+    wi1 = PriorReport(alias="WI-1", title="مدة الإخطار", body_md="نص", cites=["reg:9", "reg:7", "reg:gone"])
+    wi3 = PriorReport(alias="WI-3", title="التعويض", body_md="نص", cites=["reg:gone"])
+    msg = build_aggregator_user_message(_input(prior_reports=[wi1, wi3]), refs)
+    assert '<report alias="WI-1" title="مدة الإخطار" sources="7, 9">' in msg
     assert '<report alias="WI-3" title="التعويض">' in msg
 
 

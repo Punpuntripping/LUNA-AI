@@ -13,8 +13,11 @@ recalled source is rebuilt from the report's stored search results, as a
 carried source is (:mod:`.carry`): no search, no model call, and it reaches the
 aggregator as a source it can cite. It is the new report's own reference: the
 citation shows «[n]», not the citing report's «WI-n» chip (``recalled: true``
-in ``supplement.carried`` tells the frontend, D25). The expanders get the
-recalled titles only.
+in ``supplement.carried`` tells the frontend, D25). The expanders get each
+recalled source's full text, as texts this search already holds that matter for
+understanding the question — never as what the user asked about (D26). The
+aggregator sees, on each earlier report's tag, the ``[n]`` of the recalled
+sources that report cited (D26).
 
 * **Cited** — a ``workspace_item_references`` row with ``used``. The pinned
   Article 40 (``articles``) is left out, as carry leaves it out: it is pinned
@@ -49,6 +52,9 @@ logger = logging.getLogger(__name__)
 MAX_REFS_PER_REPORT = 30
 #: One line each, never a paragraph.
 MAX_TITLE_CHARS = 180
+#: The most of one recalled text an expander reads (D26). Above the corpus
+#: p90 (5.2k characters; average 2.9k), so it only cuts an outlier.
+MAX_RECALL_TEXT_CHARS = 6000
 
 _REFS_BATCH = 8
 _ID_BATCH = 100
@@ -283,9 +289,23 @@ def recalled_sources(refs: Iterable[RecallRef]) -> list[CarriedSource]:
     return out
 
 
-def recalled_lines(refs: Iterable[RecallRef]) -> list[str]:
-    """``- WI-2 · <title>`` — what an expander is told it already holds."""
-    return [f"- {r.alias} · {r.title}" for r in refs]
+def recalled_text(ref: RecallRef) -> str:
+    """The source's text as the aggregator reads it (``render_aggregator_content``),
+    for the expanders (D26), cut at :data:`MAX_RECALL_TEXT_CHARS`. Stored real:
+    the caller encodes it. ``""`` when the row cannot be rebuilt; never raises."""
+    try:
+        from agents.deep_search_v4.aggregator.preprocessor import render_aggregator_content
+
+        result = rebuild_result(ref.row)
+        if result is None:
+            return ""
+        text = (render_aggregator_content(result.for_aggregator()) or "").strip()
+    except Exception as exc:  # noqa: BLE001 — the title still goes
+        logger.warning("supplementary: recalled text of %s not rendered: %s", ref.id, exc)
+        return ""
+    if len(text) > MAX_RECALL_TEXT_CHARS:
+        text = text[:MAX_RECALL_TEXT_CHARS].rstrip() + " …"
+    return text
 
 
 __all__ = [
@@ -293,7 +313,8 @@ __all__ = [
     "RecallRef",
     "load_prior_refs",
     "parse_ref_id",
-    "recalled_lines",
+    "MAX_RECALL_TEXT_CHARS",
+    "recalled_text",
     "recalled_sources",
     "ref_key",
     "ref_title",

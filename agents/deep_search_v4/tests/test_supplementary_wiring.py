@@ -455,7 +455,9 @@ def test_the_aggregator_reads_the_report_and_the_focus_once_escaped(completion_t
 
     out, bundle, _deps = completion_turn
     body = strip_refs(REPORT_BODY)
-    assert out["prior_reports"] == [{"alias": "WI-1", "title": bundle.picked[0].title, "body_md": body}]
+    assert out["prior_reports"] == [
+        {"alias": "WI-1", "title": bundle.picked[0].title, "body_md": body, "cites": []},
+    ]
     assert out["completion_focus_md"] == bundle.focus_md
     (msg,) = out["agg_messages"]
     assert html.escape(body, quote=False) in msg and "&amp;lt;" not in msg

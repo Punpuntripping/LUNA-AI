@@ -14,6 +14,7 @@ from agents.deep_search_v4.supplementary.recall import (
     load_prior_refs,
     parse_ref_id,
     recalled_sources,
+    recalled_text,
     ref_title,
     render_cited_refs,
 )
@@ -143,6 +144,14 @@ def test_load_caps_the_lines_per_report(monkeypatch):
 def _recall(id_: str, ref_id: str, row: dict, item_id: str = "wi1", alias: str = "WI-1") -> RecallRef:
     return RecallRef(id=id_, alias=alias, item_id=item_id, n=1, ref_id=ref_id, domain="regulations",
                      title="ت", row=row)
+
+
+def test_the_expanders_read_the_text_the_aggregator_reads(monkeypatch):
+    r = _recall("WI-1·1", "reg:a", reg("a"))
+    assert recalled_text(r) == "نص مادة تجريبية a"
+    monkeypatch.setattr("agents.deep_search_v4.supplementary.recall.MAX_RECALL_TEXT_CHARS", 5)
+    assert recalled_text(r) == "نص ما …"
+    assert recalled_text(_recall("WI-1·2", "reg:x", {"ref_id": "reg:x"})) == ""
 
 
 def test_recalled_sources_are_citable_copies_from_the_citing_report():

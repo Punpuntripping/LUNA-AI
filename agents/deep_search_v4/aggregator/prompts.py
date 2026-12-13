@@ -844,7 +844,7 @@ def with_file_refs(prompt: str) -> str:
 # ---------------------------------------------------------------------------
 
 #: Recorded with the aggregator run when the rules are on.
-COMPLETION_PROMPT_VERSION = "completion-v1"
+COMPLETION_PROMPT_VERSION = "completion-v2"
 
 #: The rules go right after this rule of _SHARED_ROLE_AR: <prior_reports> is
 #: the other block that is not a basis for `[n]`.
@@ -863,6 +863,7 @@ _COMPLETION_RULES_AR = """\
     - Write the alias bare, as `WI-<n>`, with no brackets of any kind, so it is never mistaken for a `[n]` citation or a file tag.
     - Name only the aliases on the `<report>` tags of `<prior_reports>`. These are the only aliases that belong in the answer: the user sees these reports as cards and the alias opens the card. A `case_document` is still named by what it is.
     - A reminder carries no `[n]`. A prior report is not a reference: `[n]` comes only from `<references>`, as everywhere.
+  - **A report's `sources`.** A `<report>` tag may carry `sources="7, 9"`: references in `<references>` that this report cited — the texts behind its conclusions, now in this turn's references. When the answer relies on one of these texts, cite it with its `[n]` like any reference.
   - **A changed conclusion is said openly.** When the new facts or the new sources change a conclusion of an earlier report, say so plainly: what was concluded there (name its card), what changed, and why. Never reverse an earlier conclusion silently.
   - **What the new information rules out.** When it matters to the answer, say what the new information excludes — the `planner_brief` block states it, under «ما غيّرته المعلومة الجديدة».
   - **Carried sources.** Some references in `<references>` were kept by an earlier search and carried into this one; they are ordinary references — cite them with `[n]` like any other.
@@ -969,17 +970,26 @@ def _esc_attr(value: object) -> str:
     return _esc(value).replace('"', "&quot;")
 
 
-def _render_completion(agg_input: "AggregatorInput") -> list[str]:
+def _render_completion(
+    agg_input: "AggregatorInput", references: "list[Reference] | None" = None,
+) -> list[str]:
     """``<prior_reports>`` + ``<completion_focus>`` and their blank lines; ``[]``
     unless the turn completes earlier reports. The focus goes only with them: on
-    its own it would be a block no rule in the prompt explains."""
+    its own it would be a block no rule in the prompt explains.
+
+    A report that cited a recalled source gets ``sources="7, 9"`` on its tag:
+    that source's ``[n]`` in this turn's ``references`` (D26). A source with no
+    reference here (cut, or never reached) is left out; none left, no attribute."""
     reports = getattr(agg_input, "prior_reports", None) or []
     if not reports:
         return []
+    n_of = {str(r.ref_id): int(r.n) for r in references or [] if getattr(r, "ref_id", None)}
     lines = ["<prior_reports>"]
     for report in reports:
+        numbers = sorted({n_of[c] for c in getattr(report, "cites", None) or [] if c in n_of})
+        sources = f' sources="{", ".join(str(n) for n in numbers)}"' if numbers else ""
         lines.append(
-            f'  <report alias="{_esc_attr(report.alias)}" title="{_esc_attr(report.title)}">'
+            f'  <report alias="{_esc_attr(report.alias)}" title="{_esc_attr(report.title)}"{sources}>'
         )
         lines.append(_esc((report.body_md or "").strip()))
         lines.append("  </report>")
@@ -1043,7 +1053,7 @@ def build_aggregator_user_message(
 
     # «البحث التكميلي» (supplementary_search.md §8.1): the reports this turn
     # completes and the points it starts from. Nothing on an ordinary search.
-    lines.extend(_render_completion(agg_input))
+    lines.extend(_render_completion(agg_input, references))
 
     # §5.3.B — planner-curated context bundle, rendered BEFORE <references>.
     # Empty list (default) emits nothing — pre-redesign behavior preserved.

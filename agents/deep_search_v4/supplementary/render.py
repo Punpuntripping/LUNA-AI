@@ -107,11 +107,12 @@ def expander_body(
     graded_in_order: Iterable[GradedSubQuery],
     *,
     cap: int = EXPANDER_LINE_CAP,
-    recalled: Iterable[str] = (),
+    recalled: Iterable[tuple[str, str, str]] = (),
 ) -> str | None:
     """``<focus>``, ``<earlier_sub_queries>`` (at most ``cap`` lines, in the
-    order given), then ``<recalled_sources>`` — the titles of the earlier
-    reports' sources this search already holds (``recall.recalled_lines``, D24).
+    order given), then ``<recalled_sources>`` — the earlier reports' sources this
+    search already holds, in full: one ``<source from title>`` per
+    ``(alias, title, text)`` (D24, D26). A source with no text keeps its title.
     A block with nothing in it is left out, and ``None`` when all are.
 
     ``focus_md`` (``open_points.render_focus``) comes unescaped by design: the
@@ -123,10 +124,22 @@ def expander_body(
     lines = [subquery_line(g) for g in list(graded_in_order)[:max(0, cap)]]
     if lines:
         parts.append("<earlier_sub_queries>\n" + "\n".join(lines) + "\n</earlier_sub_queries>")
-    held = [_esc(" ".join(str(line).split())) for line in recalled if str(line).strip()]
+    held: list[str] = []
+    for alias, title, text in recalled:
+        title = " ".join(str(title or "").split())
+        if not title and not str(text or "").strip():
+            continue
+        attrs = f'from="{_attr(alias)}" title="{_attr(title)}"'
+        body = str(text or "").strip()
+        held.append(f"<source {attrs}>\n{_esc(body)}\n</source>" if body else f"<source {attrs}/>")
     if held:
         parts.append("<recalled_sources>\n" + "\n".join(held) + "\n</recalled_sources>")
     return "\n".join(parts) if parts else None
+
+
+def _attr(value: object) -> str:
+    """``_esc`` for a double-quoted attribute value, on one line."""
+    return _esc(" ".join(str(value or "").split())).replace('"', "&quot;")
 
 
 def split_sides(

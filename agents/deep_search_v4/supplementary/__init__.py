@@ -14,7 +14,7 @@ from typing import Any
 
 from .carry import carried_before_map, inject_carried, select_carried, settle_exhausted
 from .chain import report_ref, resolve_chain
-from .grade import display_order, grade_chain
+from .grade import cited_by_report, display_order, grade_chain
 from .load import load_chain_data, load_report_rows
 from .models import (
     CEILING,
@@ -32,8 +32,8 @@ from .recall import (
     RecallRef,
     load_prior_refs,
     parse_ref_id,
-    recalled_lines,
     recalled_sources,
+    recalled_text,
     render_cited_refs,
 )
 from .render import CASE_DOMAINS, expander_body, split_sides, strip_refs
@@ -92,11 +92,21 @@ def _build(
         ref.title = encode_active(ref.title)
     for g in grading.graded:
         g.text = encode_active(g.text)
+    # D26: each report the aggregator reads names the recalled sources it cited;
+    # the aggregator sees them as those sources' [n] (prompts._render_completion).
+    by_report = cited_by_report((r.item_id for r in chain.picked), data.content, data.refs)
     prior_reports: list[dict] = []
     for ref in chain.picked:
         body = strip_refs(data.content.get(ref.item_id))
         if body:
-            prior_reports.append({"alias": ref.alias, "title": ref.title, "body_md": encode_active(body)})
+            cited = by_report.get(ref.item_id, set())
+            prior_reports.append({
+                "alias": ref.alias, "title": ref.title, "body_md": encode_active(body),
+                "cites": [s.ref_id for s in recalled_src if s.ref_id in cited],
+            })
+    held = [r for r in recalled if r.ref_id in recalled_ids]
+    # D26: the expanders read each recalled source in full.
+    held_texts = [(r, encode_active(recalled_text(r))) for r in held]
     codec = active_codec()
     if codec is not None:
         persist_new_mappings(supabase, user_id, codec)
@@ -136,7 +146,6 @@ def _build(
         metadata["chain"], metadata["graded"], exhausted, len(recalled_src), len(carried),
         qualified, metadata["expander_lines"],
     )
-    held = [r for r in recalled if r.ref_id in recalled_ids]
     return CompletionBundle(
         picked=chain.picked,
         chain=chain.reports,
@@ -145,11 +154,11 @@ def _build(
         prior_reports=prior_reports,
         expander_body_reg_md=expander_body(
             focus_md, reg_side,
-            recalled=recalled_lines(r for r in held if r.domain not in CASE_DOMAINS),
+            recalled=[(r.alias, r.title, t) for r, t in held_texts if r.domain not in CASE_DOMAINS],
         ),
         expander_body_case_md=expander_body(
             focus_md, case_side,
-            recalled=recalled_lines(r for r in held if r.domain in CASE_DOMAINS),
+            recalled=[(r.alias, r.title, t) for r, t in held_texts if r.domain in CASE_DOMAINS],
         ),
         metadata=metadata,
         focus_md=focus_md or None,

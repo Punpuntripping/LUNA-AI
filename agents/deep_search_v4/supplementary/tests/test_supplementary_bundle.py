@@ -51,7 +51,9 @@ def test_bundle_assembles_chain_grades_carry_and_text():
     assert groups == {("WI-1", 0): "G3", ("WI-1", 1): "G2", ("WI-1", 2): "G1", ("WI-2", 0): "G1"}
     assert [c.ref_id for c in bundle.carried] == ["reg:b", "reg:c"]
     # The aggregator reads the picked report only, its marks and chips stripped.
-    assert bundle.prior_reports == [{"alias": "WI-2", "title": "عنوان تجريبي 2", "body_md": "تكملة و."}]
+    assert bundle.prior_reports == [
+        {"alias": "WI-2", "title": "عنوان تجريبي 2", "body_md": "تكملة و.", "cites": []},
+    ]
     assert bundle.focus_md == "نقطة تجريبية"
     assert bundle.expander_body_reg_md.split("\n") == [
         "<focus>", "نقطة تجريبية", "</focus>", "<earlier_sub_queries>",
@@ -81,10 +83,10 @@ def test_bundle_assembles_chain_grades_carry_and_text():
     }
 
 
-def test_recalled_sources_go_first_and_reach_the_expander_as_titles():
-    """D24: the planner recalled WI-2's [2] (reg:e) and WI-1's [1] (reg:a). Both
-    go in first, the citing report as origin; the uncited b, c follow; the reg
-    expander is told it holds them, by title."""
+def test_recalled_sources_go_first_and_reach_the_expander_in_full():
+    """D24/D26: the planner recalled WI-2's [2] (reg:e) and WI-1's [1] (reg:a).
+    Both go in first, the citing report as origin; the uncited b, c follow; the
+    reg expander reads both in full; the picked WI-2 names the one it cited."""
     from agents.deep_search_v4.supplementary.recall import RecallRef
 
     supabase = _world()
@@ -108,12 +110,19 @@ def test_recalled_sources_go_first_and_reach_the_expander_as_titles():
         {"ref_id": "reg:e", "origin_item_id": "wi2", "origin_sub_query_index": -1, "recalled": True},
         {"ref_id": "reg:a", "origin_item_id": "wi1", "origin_sub_query_index": -1, "recalled": True},
     ]
-    assert bundle.expander_body_reg_md.split("\n")[-4:] == [
+    body = bundle.expander_body_reg_md
+    assert body[body.index("<recalled_sources>"):].split("\n") == [
         "<recalled_sources>",
-        "- WI-2 · نظام تجريبي: المادة الخامسة",
-        "- WI-1 · نظام تجريبي: المادة الأولى",
+        '<source from="WI-2" title="نظام تجريبي: المادة الخامسة">',
+        "نص مادة تجريبية e",
+        "</source>",
+        '<source from="WI-1" title="نظام تجريبي: المادة الأولى">',
+        "نص مادة تجريبية a",
+        "</source>",
         "</recalled_sources>",
     ]
+    # WI-2 cites reg:d [1] and reg:e [2]; of the recalled, only reg:e is its own.
+    assert [(r["alias"], r["cites"]) for r in bundle.prior_reports] == [("WI-2", ["reg:e"])]
     # No ruling recalled: the case expander has nothing at all this time.
     assert bundle.expander_body_case_md is None
 
