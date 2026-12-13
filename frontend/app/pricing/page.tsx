@@ -10,6 +10,7 @@ import {
   PricingTermToggle,
 } from "@/components/pricing/PricingTerm";
 import { YearlyPlanPricing } from "@/components/pricing/YearlyPlanPricing";
+import { planRowClass } from "@/components/pricing/plan-row";
 import {
   EARLY_ADOPTER_LABEL,
   PAYMENT_TRUST_NOTE,
@@ -17,10 +18,12 @@ import {
   SEATS_LIMITED_NOTE,
   YEARLY_PRICING_PLANS,
   fetchEarlyAdopterCampaign,
+  pricingViewOf,
   resolvePlanPricing,
   yearlyExtraUsageFeature,
   type PlanPricingView,
   type PricingPlan,
+  type PricingView,
 } from "@/lib/pricing";
 
 export const metadata: Metadata = {
@@ -48,8 +51,8 @@ export const metadata: Metadata = {
  * note both come from the campaign payload and must refresh within the window.
  * Never raise this number.
  *
- * «شهري | سنوي» (yearly_and_extra_usage.md §4) does NOT change this: both
- * views are rendered here, anonymously, and `?term=yearly` is read on the
+ * «أسبوعي | شهري | سنوي» (yearly_and_extra_usage.md §4) does NOT change this:
+ * all three views are rendered here, anonymously, and `?term=` is read on the
  * client (`PricingTermProvider`). Reading `searchParams` in this component
  * would make the page dynamic and drop the ISR window above.
  *
@@ -69,9 +72,17 @@ export default async function PricingPage() {
     plan,
     pricing: resolvePlanPricing(plan, campaign),
   }));
-  // Announce the campaign only when a card is genuinely discounted — an open
-  // flag whose payload priced nothing must not put a badge over list prices.
-  const campaignVisible = cards.some((card) => card.pricing.isPromo);
+  // «أسبوعي» = basic (a one-time week), «شهري» = pro / pro_plus / max.
+  const weeklyCards = cards.filter(({ plan }) => pricingViewOf(plan) === "weekly");
+  const monthlyCards = cards.filter(
+    ({ plan }) => pricingViewOf(plan) === "standard",
+  );
+  // Announce the campaign only when a card IN THAT VIEW is genuinely
+  // discounted — an open flag whose payload priced nothing must not put a
+  // badge over list prices.
+  const promoViews: PricingView[] = [];
+  if (weeklyCards.some((card) => card.pricing.isPromo)) promoViews.push("weekly");
+  if (monthlyCards.some((card) => card.pricing.isPromo)) promoViews.push("standard");
 
   return (
     <SitePageShell>
@@ -85,11 +96,12 @@ export default async function PricingPage() {
             </h1>
             {/* The ONLY scarcity signal permitted anywhere: no remaining count,
                 no seat total, no closing date (plan §1.10). It belongs to the
-                MONTHLY prices — a yearly purchase never touches a seat — so it
-                shows with the monthly view only. */}
-            {campaignVisible && (
+                seat-priced views (weekly / monthly) — a yearly purchase never
+                touches a seat — and only to a view with a discounted card. */}
+            {promoViews.map((view) => (
               <PricingTermPanel
-                term="standard"
+                key={view}
+                term={view}
                 className="flex flex-col items-center gap-4"
               >
                 <span
@@ -101,7 +113,7 @@ export default async function PricingPage() {
                 </span>
                 <PromoTermsLink />
               </PricingTermPanel>
-            )}
+            ))}
             {/* The yearly first-year offer is a promotional price too, so its
                 conditions travel with it (PromoTermsLink's rule). */}
             <PricingTermPanel term="yearly">
@@ -113,8 +125,11 @@ export default async function PricingPage() {
             <PricingTermToggle />
           </header>
 
+          <PricingTermPanel term="weekly">
+            <PlanCards cards={weeklyCards} />
+          </PricingTermPanel>
           <PricingTermPanel term="standard">
-            <MonthlyCards cards={cards} />
+            <PlanCards cards={monthlyCards} />
           </PricingTermPanel>
           <PricingTermPanel term="yearly">
             <YearlyCards />
@@ -143,18 +158,16 @@ export default async function PricingPage() {
 }
 
 /**
- * The monthly row — unchanged from before the toggle. Owner 2026-11-21:
- * always side by side, never 2×2. Four across from lg; below lg one swipeable
- * row (each card 17–19rem, snap). pt-4 keeps the «الأكثر شيوعاً» badge inside
- * the scroller.
+ * A weekly or monthly row — the card unchanged from before the toggle; the
+ * row's shape follows the card count (`planRowClass`).
  */
-function MonthlyCards({
+function PlanCards({
   cards,
 }: {
   cards: { plan: PricingPlan; pricing: PlanPricingView }[];
 }) {
   return (
-    <div className="-mx-4 px-4 lg:mx-0 lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-4 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
+    <div className={planRowClass(cards.length)}>
       {cards.map(({ plan, pricing }) => (
         <div
           key={plan.id}
@@ -228,7 +241,7 @@ function MonthlyCards({
  */
 function YearlyCards() {
   return (
-    <div className="-mx-4 px-4 lg:mx-auto lg:max-w-4xl lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-3 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
+    <div className={planRowClass(YEARLY_PRICING_PLANS.length)}>
       {YEARLY_PRICING_PLANS.map((plan) => (
         <div
           key={plan.id}

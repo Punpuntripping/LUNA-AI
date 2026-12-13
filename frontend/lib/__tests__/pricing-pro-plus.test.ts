@@ -51,10 +51,10 @@ test("catalog: rank order basic < pro < pro_plus < max, Max at 219.90", () => {
   assert.equal(proPlus?.nameAr, "الاحترافية بلس");
   assert.equal(proPlus?.period, "شهرياً");
   assert.equal(proPlus?.promoStepsUp, true);
-  // Pro stays the one emphasised card.
+  // Pro Plus is the one emphasised card («الأكثر شيوعاً», owner 2026-12-13).
   assert.deepEqual(
     PRICING_PLANS.filter((p) => p.highlighted).map((p) => p.id),
-    ["pro"],
+    ["pro_plus"],
   );
 });
 

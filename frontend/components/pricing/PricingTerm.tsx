@@ -10,42 +10,43 @@ import {
   type ReactNode,
 } from "react";
 import { useYearlyAvailable } from "@/hooks/use-payments";
-import { billingTermFromSearch } from "@/lib/pricing";
+import { pricingViewFromSearch, type PricingView } from "@/lib/pricing";
 import { cn } from "@/lib/utils";
-import type { BillingTerm } from "@/types";
 
 /**
- * «شهري | سنوي» on /pricing and the landing teaser
- * (`.claude/plans/yearly_and_extra_usage.md` §4).
+ * «أسبوعي | شهري | سنوي» on /pricing and the landing teaser
+ * (`.claude/plans/yearly_and_extra_usage.md` §4; «أسبوعي» = basic, owner
+ * 2026-12-13 — basic is a one-time 7-day plan, so it left the monthly row).
  *
  * ⚠ BOTH VIEWS ARE SERVER-RENDERED. /pricing is ISR and the landing page is
  * static-with-revalidate, so neither may read `searchParams` (that would make
  * the route dynamic) and neither may hide its cards behind a client-only
  * render (crawlers would see an empty grid). The server therefore renders the
- * monthly AND the yearly cards into the HTML; these three client pieces only
- * decide which panel is visible:
+ * weekly, monthly AND yearly cards into the HTML; these three client pieces
+ * only decide which panel is visible:
  *
  *   - `PricingTermProvider` holds the term. It starts on «شهري» (the default,
- *     and what the static HTML shows), then reads `?term=yearly` from
+ *     and what the static HTML shows), then reads `?term=yearly|weekly` from
  *     `window.location` after hydration — the codebase's idiom for a query
  *     param on a static route (see /pay/callback), which keeps the page out of
  *     the useSearchParams Suspense bail-out.
  *   - `PricingTermToggle` is the segmented control. A switch rewrites the URL
- *     in place (`?term=yearly` added / removed, hash kept) so the view can be
+ *     in place (`?term=yearly|weekly` added / removed, hash kept) so the view can be
  *     linked and survives a reload — `history.replaceState`, which Next keeps
  *     in sync with its router, and no navigation, so the page never refetches.
  *   - `PricingTermPanel` shows its children only for its own term (`hidden`
  *     otherwise — the markup stays in the document).
  *
  * Public since 2026-12-09 (`YEARLY_PUBLIC` true). With it false (the
- * test-accounts phase) the toggle and the yearly panel render NOTHING — not
- * even hidden markup — until `useYearlyAvailable()` says the signed-in reader
- * is sold yearly, and the static HTML is the monthly page alone.
+ * test-accounts phase) the «سنوي» option and the yearly panel render NOTHING —
+ * not even hidden markup — until `useYearlyAvailable()` says the signed-in
+ * reader is sold yearly. The toggle itself always renders: «أسبوعي» is the only
+ * way to the basic card.
  */
 
 interface PricingTermContextValue {
-  term: BillingTerm;
-  setTerm: (term: BillingTerm) => void;
+  term: PricingView;
+  setTerm: (term: PricingView) => void;
   /** Yearly is shown to this reader (`useYearlyAvailable`). */
   yearlyAvailable: boolean;
 }
@@ -60,20 +61,19 @@ function usePricingTerm(): PricingTermContextValue {
 }
 
 export function PricingTermProvider({ children }: { children: ReactNode }) {
-  const [term, setTermState] = useState<BillingTerm>("standard");
+  const [term, setTermState] = useState<PricingView>("standard");
 
   useEffect(() => {
-    if (billingTermFromSearch(window.location.search) === "yearly") {
-      setTermState("yearly");
-    }
+    const fromUrl = pricingViewFromSearch(window.location.search);
+    if (fromUrl !== "standard") setTermState(fromUrl);
   }, []);
 
-  const setTerm = useCallback((next: BillingTerm) => {
+  const setTerm = useCallback((next: PricingView) => {
     setTermState(next);
     try {
       const url = new URL(window.location.href);
-      if (next === "yearly") url.searchParams.set("term", "yearly");
-      else url.searchParams.delete("term");
+      if (next === "standard") url.searchParams.delete("term");
+      else url.searchParams.set("term", next);
       window.history.replaceState(null, "", url.toString());
     } catch {
       // The view still switched; only the shareable URL is lost.
@@ -82,7 +82,8 @@ export function PricingTermProvider({ children }: { children: ReactNode }) {
 
   const yearlyAvailable = useYearlyAvailable();
   // `?term=yearly` for a reader who is not sold yearly reads as monthly.
-  const effective: BillingTerm = yearlyAvailable ? term : "standard";
+  const effective: PricingView =
+    term === "yearly" && !yearlyAvailable ? "standard" : term;
   const value = useMemo(
     () => ({ term: effective, setTerm, yearlyAvailable }),
     [effective, setTerm, yearlyAvailable],
@@ -94,7 +95,9 @@ export function PricingTermProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const OPTIONS: { value: BillingTerm; label: string }[] = [
+// DOM order = right to left under dir="rtl": أسبوعي · شهري · سنوي.
+const OPTIONS: { value: PricingView; label: string }[] = [
+  { value: "weekly", label: "أسبوعي" },
   { value: "standard", label: "شهري" },
   { value: "yearly", label: "سنوي" },
 ];
@@ -105,7 +108,9 @@ const OPTIONS: { value: BillingTerm; label: string }[] = [
  */
 export function PricingTermToggle({ className }: { className?: string }) {
   const { term, setTerm, yearlyAvailable } = usePricingTerm();
-  if (!yearlyAvailable) return null;
+  const options = yearlyAvailable
+    ? OPTIONS
+    : OPTIONS.filter((opt) => opt.value !== "yearly");
   return (
     <div
       role="radiogroup"
@@ -117,7 +122,7 @@ export function PricingTermToggle({ className }: { className?: string }) {
       )}
       data-testid="pricing-term-toggle"
     >
-      {OPTIONS.map((opt) => {
+      {options.map((opt) => {
         const active = term === opt.value;
         return (
           <button
@@ -146,7 +151,7 @@ export function PricingTermToggle({ className }: { className?: string }) {
 }
 
 interface PricingTermPanelProps {
-  term: BillingTerm;
+  term: PricingView;
   children: ReactNode;
   className?: string;
 }

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   OFFER_NOT_AVAILABLE_NOTICE,
+  PRICING_PLANS,
   YEARLY_FULL_REFUND_CARD_NOTE,
   YEARLY_PRICING_PLANS,
   YEARLY_REFUND_DAYS,
@@ -14,6 +15,8 @@ import {
   normalizeYearlyPricing,
   offerCampaignView,
   offerSlugFromSearch,
+  pricingViewFromSearch,
+  pricingViewOf,
   resolveYearlyPricing,
   yearlyCheckoutView,
   yearlyExtraUsageFeature,
@@ -93,6 +96,28 @@ test("?term=yearly opens yearly; anything else is monthly", () => {
   assert.equal(billingTermFromSearch(""), "standard");
   assert.equal(billingTermFromSearch("?term=YEARLY"), "standard");
   assert.equal(billingTermFromSearch("?term=monthly"), "standard");
+});
+
+test("/pricing view: ?term=weekly|yearly open those views; the rest is monthly", () => {
+  assert.equal(pricingViewFromSearch("?term=weekly"), "weekly");
+  assert.equal(pricingViewFromSearch("?utm=x&term=yearly"), "yearly");
+  assert.equal(pricingViewFromSearch(""), "standard");
+  assert.equal(pricingViewFromSearch("?term=WEEKLY"), "standard");
+  assert.equal(pricingViewFromSearch("?term=monthly"), "standard");
+  // Checkout never learns a weekly term: basic is billed "standard".
+  assert.equal(billingTermFromSearch("?term=weekly"), "standard");
+});
+
+test("«أسبوعي» holds basic alone; «شهري» holds pro / pro_plus / max", () => {
+  const byView = (view: string) =>
+    PRICING_PLANS.filter((p) => pricingViewOf(p) === view).map((p) => p.id);
+  assert.deepEqual(byView("weekly"), ["basic"]);
+  assert.deepEqual(byView("standard"), ["pro", "pro_plus", "max"]);
+  // «الأكثر شيوعاً» is pro_plus on the monthly and the yearly view alike.
+  assert.deepEqual(
+    YEARLY_PRICING_PLANS.filter((p) => p.highlighted).map((p) => p.id),
+    ["pro_plus"],
+  );
 });
 
 test("checkout path: monthly unchanged, yearly carries ?term=yearly", () => {

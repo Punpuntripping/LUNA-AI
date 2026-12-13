@@ -193,7 +193,6 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
-    highlighted: true,
     // Migration 239's launch switch. Same rule as `price`: a price migration
     // and this block move as one.
     yearly: { listSar: "990.90", offerSar: "790.90", extraPoints: 100 },
@@ -218,6 +217,8 @@ export const PRICING_PLANS: PricingPlan[] = [
     period: "شهرياً",
     billingNote: "فترة الاشتراك 30 يوماً",
     promoStepsUp: true,
+    // «الأكثر شيوعاً» on the monthly AND yearly views (owner 2026-12-13; was pro).
+    highlighted: true,
     yearly: { listSar: "1490.90", offerSar: "1290.90", extraPoints: 250 },
     // Same lines as pro, in the same order. Its library-unlock allowance
     // (500) and its single parallel run are deliberately NOT bullets: no other
@@ -737,6 +738,31 @@ export type YearlyPricingPlan = PricingPlan & { yearly: YearlyPricing };
 export const YEARLY_PRICING_PLANS: YearlyPricingPlan[] = PRICING_PLANS.filter(
   (plan): plan is YearlyPricingPlan => plan.yearly !== undefined,
 );
+
+/**
+ * The view picked on /pricing's «أسبوعي | شهري | سنوي» toggle. "weekly" is a
+ * DISPLAY view only (the basic card) — never a `BillingTerm`, which is what the
+ * server bills: basic checks out as "standard".
+ */
+export type PricingView = "weekly" | "standard" | "yearly";
+
+/** Which toggle view shows a monthly-catalog plan: basic's week, or the month. */
+export function pricingViewOf(plan: Pick<PricingPlan, "period">): PricingView {
+  return plan.period === "أسبوعياً" ? "weekly" : "standard";
+}
+
+/**
+ * `?term=yearly` / `?term=weekly` → that view; anything else → "standard".
+ * /pricing only — checkout keeps `billingTermFromSearch` (no weekly term).
+ */
+export function pricingViewFromSearch(search: string): PricingView {
+  try {
+    const term = new URLSearchParams(search).get("term");
+    return term === "yearly" || term === "weekly" ? term : "standard";
+  } catch {
+    return "standard";
+  }
+}
 
 /**
  * `?term=yearly` → "yearly"; anything else (absent, misspelt, a second value)

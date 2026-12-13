@@ -10,6 +10,7 @@ import {
   PricingTermToggle,
 } from "@/components/pricing/PricingTerm";
 import { YearlyPlanPricing } from "@/components/pricing/YearlyPlanPricing";
+import { planRowClass } from "@/components/pricing/plan-row";
 import {
   EARLY_ADOPTER_LABEL,
   PAYMENT_TRUST_NOTE,
@@ -17,10 +18,12 @@ import {
   SEATS_LIMITED_NOTE,
   YEARLY_PRICING_PLANS,
   fetchEarlyAdopterCampaign,
+  pricingViewOf,
   resolvePlanPricing,
   yearlyExtraUsageFeature,
   type PlanPricingView,
   type PricingPlan,
+  type PricingView,
 } from "@/lib/pricing";
 
 /**
@@ -42,9 +45,9 @@ import {
  * no footnote at all. Activation codes still work — they are just no longer the
  * only door.
  *
- * «شهري | سنوي» (yearly_and_extra_usage.md §4): the same toggle and the same
- * yearly cards as /pricing — both views rendered here, the visible one chosen
- * on the client (`PricingTermProvider`, which also honours `?term=yearly`).
+ * «أسبوعي | شهري | سنوي» (yearly_and_extra_usage.md §4): the same toggle and
+ * the same rows as /pricing — all three views rendered here, the visible one
+ * chosen on the client (`PricingTermProvider`, which also honours `?term=`).
  */
 export async function PricingSection() {
   const campaign = await fetchEarlyAdopterCampaign();
@@ -52,7 +55,14 @@ export async function PricingSection() {
     plan,
     pricing: resolvePlanPricing(plan, campaign),
   }));
-  const campaignVisible = cards.some((card) => card.pricing.isPromo);
+  // «أسبوعي» = basic, «شهري» = pro / pro_plus / max — same split as /pricing.
+  const weeklyCards = cards.filter(({ plan }) => pricingViewOf(plan) === "weekly");
+  const monthlyCards = cards.filter(
+    ({ plan }) => pricingViewOf(plan) === "standard",
+  );
+  const promoViews: PricingView[] = [];
+  if (weeklyCards.some((card) => card.pricing.isPromo)) promoViews.push("weekly");
+  if (monthlyCards.some((card) => card.pricing.isPromo)) promoViews.push("standard");
 
   return (
     <section id="pricing" className="scroll-mt-20 bg-muted/30 py-16 sm:py-20">
@@ -65,10 +75,10 @@ export async function PricingSection() {
               أسعار واضحة، تختار ما يناسبك
             </h2>
             {/* The ONLY scarcity signal permitted anywhere: no remaining count,
-                no seat total, no closing date (plan §1.10). Monthly prices
+                no seat total, no closing date (plan §1.10). Seat-priced views
                 only — a yearly purchase never touches a seat. */}
-            {campaignVisible && (
-              <PricingTermPanel term="standard">
+            {promoViews.map((view) => (
+              <PricingTermPanel key={view} term={view}>
                 <span
                   className="mt-4 inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/5 px-4 py-1.5 text-sm font-medium text-primary"
                   data-testid="early-adopter-badge"
@@ -78,7 +88,7 @@ export async function PricingSection() {
                 </span>
                 <PromoTermsLink />
               </PricingTermPanel>
-            )}
+            ))}
             {/* The yearly first-year offer is a promotional price too. */}
             <PricingTermPanel term="yearly">
               <PromoTermsLink />
@@ -89,8 +99,11 @@ export async function PricingSection() {
             <PricingTermToggle className="mt-5" />
           </div>
 
+          <PricingTermPanel term="weekly">
+            <PlanCards cards={weeklyCards} />
+          </PricingTermPanel>
           <PricingTermPanel term="standard">
-            <MonthlyCards cards={cards} />
+            <PlanCards cards={monthlyCards} />
           </PricingTermPanel>
           <PricingTermPanel term="yearly">
             <YearlyCards />
@@ -116,14 +129,14 @@ export async function PricingSection() {
   );
 }
 
-/** The monthly row — same row as /pricing: swipeable below lg, four across from lg. */
-function MonthlyCards({
+/** A weekly or monthly row — same row as /pricing (`planRowClass`). */
+function PlanCards({
   cards,
 }: {
   cards: { plan: PricingPlan; pricing: PlanPricingView }[];
 }) {
   return (
-    <div className="mt-6 -mx-4 px-4 lg:mx-0 lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-4 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
+    <div className={cn("mt-6", planRowClass(cards.length))}>
       {cards.map(({ plan, pricing }) => (
         <div
           key={plan.id}
@@ -191,7 +204,7 @@ function MonthlyCards({
  */
 function YearlyCards() {
   return (
-    <div className="mt-6 -mx-4 px-4 lg:mx-auto lg:max-w-4xl lg:px-0 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-3 pt-4 [&>*]:w-[17rem] [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-[19rem] lg:grid lg:grid-cols-3 lg:overflow-visible lg:pb-0 lg:pt-0 lg:[&>*]:w-auto">
+    <div className={cn("mt-6", planRowClass(YEARLY_PRICING_PLANS.length))}>
       {YEARLY_PRICING_PLANS.map((plan) => (
         <div
           key={plan.id}
