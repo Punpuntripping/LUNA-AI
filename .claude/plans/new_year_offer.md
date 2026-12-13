@@ -1,6 +1,18 @@
 # «عرض السنة الجديدة» — a message-only yearly offer
 
-**Status:** BUILT in worktree `C:\Programming\LUNA_AI_new_year` (branch `feat/new-year-offer`), 2026-12-12.
+**Status:** ▶ **PREVIEW BACK ON 2026-12-13** (owner: "keep it, u can switch on"): wave 1 `published_at = now()`,
+wave 2 back to 2026-12-29 09:00 Riyadh; both preview accounts see 1 message (RPC-verified). Still only the 2 preview
+recipients — **245c (send to everyone) NOT run**; it still needs the owner's explicit "send" to the recounted numbers.
+(The 12-12 pause moved the 6 messages to 2099; if ever paused again the same way, resume with:)
+```sql
+UPDATE public.announcements SET published_at = now()
+ WHERE offer_campaign_id = 'new_year_2027' AND published_at = '2099-01-01 00:00:00+03';   -- wave 1 (3 rows)
+UPDATE public.announcements SET published_at = '2026-12-29 09:00:00+03'
+ WHERE offer_campaign_id = 'new_year_2027' AND published_at = '2099-01-02 00:00:00+03';   -- wave 2 (3 rows)
+```
+(if resuming on/after 12-29, decide with the owner which wave to show; the newer published one replaces the older.)
+
+Built in worktree `C:\Programming\LUNA_AI_new_year` (branch `feat/new-year-offer`), 2026-12-12.
 Owner approved the terms §12 line + applying 244/245 (12-12). **244 + 245 APPLIED to prod 12-12 ~14:50 Riyadh**
 (verified: grant = full weekly, pricing doc updated, campaign tables RLS on / no client access, «رسائل ريحان» unchanged
 for 400 sampled users). NOT pushed, no campaign row (245b), nothing sent.
