@@ -2,6 +2,7 @@ import type { MarkedToken, Token } from "marked";
 import { Fragment, type ReactNode } from "react";
 import { Text } from "react-native";
 
+import { splitWiAliases, wiLinkLabel } from "@/lib/markdown/wi-aliases";
 import { fontFamilyFor } from "@/theme/fonts";
 
 import { decodeEntities } from "../../entities";
@@ -22,7 +23,7 @@ export function renderInline(tokens: Token[] | undefined, ctx: RenderCtx, keyPre
         return token.tokens?.length ? (
           <Text key={key}>{renderInline(token.tokens, ctx, key)}</Text>
         ) : (
-          decodeEntities(token.text)
+          renderPlainText(decodeEntities(token.text), ctx, key)
         );
       case "escape":
         return token.text;
@@ -68,20 +69,53 @@ export function renderInline(tokens: Token[] | undefined, ctx: RenderCtx, keyPre
   });
 }
 
+/** A leaf text run: as it is, or — with `ctx.wiLinks` (the report viewer) —
+ *  cut at the «WI-3» aliases that have a card, each one a link that opens it
+ *  (web MarkdownRenderer `abbr`, remark-wi-links). An alias with no card stays
+ *  text: never a dead link. */
+function renderPlainText(text: string, ctx: RenderCtx, key: string): ReactNode {
+  const wiLinks = ctx.wiLinks;
+  if (!wiLinks || !text.includes("WI")) return text;
+  const segments = splitWiAliases(text, (seq) => wiLinks.resolve(seq));
+  if (segments.length === 1 && !("itemId" in segments[0])) return text;
+  return (
+    <Fragment key={key}>
+      {segments.map((segment, i) =>
+        "itemId" in segment ? (
+          <Text
+            key={`${key}w${i}`}
+            accessibilityRole="link"
+            accessibilityLabel={wiLinkLabel(segment.seq)}
+            onPress={() => wiLinks.open(segment.itemId)}
+            style={{ color: ctx.colours.primary, textDecorationLine: "underline" }}
+          >
+            {/* An LTR island, so «WI-1» never reads «1-WI» between Arabic words. */}
+            {`${LRI}${segment.text}${PDI}`}
+          </Text>
+        ) : (
+          segment.text
+        ),
+      )}
+    </Fragment>
+  );
+}
+
 function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string): ReactNode {
   const target = linkTarget(href);
   if (target.kind === "citation") return <CitationPill key={key} n={target.n} ctx={ctx} />;
+  // A link's own text is never re-linked (web: remark-wi-links skips links).
+  const inner = ctx.wiLinks ? { ...ctx, wiLinks: undefined } : ctx;
   // «من مستنداتك» (web MarkdownRenderer `data`): the host's chip — an inline
   // view inside the paragraph's Text — or nothing when it has no row for the ref.
   if (target.kind === "fileRef") {
-    if (!ctx.renderFileRef) return <Text key={key}>{renderInline(children, ctx, key)}</Text>;
+    if (!ctx.renderFileRef) return <Text key={key}>{renderInline(children, inner, key)}</Text>;
     return <Fragment key={key}>{ctx.renderFileRef(target.ref)}</Fragment>;
   }
   // The web checkout never opens in the browser (P6, store rules): the paywall
   // when entry points are visible, else plain text like any dropped scheme (K3).
   const onPress =
     target.kind === "external" ? () => openExternal(target.url) : target.kind === "checkout" ? ctx.onCheckoutPress : undefined;
-  if (!onPress) return <Text key={key}>{renderInline(children, ctx, key)}</Text>;
+  if (!onPress) return <Text key={key}>{renderInline(children, inner, key)}</Text>;
   return (
     <Text
       key={key}
@@ -89,7 +123,7 @@ function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string
       onPress={onPress}
       style={{ color: ctx.colours.primary, textDecorationLine: "underline" }}
     >
-      {renderInline(children, ctx, key)}
+      {renderInline(children, inner, key)}
     </Text>
   );
 }
@@ -108,6 +142,29 @@ function renderLink(href: string, children: Token[], ctx: RenderCtx, key: string
  *  effect if the marker ever becomes its own view. */
 function CitationPill({ n, ctx }: { n: number; ctx: RenderCtx }) {
   const onPress = ctx.onCitationPress && (ctx.isCitationPressable?.(n) ?? true) ? ctx.onCitationPress : undefined;
+  // «البحث التكميلي» (D23, web WiCitationChip): a source carried from an
+  // earlier report shows that report's «WI-seq» — the card chip look — and
+  // still opens source n.
+  const seq = ctx.citationWiSeq?.(n) ?? null;
+  if (seq !== null) {
+    return (
+      <Text
+        accessibilityRole={onPress ? "link" : undefined}
+        accessibilityLabel={`فتح المرجع رقم ${n} — مصدر من WI-${seq}`}
+        onPress={onPress ? () => onPress(n) : undefined}
+        suppressHighlighting={false}
+        style={{
+          fontFamily: fontFamilyFor[500],
+          fontSize: 12,
+          color: ctx.colours.textSecondary,
+          backgroundColor: ctx.colours.surface2,
+          opacity: onPress ? 1 : 0.7,
+        }}
+      >
+        {`${LRI} WI-${seq} ${PDI}`}
+      </Text>
+    );
+  }
   return (
     <Text
       accessibilityRole={onPress ? "link" : undefined}

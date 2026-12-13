@@ -16,6 +16,7 @@ import {
 } from "@contracts";
 
 import { errorMessage } from "@/api/errors";
+import { useArtifactInfo } from "@/chat/use-workspace-lookup";
 import { AppText } from "@/components/AppText";
 import { FileRefList, FileRefSectionSheet, useReportFileRefs } from "@/components/file-refs";
 import { FileRefRenderProvider, Markdown } from "@/components/markdown/Markdown";
@@ -25,7 +26,9 @@ import { workspaceItemHref } from "@/components/workspace/hrefs";
 import { WiPreviewFade, WiPreviewHiddenRefs, WiPreviewWall } from "@/components/workspace/WiPreviewWall";
 import { lockedRefCount, previewAccess } from "@/components/workspace/workspace-model";
 import { libraryFileHref } from "@/files/hrefs";
+import { carriedOriginByN } from "@/lib/carried-citations";
 import { formatDateTime } from "@/lib/format";
+import type { WiLinks } from "@/lib/markdown/wi-aliases";
 import { useTheme } from "@/theme/ThemeProvider";
 
 import { barSpec, DEMO_DISABLED_HINT, type AgentOutputKind } from "./action-bar";
@@ -260,6 +263,31 @@ function useAgentOutput(
   return { refsState, references, openSource, openItem, barProps, publishSheet, sourceSheet, previewLocked: access.locked };
 }
 
+/**
+ * «البحث التكميلي» (supplementary_search.md §8.3, D20, D23), web
+ * AgentSearchViewer — both from the conversation's own cards, the list the
+ * chat already keeps (a cache read):
+ * - `resolveWi`: «WI-1» in the body → that card's id. Not the report's own
+ *   alias (a link to the card already open goes nowhere), and not a card the
+ *   conversation no longer has: those stay text. Undefined when there is none.
+ * - `citationWiSeq`: a carried source's `[n]` → the «WI-seq» of the report it
+ *   came from. Undefined for every other report: they render as before.
+ * Both stay undefined until the list has loaded (`null`).
+ */
+function useSupplementaryLinks(item: WorkspaceItem, references: Reference[]) {
+  const cards = useArtifactInfo(item.conversation_id ?? undefined, !!item.conversation_id);
+  const resolveWi = useMemo(() => {
+    const itemIdBySeq = new Map<number, string>();
+    for (const [id, card] of cards ?? []) if (card.wiSeq !== null && id !== item.item_id) itemIdBySeq.set(card.wiSeq, id);
+    return itemIdBySeq.size > 0 ? (seq: number) => itemIdBySeq.get(seq) ?? null : undefined;
+  }, [cards, item.item_id]);
+  const citationWiSeq = useMemo(() => {
+    const seqByN = carriedOriginByN(item.metadata, references, (id) => cards?.get(id)?.wiSeq ?? null);
+    return seqByN.size > 0 ? (n: number) => seqByN.get(n) ?? null : undefined;
+  }, [cards, item.metadata, references]);
+  return { resolveWi, citationWiSeq };
+}
+
 function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: OutputProps) {
   const listRef = useRef<FlashListRef<Row>>(null);
   const { refsState, references, openSource, openItem, barProps, publishSheet, sourceSheet, previewLocked } =
@@ -269,6 +297,8 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
   const extended = useMemo(() => parseExtendedSynthesis(item.metadata), [item.metadata]);
   // «من مستنداتك»: chips in the body, the list after «المراجع», one sheet.
   const fileRefs = useReportFileRefs(item.item_id, { locked: previewLocked, content });
+  // «البحث التكميلي»: «WI-1» in the body → that card; a carried source's [n] → «WI-1».
+  const supplementary = useSupplementaryLinks(item, references);
   // نسخ (and PDF / Word) copy the body PLUS «المراجع» (the [n] markers resolve
   // in the paste), each file tag spelled out (web AgentSearchViewer).
   const copyText = useMemo(
@@ -302,6 +332,8 @@ function SearchOutput({ item, isDemo, bottomInset, restore, onLeave, manage }: O
           onOpenItem={openItem}
           fileRefs={fileRefs.listed}
           onOpenFileRef={fileRefs.open}
+          resolveWi={supplementary.resolveWi}
+          citationWiSeq={supplementary.citationWiSeq}
         />
       </FileRefRenderProvider>
       <WorkspaceItemActionBar copyText={copyText} bottomInset={bottomInset} manage={manage} {...barProps} />
@@ -477,6 +509,9 @@ interface RowCtx {
   /** «من مستنداتك»: the listed rows, and a line → its sheet. */
   fileRefs?: FileRefRow[];
   onOpenFileRef?: (ref: string) => void;
+  /** «البحث التكميلي»: «WI-1» in the body → that card; a carried `[n]` → «WI-1». */
+  wiLinks?: WiLinks;
+  citationWiSeq?: (n: number) => number | null;
 }
 
 /** المراجع + disclaimer as plain views (under the editor). */
@@ -560,6 +595,8 @@ function renderRow(row: Row, ctx: RowCtx): ReactNode {
             content={row.text}
             variant="reader"
             onCitationPress={refs?.sourcesLocked ? LOCKED_SOURCE_PRESS : onOpenSource}
+            wiLinks={ctx.wiLinks}
+            citationWiSeq={ctx.citationWiSeq}
           />
           {row.fade ? <WiPreviewFade /> : null}
         </View>
@@ -640,6 +677,10 @@ interface PreviewListProps {
   /** «من مستنداتك» rows to list (none / empty: no list), and a line → its sheet. */
   fileRefs?: FileRefRow[];
   onOpenFileRef?: (ref: string) => void;
+  /** «البحث التكميلي»: «WI-1» → that card's id (opened through `onOpenItem`). */
+  resolveWi?: (seq: number) => string | null;
+  /** A carried source's `[n]` → the «WI-seq» it came from. */
+  citationWiSeq?: (n: number) => number | null;
 }
 
 /** Back from another screen, the restore re-applies while the content is still
@@ -664,6 +705,8 @@ function PreviewList({
   onOpenItem,
   fileRefs,
   onOpenFileRef,
+  resolveWi,
+  citationWiSeq,
 }: PreviewListProps) {
   // Mount-time value only: a later prop change must not re-scroll the list.
   const [initialAnchor] = useState(restore);
@@ -690,8 +733,26 @@ function PreviewList({
       onOpenItem: onOpenItem ? (itemId: string) => onOpenItem(itemId, readAnchor(listRef.current)) : undefined,
       fileRefs,
       onOpenFileRef,
+      // A card opens on its own screen, as «بحث شامل»'s child reports do.
+      wiLinks:
+        resolveWi && onOpenItem
+          ? { resolve: resolveWi, open: (itemId: string) => onOpenItem(itemId, readAnchor(listRef.current)) }
+          : undefined,
+      citationWiSeq,
     }),
-    [listRef, refs, onOpenSource, onLeave, extended, conversationId, onOpenItem, fileRefs, onOpenFileRef],
+    [
+      listRef,
+      refs,
+      onOpenSource,
+      onLeave,
+      extended,
+      conversationId,
+      onOpenItem,
+      fileRefs,
+      onOpenFileRef,
+      resolveWi,
+      citationWiSeq,
+    ],
   );
 
   // Back from another screen (QA N5/F4): land on the row the user left from, at

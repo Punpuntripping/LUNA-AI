@@ -22,6 +22,8 @@ export function MarkedMarkdown({
   isCitationPressable,
   citationLabel,
   renderFileRef,
+  wiLinks,
+  citationWiSeq,
   variant,
 }: MarkdownAdapterProps) {
   const { colours } = useTheme();
@@ -36,8 +38,20 @@ export function MarkedMarkdown({
       citationLabel,
       renderFileRef,
       onCheckoutPress,
+      wiLinks,
+      citationWiSeq,
     }),
-    [colours, variant, onCitationPress, isCitationPressable, citationLabel, renderFileRef, onCheckoutPress],
+    [
+      colours,
+      variant,
+      onCitationPress,
+      isCitationPressable,
+      citationLabel,
+      renderFileRef,
+      onCheckoutPress,
+      wiLinks,
+      citationWiSeq,
+    ],
   );
 
   // Streaming: settled prefix parsed once per boundary, tail re-parsed per flush (K4).

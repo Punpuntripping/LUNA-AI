@@ -1,3 +1,5 @@
+import type { WiLinks } from "@/lib/markdown/wi-aliases";
+
 import type { RenderFileRef } from "./file-ref-render";
 
 export type MarkdownVariant = "chat" | "reader";
@@ -23,5 +25,14 @@ export interface MarkdownAdapterProps {
   /** «من مستنداتك» tags (`fileref:` links, `linkifyFileRefs`) → this; without
    *  it a `fileref:` link is its plain text. Engine B only. */
   renderFileRef?: RenderFileRef;
+  /** Card aliases in the text («WI-3», web `remarkWiLinks` + MarkdownRenderer
+   *  `wiLinks`): each one `resolve` finds a card for becomes a link that
+   *  `open`s it; the rest stay text. Code and the text of links are never
+   *  touched. The report viewer only. Identity-stable. Engine B only. */
+  wiLinks?: WiLinks;
+  /** Per `[n]`: the `wi_seq` of the earlier report a carried source came from
+   *  (web `carriedOriginByN`, D23) — the marker shows «WI-seq» and still opens
+   *  source n; `null` = the plain «[n]». Identity-stable. Engine B only. */
+  citationWiSeq?: (n: number) => number | null;
   variant: MarkdownVariant;
 }
