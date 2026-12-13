@@ -140,10 +140,14 @@ def _due_rows(supabase: SupabaseClient, now: datetime) -> list[dict]:
 def _came_back(supabase: SupabaseClient, user_id: str, blocked_at: datetime) -> bool:
     """A user message saved after the block = a send that went through (the
     refused one is never saved). A run already in flight at the block saved
-    its message before it, so it does not count."""
+    its message before it, so it does not count.
+
+    The embed names its FK: conversations.compacted_through_message_id is a
+    second messages<->conversations link, and a bare `conversations!inner`
+    is refused by PostgREST as ambiguous (PGRST201, prod 2026-12-13)."""
     res = (
         supabase.table("messages")
-        .select("message_id, conversations!inner(user_id)")
+        .select("message_id, conversations!messages_conversation_id_fkey!inner(user_id)")
         .eq("conversations.user_id", user_id)
         .eq("role", "user")
         .gt("created_at", _iso(blocked_at))

@@ -62,8 +62,9 @@ class _Query:
         self.order_col: Optional[str] = None
         self.limit_n: Optional[int] = None
 
-    def select(self, *_a: str) -> "_Query":
+    def select(self, *cols: str) -> "_Query":
         self.op = "select"
+        self.db.selects.append((self.table, ",".join(cols)))
         return self
 
     def upsert(self, payload: dict, on_conflict: str = "") -> "_Query":
@@ -153,6 +154,7 @@ class FakeDB:
     def __init__(self) -> None:
         self.tables: dict[str, list[dict]] = {svc.TABLE: [], "messages": [], app_push_service.TABLE: []}
         self.calls: list[tuple[str, Optional[str]]] = []
+        self.selects: list[tuple[str, str]] = []
         self.broken = False
 
     def table(self, name: str) -> _Query:
@@ -359,6 +361,10 @@ def test_user_who_already_came_back_gets_no_push(flags, expo, standing) -> None:
     assert _run(svc.run_due_notices(db)) == {"came_back": 1}
     assert expo.requests == [] and db.notices == []
     assert standing.calls == []  # decided before the quota read
+    # messages<->conversations has TWO FKs in prod (compacted_through_message_id):
+    # a bare `conversations!inner` embed is refused (PGRST201) — name the FK.
+    (msg_select,) = [c for t, c in db.selects if t == "messages"]
+    assert "conversations!messages_conversation_id_fkey!inner(user_id)" in msg_select
 
 
 def test_messages_before_the_block_or_by_others_do_not_count(flags, expo, standing) -> None:
