@@ -437,6 +437,35 @@ PLANNER_DECIDER_SYSTEM_PROMPT = (
 
 
 # ---------------------------------------------------------------------------
+# «البحث التكميلي» — .claude/plans/supplementary_search.md §4.3
+# (SUPPLEMENTARY_SEARCH_ENABLED). Appended to a flagged user's static prompt by
+# ``create_planner_decider(supplementary=True)``; with the flag off nothing
+# below is read and the decider's prompt is the one above, byte for byte.
+# ---------------------------------------------------------------------------
+
+SUPPLEMENTARY_RULE = """\
+## «البحث التكميلي» — completing earlier reports (`supplements`, `completion_points`)
+
+Two more fields of the decision, both empty by default: `supplements` (aliases from `<prior_searches>`, «WI-3») and `completion_points` (ids from `<open_points>`, «T2», «R3»).
+
+When the latest message brings **new information** — an attached file, facts the user tells, an answer to a «أسئلة المتابعة» question, or a thread of their file not discussed yet — and it bears on the ground an earlier report in `<prior_searches>` covered, name that report in `supplements`: at most 2, the most relevant first. The search then completes those reports instead of starting over: what they settled is taken as given, what they missed is searched again, and the new report says what the new information changed. A tag carrying `supplements="WI-1"` marks a report that already completed WI-1: the later one holds the latest state of that line of work.
+
+`<open_points>` (when present) lists what is still open in this conversation: each thread of the user's files (`T1`, `T2` …, with the side it serves, how settled it is, what was found, what is missing and what would close it) and the request of each earlier report that was assessed (`R3` belongs to WI-3). `answered_now="true"` marks a point whose follow-up question the latest message answers.
+
+- In `completion_points`, name by id only the points the new information **touches**. A point it does not touch stays out, even when it is open: never take up a thread on your own. An attached file touches the threads its content speaks to. `completion_points` counts only together with `supplements`.
+- The points' stored text goes down to the search on its own, word for word. Do not copy it into `planner_brief`.
+- In `planner_brief`, under the heading «ما غيّرته المعلومة الجديدة», state what the new information establishes and what it **rules out** (e.g. «لا يوجد إقرار مكتوب بالدين»). Facts only, as everywhere in the brief: no angles to search, and no retelling of the user's message, which goes down word for word on its own.
+- A new question with no bearing on an earlier report is an ordinary search: leave both fields empty.
+- When nothing is new and an earlier report already answers the message, set `already_covered` as before. Completion is for new information, never for asking the same thing again.
+- Only reports listed in `<prior_searches>` count — never an attached item. A «بحث شامل» plan is never a completion: these fields belong to a one-search decision."""
+
+
+def with_supplementary(prompt: str) -> str:
+    """A flagged user's decider prompt: ``prompt`` + the «البحث التكميلي» section."""
+    return f"{prompt}\n\n{SUPPLEMENTARY_RULE}"
+
+
+# ---------------------------------------------------------------------------
 # Completion Search — .claude/plans/completion_search.md §4.4
 # (COMPLETION_SEARCH_ENABLED). With the flag off nothing below is used and the
 # prompt above is what the decider reads, byte for byte.
@@ -831,7 +860,7 @@ def has_family_line(text: object) -> bool:
     return str(text or "").lstrip().startswith(FAMILY_LINE_MARKERS)
 
 
-def _render_prior_searches(prior_searches) -> str | None:
+def _render_prior_searches(prior_searches, *, chain: bool = False) -> str | None:
     """Render the prior_searches XML block when non-empty.
 
     Each entry renders ``{item_id, title, describe_query, confidence}`` plus
@@ -841,6 +870,10 @@ def _render_prior_searches(prior_searches) -> str | None:
 
     A «بحث شامل» member's summary, or a report's that cited a file, opens with
     its system line; when one does, :data:`FAMILY_LEGEND` follows the block.
+
+    ``chain`` (a flagged «البحث التكميلي» decider only): a report that completed
+    earlier ones carries ``supplements="WI-1"`` on its tag. Off — every other
+    reader, the responder included — the block is unchanged.
     """
     if not prior_searches:
         return None
@@ -859,8 +892,11 @@ def _render_prior_searches(prior_searches) -> str | None:
         describe_query = _esc(getattr(prior, "describe_query", ""))
         confidence = _esc(getattr(prior, "confidence", "medium"))
         summary = (getattr(prior, "summary", "") or "").strip()
+        chain_attr = ""
+        if chain and getattr(prior, "supplements", None):
+            chain_attr = f' supplements="{_esc(", ".join(prior.supplements))}"'
         parts.append(
-            f'  <prior_search wi="{wi}" confidence="{confidence}">'
+            f'  <prior_search wi="{wi}" confidence="{confidence}"{chain_attr}>'
         )
         parts.append(f"    <title>{title}</title>")
         parts.append(f"    <describe_query>{describe_query}</describe_query>")
@@ -943,7 +979,7 @@ def _render_attached_items(attached_items, *, family_legend: bool = True) -> str
     return "\n".join(parts)
 
 
-def build_decider_instructions(deps) -> str:
+def build_decider_instructions(deps, *, supplementary: bool = False) -> str:
     """Dynamic phase-1 instruction — comprehension XML blocks (+ brief rules).
 
     Reads ``deps.case_brief`` / ``deps.compaction_summary_md`` /
@@ -967,6 +1003,11 @@ def build_decider_instructions(deps) -> str:
     ``reg_full_text_wis``) is appended ONLY when at least one attached item is a
     forwardable case document.
 
+    ``supplementary`` (set only by a decider built for a flagged «البحث التكميلي»
+    user): the chain marker on ``<prior_searches>`` and the ``<open_points>``
+    block right after it, when ``deps.open_points`` holds any. False renders
+    exactly what it rendered before, whatever deps carry.
+
     Registered as an ``@agent.instructions`` callback on ``planner_decider``.
     """
     today = today_line()
@@ -987,9 +1028,19 @@ def build_decider_instructions(deps) -> str:
     messages_block = _render_recent_messages(getattr(deps, "recent_messages", None))
     if messages_block is not None:
         blocks.append(messages_block)
-    prior_block = _render_prior_searches(getattr(deps, "prior_searches", None))
+    if supplementary:
+        prior_block = _render_prior_searches(getattr(deps, "prior_searches", None), chain=True)
+    else:
+        prior_block = _render_prior_searches(getattr(deps, "prior_searches", None))
     if prior_block is not None:
         blocks.append(prior_block)
+    if supplementary and getattr(deps, "open_points", None):
+        # Lazy: the supplementary package also imports the planner.
+        from agents.deep_search_v4.supplementary.open_points import render_open_points
+
+        points_block = render_open_points(deps.open_points)
+        if points_block is not None:
+            blocks.append(points_block)
     attached_block = _render_attached_items(
         getattr(deps, "attached_items", None),
         # One «بحث شامل» legend per turn: skip it here when <prior_searches>
@@ -1198,6 +1249,8 @@ __all__ = [
     "LONG_MESSAGE_REVIEW_RULE",
     "PLANNER_DECIDER_SYSTEM_PROMPT",
     "PLANNER_RESPONDER_SYSTEM_PROMPT",
+    "SUPPLEMENTARY_RULE",
+    "with_supplementary",
     "build_decider_user_message",
     "build_responder_user_message",
     "compose_resumed_query",

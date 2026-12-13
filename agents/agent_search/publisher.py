@@ -154,6 +154,11 @@ def _build_metadata(input: SearchPublishInput) -> dict:
 
     ``gaps`` is what the report says it could not establish. Later turns need
     it (plan artifact_analyzer.md §4.9), and it exists nowhere else.
+
+    ``supplements`` / ``supplement`` — a «البحث التكميلي» report only
+    (supplementary_search.md §10): the reports it completed (the next
+    completion's chain and the planner's chain marker read it) and the
+    completion's ids and counts. Absent on every other report.
     """
     artifact = getattr(input.agg_output, "artifact", None)
     metadata: dict = (
@@ -168,6 +173,10 @@ def _build_metadata(input: SearchPublishInput) -> dict:
             "gaps": _gaps_for_metadata(input.agg_output),
         }
     )
+    supplements = [str(i) for i in getattr(input, "supplements", None) or [] if i]
+    if supplements:
+        metadata["supplements"] = supplements
+        metadata["supplement"] = dict(getattr(input, "supplement", None) or {})
     return metadata
 
 

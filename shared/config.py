@@ -662,6 +662,16 @@ class Settings(BaseSettings):
     FOLLOW_UP_QUESTIONS_ENABLED: bool = False
     FOLLOW_UP_QUESTIONS_USERS: Optional[str] = None
 
+    # ── «البحث التكميلي» — .claude/plans/supplementary_search.md ──────────────
+    # On: when the planner names earlier reports the new message builds on, the
+    # deep search runs in completion mode (graded earlier sub-queries, carried
+    # sources, the earlier report read by the aggregator) and the planner sees the
+    # last 5 searches + <open_points>. Off: today's deep search, byte-identical.
+    # *_USERS: comma-separated users.user_id; empty = everyone. Env var name ==
+    # field name (no validation_alias).
+    SUPPLEMENTARY_SEARCH_ENABLED: bool = False
+    SUPPLEMENTARY_SEARCH_USERS: Optional[str] = None
+
     # ── «بحث شامل» (extended search) — .claude/plans/extended_search.md §4.8 ─
     # On: an eligible deep-search turn (Pro / Pro Plus / Max, a fresh angle map
     # of the turn's attachments, ≥ 10 points left) is planned by the angle-aware

@@ -574,6 +574,11 @@ class LoopState:
     # renders no block and clamps nothing — the user message stays
     # byte-identical to what it was before.
     expander_query_cap: int | None = None
+    # «البحث التكميلي» (.claude/plans/supplementary_search.md §7): the open
+    # points this completion starts from and the earlier sub-queries, graded.
+    # Read on EVERY expander run, flat or sectioned. ``None`` (every ordinary
+    # search) renders nothing and the user message stays byte-identical.
+    completion_md: str | None = None
 
 
 @dataclass

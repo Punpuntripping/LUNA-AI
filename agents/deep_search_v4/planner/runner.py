@@ -32,6 +32,8 @@ from shared.workspace.file_refs import strip_file_tags
 from .agent import (
     PLANNER_DECIDER_LIMITS,
     PLANNER_RESPONDER_LIMITS,
+    _UUID_RE,
+    _WI_ALIAS_RE,
     _is_extended_plan,
     create_planner_decider,
     create_planner_responder,
@@ -48,7 +50,14 @@ from .logger import (
     EVENT_RETRIEVAL_DONE,
     emit,
 )
-from .models import PinnedPlan, PlannerDecision, PlannerResponse
+from .models import (
+    MAX_COMPLETION_POINTS,
+    MAX_SUPPLEMENTS,
+    PinnedPlan,
+    PlannerDecision,
+    PlannerResponse,
+    SupplementaryPlannerDecision,
+)
 from .prompts import (
     LONG_MESSAGE_REVIEW_MIN_CHARS,
     build_decider_user_message,
@@ -451,6 +460,86 @@ def may_revert(decision: Any, deps: Any, pinned: Any = None) -> bool:
     )
 
 
+def settle_supplements(decision: Any, deps: Any) -> Any:
+    """«البحث التكميلي» — ``supplements`` / ``completion_points`` settled by code,
+    whatever the model wrote (.claude/plans/supplementary_search.md §4.2):
+
+    - an alias counts only when ``<prior_searches>`` shows it this turn (a raw
+      UUID of a shown report counts as its alias, as the ``referenced_wi``
+      resolver accepts one). Unknown ones and repeats are dropped, and at most
+      :data:`MAX_SUPPLEMENTS` stay, in the model's order;
+    - ``supplement_item_ids`` is filled from the kept aliases, the way
+      ``referenced_wi`` fills ``referenced_item_id``;
+    - a point id counts only when it was rendered this turn
+      (``deps.open_point_ids``); at most :data:`MAX_COMPLETION_POINTS` stay;
+    - no report kept → no points;
+    - the flag off for this user → both cleared.
+
+    A «بحث شامل» plan, and every plain :class:`PlannerDecision` (the flag off, or
+    a «بحث شامل» run as one search — D15: a completion is always one search),
+    carry no such fields and come back as they are. Never raises: on a failure
+    both lists are cleared, which is an ordinary search.
+    """
+    if _is_extended_plan(decision) or not isinstance(decision, SupplementaryPlannerDecision):
+        return decision
+    raw_aliases = list(decision.supplements or [])
+    raw_points = list(decision.completion_points or [])
+    aliases: list[str] = []
+    item_ids: list[str] = []
+    points: list[str] = []
+    try:
+        if getattr(deps, "supplementary_on", False):
+            shown = {
+                int(p.wi_seq): str(p.item_id)
+                for p in getattr(deps, "prior_searches", None) or []
+                if getattr(p, "wi_seq", None) is not None and getattr(p, "item_id", None)
+            }
+            seq_of_item = {item: seq for seq, item in shown.items()}
+            for raw in raw_aliases:
+                text = str(raw or "").strip()
+                match = _WI_ALIAS_RE.match(text)
+                if match:
+                    seq = int(match.group(1))
+                else:
+                    seq = seq_of_item.get(text) if _UUID_RE.match(text) else None
+                alias = f"WI-{seq}"
+                if seq not in shown or alias in aliases:
+                    continue
+                aliases.append(alias)
+                item_ids.append(shown[seq])
+                if len(aliases) == MAX_SUPPLEMENTS:
+                    break
+        if aliases:
+            known = {str(i).upper() for i in getattr(deps, "open_point_ids", None) or ()}
+            for raw in raw_points:
+                point = str(raw or "").strip().upper()
+                if point in known and point not in points:
+                    points.append(point)
+                    if len(points) == MAX_COMPLETION_POINTS:
+                        break
+    except Exception as exc:  # noqa: BLE001 - a completion is never worth the turn
+        logger.warning("planner: supplements not settled (%s); ordinary search", type(exc).__name__)
+        aliases, item_ids, points = [], [], []
+    if aliases != raw_aliases or points != raw_points:
+        logger.info(
+            "planner: supplements settled %d→%d, completion_points %d→%d",
+            len(raw_aliases), len(aliases), len(raw_points), len(points),
+        )
+    decision.supplements = aliases
+    decision.completion_points = points
+    decision.supplement_item_ids = item_ids
+    try:
+        _span = _logfire.current_span()
+        if _span is not None:
+            _span.set_attributes({
+                "planner.supplements": aliases,
+                "planner.completion_points": points,
+            })
+    except Exception:
+        pass
+    return decision
+
+
 async def _run_planner_turn(
     describe_query: str,
     deps: PlannerDeps,
@@ -496,6 +585,8 @@ async def _run_planner_turn(
         try:
             # The extra argument is passed only when Completion Search is on for
             # this user, so with the flag off this is today's call, unchanged.
+            # «البحث التكميلي» follows the same rule.
+            sup_kw = {"supplementary": True} if getattr(deps, "supplementary_on", False) else {}
             if getattr(deps, "one_planner", False):
                 # The one planner on V4.1 (ONE_PLANNER_ENABLED): may also end in a
                 # «بحث شامل» plan when the turn's offer is available.
@@ -504,13 +595,14 @@ async def _run_planner_turn(
                     completion_search=bool(getattr(deps, "completion_search", False)),
                     one_planner=True,
                     extended=getattr(deps, "extended_offer", None),
+                    **sup_kw,
                 )
             elif getattr(deps, "completion_search", False):
                 decider = create_planner_decider(
-                    model_override=deps.model_override, completion_search=True,
+                    model_override=deps.model_override, completion_search=True, **sup_kw,
                 )
             else:
-                decider = create_planner_decider(model_override=deps.model_override)
+                decider = create_planner_decider(model_override=deps.model_override, **sup_kw)
             # Phase C: decider's deps_type flipped from None → PlannerDeps.
             # Pass deps so the dynamic instructions render comprehension blocks
             # AND unfold_workspace_item has supabase/user_id/conversation_id.
@@ -727,6 +819,9 @@ async def _run_planner_turn(
             )
             decision = overlaid
 
+    # «البحث التكميلي»: the fresh decision and the one the orchestrator resumed
+    # both pass here. No-op on every ordinary decision.
+    decision = settle_supplements(decision, deps)
     deps._decision = decision
 
     # ── PHASE 2 — retrieve ─────────────────────────────────────────────────
@@ -1008,4 +1103,4 @@ async def _phase3_unified(
     )
 
 
-__all__ = ["PlannerTurnResult", "handle_planner_turn", "EDITORIAL_PAUSE_REASON"]
+__all__ = ["PlannerTurnResult", "handle_planner_turn", "EDITORIAL_PAUSE_REASON", "settle_supplements"]

@@ -136,11 +136,14 @@ class ExpanderNode(BaseNode[LoopState, RegComplianceSearchDeps, RegSearchResult]
         )
 
         # Build base user message — pass planner-curated context bundle so the
-        # expander sees the <context_blocks> XML when non-empty.
+        # expander sees the <context_blocks> XML when non-empty. A completion's
+        # <completion> section rides in this base message, so the weak-axes
+        # retry below carries it too.
         user_message = build_expander_user_message(
             state.focus_instruction,
             state.user_context,
             context_blocks=state.context_blocks,
+            completion_md=state.completion_md,
         )
 
         # Always build dynamic instructions — weak-axes guidance when in

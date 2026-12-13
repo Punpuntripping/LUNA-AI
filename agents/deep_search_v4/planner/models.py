@@ -48,7 +48,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from agents.models import MAX_NEXT_STEPS, NextStep
 
@@ -229,6 +230,49 @@ class PlannerDecision(BaseModel):
         return "" if v is None else v
 
 
+# «البحث التكميلي» (.claude/plans/supplementary_search.md §4.2, D5).
+MAX_SUPPLEMENTS = 2
+MAX_COMPLETION_POINTS = 8
+
+
+class SupplementaryPlannerDecision(PlannerDecision):
+    # The decider is built per call, so only a flagged user's decider gets this
+    # class: everyone else's output schema stays byte-identical. Same title and
+    # docstring as the parent, so the output tool keeps its name and description
+    # and the flagged schema is the parent's plus the two fields below. The runner
+    # settles both lists in code (``runner.settle_supplements``) whatever the
+    # model wrote, and fills ``supplement_item_ids`` the way ``referenced_wi``
+    # fills ``referenced_item_id``.
+    __doc__ = PlannerDecision.__doc__
+    model_config = ConfigDict(title="PlannerDecision")
+
+    supplements: list[str] = Field(
+        default_factory=list,
+        description=(
+            "WI-N aliases from <prior_searches> whose ground the new information "
+            "in the latest message builds on, most relevant first, at most 2. "
+            "Empty (the default) = an ordinary search."
+        ),
+    )
+    completion_points: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Ids from <open_points> (T1, R3 …) that the new information touches. "
+            "Only with supplements; empty otherwise."
+        ),
+    )
+    supplement_item_ids: SkipJsonSchema[list[str]] = Field(default_factory=list)
+
+    @field_validator("supplements", "completion_points", mode="before")
+    @classmethod
+    def _coerce_id_list(cls, v):
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [v] if v.strip() else []
+        return v
+
+
 class PriorSearchSummary(BaseModel):
     """Comprehension surface for a prior ``kind='agent_search'`` workspace item.
 
@@ -276,6 +320,15 @@ class PriorSearchSummary(BaseModel):
         description="From workspace_items.metadata.confidence.",
     )
     created_at: str = Field(description="ISO-8601 timestamp.")
+    supplements: list[str] = Field(
+        default_factory=list,
+        description=(
+            "«البحث التكميلي» chain marker: the WI-N aliases of the earlier "
+            "reports this one completed (metadata.supplements, resolved within "
+            "the listed window). Filled for flagged users only; the decider "
+            "renders it as supplements=\"WI-1\" on the tag."
+        ),
+    )
 
 
 class PlannerResponse(BaseModel):
@@ -495,9 +548,12 @@ class PinnedPlan:
 
 
 __all__ = [
+    "MAX_COMPLETION_POINTS",
+    "MAX_SUPPLEMENTS",
     "Mode",
     "SuggestedAction",
     "PlannerDecision",
+    "SupplementaryPlannerDecision",
     "PinnedPlan",
     "PriorSearchSummary",
     "PlannerResponse",

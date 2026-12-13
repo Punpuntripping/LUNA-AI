@@ -12,7 +12,10 @@ import {
   ExtendedSynthesisLead,
   ExtendedSynthesisTrail,
 } from "./ExtendedSynthesisSections";
-import { useSetWorkspaceItemFeedback } from "@/hooks/use-workspace";
+import {
+  useConversationWorkspace,
+  useSetWorkspaceItemFeedback,
+} from "@/hooks/use-workspace";
 import {
   useWorkspaceItemReferences,
   useWorkspaceItemReferencesHiddenCount,
@@ -36,7 +39,9 @@ import {
   isExtendedSynthesis,
   parseExtendedSynthesis,
 } from "@/lib/contracts/extended-synthesis";
+import type { WiLinks } from "@/lib/markdown/remark-wi-links";
 import { SHAMIL_FILE_CHIP_SECTION } from "@/components/tour/tour-content";
+import { useChatStore } from "@/stores/chat-store";
 import type { WorkspaceFeedback, WorkspaceItem } from "@/types";
 
 const NO_FILE_REFS: FileRefRow[] = [];
@@ -156,6 +161,31 @@ export function AgentSearchViewer({
     },
     [fileRefByRef, tagTourChips],
   );
+  // «البحث التكميلي» (supplementary_search.md §8.3): the body may name an
+  // earlier card («كما ظهر لنا في WI-1»), and that alias opens it in the pane.
+  // The ``wi_seq → item_id`` map is NoteEditor's — the pane's own item list,
+  // so a cache read. An alias with no card here (deleted, mistyped, the list
+  // still loading) stays plain text, and so does the report's own alias:
+  // opening the card already open would be a link that goes nowhere.
+  const conversationId = item.conversation_id;
+  const { data: conversationWorkspace } = useConversationWorkspace(
+    conversationId ?? undefined,
+  );
+  const openWorkspaceItem = useChatStore((s) => s.openWorkspaceItem);
+  const wiLinks = useMemo<WiLinks | undefined>(() => {
+    if (!conversationId) return undefined;
+    const itemIdBySeq = new Map<number, string>();
+    for (const wi of conversationWorkspace?.items ?? []) {
+      if (typeof wi.wi_seq === "number" && wi.item_id !== item.item_id) {
+        itemIdBySeq.set(wi.wi_seq, wi.item_id);
+      }
+    }
+    if (itemIdBySeq.size === 0) return undefined;
+    return {
+      resolve: (seq) => itemIdBySeq.get(seq) ?? null,
+      open: (itemId) => openWorkspaceItem(conversationId, itemId),
+    };
+  }, [conversationId, conversationWorkspace, item.item_id, openWorkspaceItem]);
   const setFeedback = useSetWorkspaceItemFeedback();
   // null for every subtype but «بحث شامل» — those render exactly as before.
   const extended = useMemo(() => parseExtendedSynthesis(item.metadata), [item.metadata]);
@@ -221,6 +251,7 @@ export function AgentSearchViewer({
         hideToolbar
         onCitationClick={handleBodyCitationClick}
         renderFileRef={renderFileRef}
+        wiLinks={wiLinks}
         header={
           extended ? (
             <ExtendedSynthesisLead

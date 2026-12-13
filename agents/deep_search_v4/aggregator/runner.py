@@ -28,7 +28,9 @@ the user an apology. See ``_run_single_shot``.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
+import re
 import time
 from typing import Any
 
@@ -57,9 +59,36 @@ from .preprocessor import (
     collect_transitions,
     preprocess_references,
 )
-from .prompts import build_aggregator_user_message, get_aggregator_prompt
+from .prompts import (
+    COMPLETION_PROMPT_VERSION,
+    build_aggregator_user_message,
+    get_aggregator_prompt,
+)
 
 logger = logging.getLogger(__name__)
+
+# A card alias in the answer — the same grammar the web links
+# (frontend/lib/markdown/remark-wi-links.ts), so the log and the links agree:
+# ``WI`` upper case, an ASCII ``-`` or ``_`` (the non-breaking hyphen is not
+# one), then the number in Latin or Arabic-Indic digits; never glued to a Latin
+# letter, digit or ``_`` («SWI-1», «WI-1a»). Arabic letters around it are fine.
+_WI_ALIAS_RE = re.compile(
+    r"(?<![A-Za-z0-9_])WI[-_]([0-9٠-٩۰-۹]+)"
+    r"(?![A-Za-z0-9_٠-٩۰-۹])"
+)
+
+
+def find_wi_aliases(text: str | None) -> list[str]:
+    """The card aliases in ``text`` as ``WI-<n>`` (Latin digits), distinct, in
+    order of first mention. ``WI-0`` is not a card and is skipped."""
+    seqs = (int(m.group(1)) for m in _WI_ALIAS_RE.finditer(text or ""))
+    return list(dict.fromkeys(f"WI-{n}" for n in seqs if n > 0))
+
+
+def _is_completion(agg_input: Any) -> bool:
+    """A «البحث التكميلي» turn: it completes earlier reports (supplementary_search.md §8)."""
+    return bool(getattr(agg_input, "prior_reports", None))
+
 
 # User-facing gap text for a hard aggregator failure. MUST stay Arabic and free
 # of internal identifiers: ``gaps`` is injected verbatim into the
@@ -149,6 +178,7 @@ async def handle_aggregator_turn(
         (optionally) a frontend artifact.
     """
     t0 = time.perf_counter()
+    completion = _is_completion(agg_input)
 
     # 1. Preprocess — assign citation numbers in code (NOT in LLM).
     references, ref_to_sub_queries = preprocess_references(agg_input)
@@ -222,6 +252,7 @@ async def handle_aggregator_turn(
                     prompt_key=agg_input.prompt_key,
                     prior_messages=primary_result.new_messages(),
                     correction_msg=correction_msg,
+                    completion=completion,
                 )
                 # Preserve primary raw output under a distinct prefix so the
                 # log diff between primary and corrected output is auditable.
@@ -258,6 +289,9 @@ async def handle_aggregator_turn(
     # 5. Strip thinking, assemble output, build artifact.
     clean_synthesis = strip_thinking_block(llm_output.synthesis_md).strip()
     thinking_block = _extract_thinking(llm_output.synthesis_md)
+
+    if completion:
+        _check_wi_aliases(clean_synthesis, agg_input, deps)
 
     # ``final_prompt_key`` always reflects the planner's chosen mode now.
     # Pre-2026-06 this collapsed to ``prompt_1`` on validation failure
@@ -381,11 +415,12 @@ async def _run_primary_path(
         agg_input.enable_dcr
         or agg_input.prompt_key.startswith("prompt_3")
     )
+    completion = _is_completion(agg_input)
 
     if use_dcr:
         try:
             output, model, raw = await _run_dcr_chain(
-                agg_input, deps, user_message, references,
+                agg_input, deps, user_message, references, completion=completion,
             )
             return output, model, raw, None  # DCR skips self-correction
         except Exception as exc:  # noqa: BLE001
@@ -398,6 +433,7 @@ async def _run_primary_path(
                 stage_key="dcr_fallback",
                 model_name=deps.fallback_model,
                 prompt_key="prompt_1",
+                completion=completion,
             )
             # DCR exception-fallback also skips self-correction — already a
             # mode-collapse path, layering correction on top adds complexity
@@ -410,6 +446,27 @@ async def _run_primary_path(
         model_name=deps.primary_model,
         prompt_key=agg_input.prompt_key,
         allow_fallback=True,
+        completion=completion,
+    )
+
+
+def _completion_instructions(
+    agent: Any, prompt_key: str, deps: AggregatorDeps, completion: bool,
+) -> Any:
+    """Around one run: the agent's prompt plus the completion rules.
+
+    The factories build an agent's instructions from ``prompt_key`` and the
+    file-tag switch only. A completion turn needs that same prompt with
+    :func:`~.prompts.with_completion` applied, so it is swapped in for the run
+    (``Agent.override`` scopes it to the current task). Off — every ordinary
+    search — the agent runs exactly as built.
+    """
+    if not completion:
+        return contextlib.nullcontext()
+    return agent.override(
+        instructions=get_aggregator_prompt(
+            prompt_key, file_refs=deps.file_refs, completion=True,
+        ),
     )
 
 
@@ -419,6 +476,8 @@ async def _attempt_single_shot(
     stage_key: str,
     model_name: str,
     prompt_key: str,
+    *,
+    completion: bool = False,
 ) -> tuple[AggregatorLLMOutput, str, str, Any]:
     """One LLM attempt. Raises on failure — the caller decides how to degrade.
 
@@ -427,8 +486,9 @@ async def _attempt_single_shot(
     agent = create_aggregator_agent(
         prompt_key=prompt_key, model_name=model_name, file_refs=deps.file_refs,
     )
-    _log_prompt(deps, prompt_key, user_message, stage_key)
-    result = await agent.run(user_message)
+    _log_prompt(deps, prompt_key, user_message, stage_key, completion=completion)
+    with _completion_instructions(agent, prompt_key, deps, completion):
+        result = await agent.run(user_message)
     _accrue_agg_usage(deps, result)
     return result.output, model_name, _stringify_result(result), result
 
@@ -441,6 +501,7 @@ async def _run_single_shot(
     model_name: str,
     prompt_key: str,
     allow_fallback: bool = False,
+    completion: bool = False,
 ) -> tuple[AggregatorLLMOutput, str, dict[str, str], Any]:
     """Run one LLM call with the given model + prompt.
 
@@ -465,10 +526,14 @@ async def _run_single_shot(
     On hard failure (every attempt raised) returns a degraded placeholder and
     ``agent_run_result=None`` — there's no usable message history to thread
     into a correction turn.
+
+    ``completion`` carries the completion rules onto both attempts: the user
+    message still holds ``<prior_reports>``, whichever prompt reads it.
     """
     try:
         output, model, raw, result = await _attempt_single_shot(
             deps, user_message, stage_key, model_name, prompt_key,
+            completion=completion,
         )
         return output, model, {stage_key: raw}, result
     except Exception as exc:  # noqa: BLE001
@@ -490,6 +555,7 @@ async def _run_single_shot(
                 output, model, raw, _ = await _attempt_single_shot(
                     deps, user_message, fb_stage,
                     deps.fallback_model, "prompt_1",
+                    completion=completion,
                 )
                 raw_logs[fb_stage] = raw
                 return output, model, raw_logs, None
@@ -517,6 +583,7 @@ async def _run_correction(
     prompt_key: str,
     prior_messages: Any,
     correction_msg: str,
+    completion: bool = False,
 ) -> tuple[AggregatorLLMOutput, str]:
     """One bounded corrective turn that threads the primary's message history.
 
@@ -537,8 +604,9 @@ async def _run_correction(
     agent = create_aggregator_agent(
         prompt_key=prompt_key, model_name=model_name, file_refs=deps.file_refs,
     )
-    _log_prompt(deps, prompt_key, correction_msg, stage="correction")
-    result = await agent.run(correction_msg, message_history=prior_messages)
+    _log_prompt(deps, prompt_key, correction_msg, stage="correction", completion=completion)
+    with _completion_instructions(agent, prompt_key, deps, completion):
+        result = await agent.run(correction_msg, message_history=prior_messages)
     _accrue_agg_usage(deps, result)
     raw = _stringify_result(result)
     return result.output, raw
@@ -549,6 +617,8 @@ async def _run_dcr_chain(
     deps: AggregatorDeps,
     user_message: str,
     references: list[Reference],
+    *,
+    completion: bool = False,
 ) -> tuple[AggregatorLLMOutput, str, dict[str, str]]:
     """Draft → Critique → Rewrite on the primary model.
 
@@ -561,8 +631,9 @@ async def _run_dcr_chain(
     raw_logs: dict[str, str] = {}
 
     _emit(deps, {"event": "dcr_draft_start"})
-    _log_prompt(deps, "prompt_3_draft", user_message, "draft")
-    draft_result = await draft_agent.run(user_message)
+    _log_prompt(deps, "prompt_3_draft", user_message, "draft", completion=completion)
+    with _completion_instructions(draft_agent, "prompt_3_draft", deps, completion):
+        draft_result = await draft_agent.run(user_message)
     _accrue_agg_usage(deps, draft_result)
     raw_logs["draft"] = _stringify_result(draft_result)
     draft_output = draft_result.output
@@ -574,8 +645,9 @@ async def _run_dcr_chain(
         + "\n</draft>\n"
     )
     _emit(deps, {"event": "dcr_critique_start"})
-    _log_prompt(deps, "prompt_3_critique", critique_msg, "critique")
-    critique_result = await critique_agent.run(critique_msg)
+    _log_prompt(deps, "prompt_3_critique", critique_msg, "critique", completion=completion)
+    with _completion_instructions(critique_agent, "prompt_3_critique", deps, completion):
+        critique_result = await critique_agent.run(critique_msg)
     _accrue_agg_usage(deps, critique_result)
     raw_logs["critique"] = _stringify_result(critique_result)
     critique_output = critique_result.output
@@ -588,8 +660,9 @@ async def _run_dcr_chain(
         + "\n\n<critique>\n" + critique_output.synthesis_md + "\n</critique>\n"
     )
     _emit(deps, {"event": "dcr_rewrite_start"})
-    _log_prompt(deps, "prompt_3_rewrite", rewrite_msg, "rewrite")
-    rewrite_result = await rewrite_agent.run(rewrite_msg)
+    _log_prompt(deps, "prompt_3_rewrite", rewrite_msg, "rewrite", completion=completion)
+    with _completion_instructions(rewrite_agent, "prompt_3_rewrite", deps, completion):
+        rewrite_result = await rewrite_agent.run(rewrite_msg)
     _accrue_agg_usage(deps, rewrite_result)
     raw_logs["rewrite"] = _stringify_result(rewrite_result)
 
@@ -695,6 +768,8 @@ def _log_prompt(
     prompt_key: str,
     user_message: str,
     stage: str,
+    *,
+    completion: bool = False,
 ) -> None:
     """Persist the exact system prompt + user message used for one LLM call.
 
@@ -705,7 +780,9 @@ def _log_prompt(
     if deps.logger is None:
         return
     try:
-        system_prompt = get_aggregator_prompt(prompt_key, file_refs=deps.file_refs)
+        system_prompt = get_aggregator_prompt(
+            prompt_key, file_refs=deps.file_refs, completion=completion,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug("aggregator: could not resolve prompt '%s' for log: %s", prompt_key, exc)
         return
@@ -718,6 +795,34 @@ def _log_prompt(
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("aggregator: write_prompt(%s) failed: %s", stage, exc)
+
+
+def _check_wi_aliases(
+    synthesis: str,
+    agg_input: AggregatorInput,
+    deps: AggregatorDeps,
+) -> None:
+    """Log every card alias the answer names that is not one of its prior reports.
+
+    The text is never edited: the web links an alias only when the conversation
+    has that card, so a wrong one stays plain text (supplementary_search.md §8.2).
+    The event also carries the prompt version, for the run's record.
+    """
+    known = {a for r in agg_input.prior_reports for a in find_wi_aliases(r.alias)}
+    named = find_wi_aliases(synthesis)
+    unknown = [a for a in named if a not in known]
+    if unknown:
+        logger.warning(
+            "aggregator: WI aliases not among the prior reports: %s (prior reports: %s)",
+            unknown, sorted(known),
+        )
+    _emit(deps, {
+        "event": "completion_aliases",
+        "prompt_version": COMPLETION_PROMPT_VERSION,
+        "prior_reports": len(agg_input.prior_reports),
+        "named": named,
+        "unknown": unknown,
+    })
 
 
 def _extract_thinking(synthesis_md: str) -> str:

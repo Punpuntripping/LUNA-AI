@@ -267,6 +267,7 @@ class ExpanderNode(BaseNode[LoopState, CaseSearchDeps, CaseSearchResult]):
             state.user_context,
             context_blocks=state.context_blocks,
             cap=state.expander_query_cap,
+            completion_md=state.completion_md,
         )
 
         try:
@@ -614,6 +615,7 @@ class SectionedExpanderNode(BaseNode[LoopState, CaseSearchDeps, CaseSearchResult
             state.user_context,
             context_blocks=state.context_blocks,
             cap=state.expander_query_cap,
+            completion_md=state.completion_md,
         )
 
         try:
@@ -1541,6 +1543,7 @@ async def run_case_search(
     score_threshold: float | None = None,
     context_blocks: list[ContextBlock] | None = None,
     expander_query_cap: int | None = None,
+    completion_md: str | None = None,
 ) -> CaseSearchResult:
     """Run the case_search loop for a focus instruction.
 
@@ -1567,6 +1570,10 @@ async def run_case_search(
             passes the SAME integer it gives the reg executor (D7). ``None`` —
             every in-app run and every CLI call — renders no block and clamps
             nothing.
+        completion_md: the «البحث التكميلي» data (the bundle's rendered
+            ``<focus>`` + ``<earlier_sub_queries>``) for the expander's
+            ``<completion>`` section, on every expander run. ``None`` — every
+            ordinary search — renders nothing.
 
     Returns:
         CaseSearchResult with reranker_results for the shared aggregator.
@@ -1601,6 +1608,7 @@ async def run_case_search(
         sectors_override=list(sectors_override) if sectors_override else None,
         context_blocks=list(context_blocks) if context_blocks else [],
         expander_query_cap=expander_query_cap,
+        completion_md=completion_md,
     )
 
     t0 = time.perf_counter()

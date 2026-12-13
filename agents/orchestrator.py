@@ -802,6 +802,16 @@ def _last_reply_was_handback(messages: list[ChatMessageSnapshot] | None) -> bool
 # by _WORKSPACE_CAP but the planner only needs the most relevant recents —
 # 10 leaves room for older sub-tasks without ballooning the decider prompt.
 _PRIOR_SEARCH_LIMIT = 10
+# «البحث التكميلي» (supplementary_search.md D11): a flagged user's planner sees
+# the last 5 searches and picks the reports to complete from them.
+_SUPPLEMENTARY_PRIOR_SEARCH_LIMIT = 5
+
+
+def _supplementary_on(user_id: str) -> bool:
+    """SUPPLEMENTARY_SEARCH_ENABLED for this user. Never raises (off on error)."""
+    from agents.utils.supplementary_flags import supplementary_enabled
+
+    return supplementary_enabled(user_id)
 
 
 def _load_case_brief(
@@ -967,6 +977,7 @@ def _prior_family_lines(
     *,
     user_id: str,
     conversation_id: str,
+    limit: int = _PRIOR_SEARCH_LIMIT,
 ) -> dict[str, str]:
     """``{item_id: system line}`` for the prior-search rows — the «بحث شامل»
     relation and the files each report cited (one read of the rows' file refs).
@@ -975,12 +986,13 @@ def _prior_family_lines(
     subtype/children) when they are the conversation's whole report list, or
     hold no merged item (a merged item is newer than its reports, so a report
     in the window has its merged item there too). When the window is full
-    (:data:`_PRIOR_SEARCH_LIMIT`) and holds a merged item, its oldest reports may
-    sit past the window, so the relation comes from one read of every report —
-    only then. Never raises: any error = no lines.
+    (``limit``: the window the rows were read with — 5 for a «البحث التكميلي»
+    user) and holds a merged item, its oldest reports may sit past the window, so the
+    relation comes from one read of every report — only then. Never raises: any
+    error = no lines.
     """
     try:
-        if len(rows) < _PRIOR_SEARCH_LIMIT or not any(is_merged(r) for r in rows):
+        if len(rows) < limit or not any(is_merged(r) for r in rows):
             return listing_lines(supabase, rows, user_id=user_id, conversation_id=conversation_id)
         return load_family_lines(
             supabase, user_id=user_id, conversation_id=conversation_id,
@@ -989,6 +1001,62 @@ def _prior_family_lines(
     except Exception as e:  # noqa: BLE001
         logger.warning("_prior_family_lines: «بحث شامل» relation skipped: %s", e)
         return {}
+
+
+def _prior_chain_aliases(rows: list[dict]) -> dict[str, list[str]]:
+    """«البحث التكميلي» chain marker (supplementary_search.md §4.1, D13):
+    ``{item_id: ["WI-1", …]}`` for each report whose ``metadata.supplements`` names
+    the reports it completed, as aliases, in the stored order. Only reports in the
+    window resolve — the chain is followed within the last 5 searches — and a
+    report never names itself."""
+    seq_of = {
+        str(r.get("item_id")): r.get("wi_seq")
+        for r in rows
+        if r.get("item_id") and r.get("wi_seq") is not None
+    }
+    out: dict[str, list[str]] = {}
+    for row in rows:
+        metadata = row.get("metadata")
+        completed = metadata.get("supplements") if isinstance(metadata, dict) else None
+        if not isinstance(completed, list):
+            continue
+        own = str(row.get("item_id") or "")
+        aliases: list[str] = []
+        for item_id in completed:
+            seq = seq_of.get(str(item_id))
+            if seq is None or str(item_id) == own or f"WI-{seq}" in aliases:
+                continue
+            aliases.append(f"WI-{seq}")
+        if aliases:
+            out[own] = aliases
+    return out
+
+
+def _load_planner_open_points(
+    supabase: SupabaseClient, deps: Any, prior_searches: list[PriorSearchSummary],
+) -> None:
+    """«البحث التكميلي» (supplementary_search.md §4.1): the threads and assessed
+    report requests the planner may name in ``completion_points``, onto ``deps``.
+    Flagged users only (``deps.supplementary_on``): nothing is read otherwise.
+    ``prior_searches`` is what ``<prior_searches>`` shows this turn. The loader
+    encodes and persists the fakes itself. Never raises: no points = an ordinary
+    search."""
+    if not getattr(deps, "supplementary_on", False):
+        return
+    try:
+        from agents.deep_search_v4.supplementary.open_points import load_open_points
+
+        points = load_open_points(
+            supabase,
+            user_id=deps.user_id,
+            conversation_id=deps.conversation_id,
+            prior_searches=prior_searches,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_load_planner_open_points: skipped (%s)", type(e).__name__)
+        points = []
+    deps.open_points = list(points)
+    deps.open_point_ids = {p.id for p in points}
 
 
 def _load_prior_search_summaries(
@@ -1004,11 +1072,16 @@ def _load_prior_search_summaries(
     race in §11a; tolerated by including empty string so the planner can still
     reason about prior task identity.
 
-    Capped at :data:`_PRIOR_SEARCH_LIMIT` (most recent first), ordered by
+    Capped at :data:`_PRIOR_SEARCH_LIMIT` (most recent first; a «البحث التكميلي»
+    user gets :data:`_SUPPLEMENTARY_PRIOR_SEARCH_LIMIT`), ordered by
     ``created_at DESC`` then re-sorted for chronological rendering downstream.
+    For a «البحث التكميلي» user each summary also carries its chain marker
+    (``supplements``: the aliases of the reports it completed).
     """
     if not conversation_id:
         return []
+    supplementary = _supplementary_on(user_id)
+    limit = _SUPPLEMENTARY_PRIOR_SEARCH_LIMIT if supplementary else _PRIOR_SEARCH_LIMIT
     try:
         result = (
             supabase.table("workspace_items")
@@ -1018,7 +1091,7 @@ def _load_prior_search_summaries(
             .eq("kind", "agent_search")
             .is_("deleted_at", "null")
             .order("created_at", desc=True)
-            .limit(_PRIOR_SEARCH_LIMIT)
+            .limit(limit)
             .execute()
         )
         rows = result.data or []
@@ -1044,8 +1117,9 @@ def _load_prior_search_summaries(
     )
 
     family = _prior_family_lines(
-        supabase, rows, user_id=user_id, conversation_id=conversation_id,
+        supabase, rows, user_id=user_id, conversation_id=conversation_id, limit=limit,
     )
+    chain = _prior_chain_aliases(rows) if supplementary else {}
     summaries: list[PriorSearchSummary] = []
     for row in rows:
         metadata = row.get("metadata") or {}
@@ -1077,6 +1151,7 @@ def _load_prior_search_summaries(
                     ),
                     confidence=confidence,
                     created_at=row.get("created_at") or "",
+                    supplements=chain.get(str(row.get("item_id") or ""), []),
                 )
             )
         except Exception as exc:
@@ -1798,9 +1873,19 @@ async def _resume_major_agent_inner(
                 analyzer_handoff=_resume_analyzer.get("handoff"),
                 analyzer_checked=_resume_checked,
             )
+            # «البحث التكميلي»: the same open points as the fresh leg (flagged only).
+            if getattr(_resume_deps, "supplementary_on", False):
+                await asyncio.to_thread(
+                    _load_planner_open_points, supabase, _resume_deps, _resume_prior_searches,
+                )
 
             # Same tool set as the fresh leg. The argument is passed only when
             # Completion Search is on for this user: off = today's call, unchanged.
+            # «البحث التكميلي» follows the same rule, so a resumed turn can name
+            # the reports it completes exactly as a fresh one can.
+            _resume_sup_kw = (
+                {"supplementary": True} if getattr(_resume_deps, "supplementary_on", False) else {}
+            )
             if getattr(_resume_deps, "one_planner", False):
                 # The one planner on V4.1, with the turn's «بحث شامل» offer.
                 _resume_deps.extended_offer = _resume_offer
@@ -1808,12 +1893,13 @@ async def _resume_major_agent_inner(
                     completion_search=bool(getattr(_resume_deps, "completion_search", False)),
                     one_planner=True,
                     extended=_resume_offer,
+                    **_resume_sup_kw,
                 )
             else:
                 planner_decider = (
-                    create_planner_decider(completion_search=True)
+                    create_planner_decider(completion_search=True, **_resume_sup_kw)
                     if getattr(_resume_deps, "completion_search", False)
-                    else create_planner_decider()
+                    else create_planner_decider(**_resume_sup_kw)
                 )
             planner_result = await planner_decider.run(
                 "",  # user_prompt unused on resume — history provides full context
@@ -5518,6 +5604,12 @@ async def _run_deep_search(
             and not deps.after_handback
         )
 
+        # «البحث التكميلي»: the open points the planner may name — flagged users
+        # only. On a resume's phases 2–3 they are what the resumed decision's
+        # points are checked against.
+        if getattr(deps, "supplementary_on", False):
+            await asyncio.to_thread(_load_planner_open_points, supabase, deps, prior_searches)
+
         # The one planner: what it is told about «بحث شامل» this turn (available /
         # not, with the reason). Built BEFORE the persist below — its data block is
         # encoded with the turn codec. None = off for this user, or a run that must
@@ -5644,6 +5736,10 @@ async def _run_deep_search(
                     task_label=input.task_label,
                     describe_query=effective_describe_query,
                     assessed_beside=getattr(turn, "assessment", None) is not None,
+                    # «البحث التكميلي»: the reports this one completed + the
+                    # completion's ids and counts. Set by run_retrieval on a
+                    # completion turn only; nothing otherwise.
+                    **(getattr(deps, "_supplement", None) or {}),
                 )
                 publish_result = await publish_search_result(
                     publish_input,

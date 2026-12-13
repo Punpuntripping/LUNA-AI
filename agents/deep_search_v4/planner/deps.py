@@ -209,6 +209,17 @@ class PlannerDeps:
     one_planner: bool = False
     extended_offer: Any | None = None
 
+    # --- «البحث التكميلي» (.claude/plans/supplementary_search.md §4) -------
+    # ``supplementary_on``: SUPPLEMENTARY_SEARCH_ENABLED for this user — the
+    # decider gets the section, the flagged schema, ``<open_points>`` and the
+    # chain marker. ``open_points``: the turn's ``supplementary.open_points.OpenPoint``
+    # list (encoded), loaded by the orchestrator for flagged users only.
+    # ``open_point_ids``: the ids rendered this turn — the only ones
+    # ``completion_points`` may keep.
+    supplementary_on: bool = False
+    open_points: list = field(default_factory=list)
+    open_point_ids: set[str] = field(default_factory=set)
+
     # --- read-back slots (populated by run_retrieval from FullLoopDeps) ----
     _per_executor_stats: dict[str, dict] = field(default_factory=dict)
     _ura: "UnifiedRetrievalArtifact | None" = None
@@ -272,10 +283,12 @@ def build_planner_deps(
     """
     from agents.utils.citation_pin_flags import completion_search_enabled
     from agents.utils.one_planner_flags import one_planner_enabled
+    from agents.utils.supplementary_flags import supplementary_enabled
 
     return PlannerDeps(
         completion_search=completion_search_enabled(user_id),
         one_planner=one_planner_enabled(user_id),
+        supplementary_on=supplementary_enabled(user_id),
         supabase=supabase,
         embedding_fn=embedding_fn,
         http_client=http_client,

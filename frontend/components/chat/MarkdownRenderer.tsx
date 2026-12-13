@@ -9,6 +9,12 @@ import { CodeBlock } from "@/components/chat/CodeBlock";
 import { CitationMarker } from "@/components/chat/CitationMarker";
 import { remarkCitations } from "@/lib/markdown/remark-citations";
 import { remarkFileRefs } from "@/lib/markdown/remark-file-refs";
+import {
+  remarkWiLinks,
+  wiLinkAriaLabel,
+  wiSeqFromProperties,
+  type WiLinks,
+} from "@/lib/markdown/remark-wi-links";
 import { slugifyHeading } from "@/lib/markdown/headings";
 
 /**
@@ -72,6 +78,15 @@ interface MarkdownRendererProps {
    */
   renderFileRef?: (ref: string) => ReactNode;
   /**
+   * When set, a card alias in the text (``WI-3`` / ``WI_3``,
+   * ``remarkWiLinks``) becomes an in-app link that opens that card — only
+   * when ``resolve`` finds it; otherwise it stays plain text. Code and the
+   * text of existing links are never rewritten. Omitted → the parse is
+   * unchanged. Only the report viewer sets it, never a chat bubble. Keep it
+   * identity-stable: it is a memo dependency.
+   */
+  wiLinks?: WiLinks;
+  /**
    * Opt-in: when true, ``h1..h6`` render with a deterministic
    * ``id={slugifyHeading(text)}`` + ``scroll-mt-24`` so TOC anchor jumps land
    * below the sticky header. Default off → chat rendering is byte-identical.
@@ -100,8 +115,37 @@ function buildMarkdownComponents(
   headingAnchors: boolean,
   reading: boolean,
   renderFileRef?: (ref: string) => ReactNode,
+  wiLinks?: WiLinks,
 ): Components {
   return {
+    // --- Card aliases (WI-3 / WI_3) — ``remarkWiLinks`` (registered only
+    // with ``wiLinks``) emits one ``<abbr data-wi="3">`` per alias; its text
+    // child is the alias as written. A card the conversation does not have
+    // (deleted, or a wrong alias) prints that text: never a dead link.
+    abbr({ node, children }) {
+      const seq = wiSeqFromProperties(
+        (node as { properties?: Record<string, unknown> } | undefined)
+          ?.properties,
+      );
+      const itemId = wiLinks && seq != null ? wiLinks.resolve(seq) : null;
+      if (!wiLinks || seq == null || !itemId) return <>{children}</>;
+      return (
+        <button
+          type="button"
+          // An isolated LTR island, as ``CitationMarker`` does, so «WI-1»
+          // never reads «1-WI» between Arabic words.
+          dir="ltr"
+          style={{ unicodeBidi: "isolate" }}
+          onClick={() => wiLinks.open(itemId)}
+          aria-label={wiLinkAriaLabel(seq)}
+          // The chat link look (``a`` below) — in the pane, never a new tab.
+          className="text-primary underline underline-offset-2 hover:text-primary/80 transition-colors"
+        >
+          {children}
+        </button>
+      );
+    },
+
     // --- File refs ([F1·S7] / [F1]) — ``remarkFileRefs`` emits one
     // ``<data value="F1.S7">`` per ref; its text child is the tag as written.
     data({ node, children }) {
@@ -402,6 +446,11 @@ function buildMarkdownComponents(
 // split them on ``[n]`` tokens. ``remarkFileRefs`` (``[F1·S7]``) never matches
 // what ``remarkCitations`` matches, so their order does not matter.
 const remarkPlugins = [remarkGfm, remarkCitations, remarkFileRefs];
+// ``remarkWiLinks`` runs last so it can skip the file-ref elements
+// ``remarkFileRefs`` produced, as it skips every link (GFM autolinks too).
+// Only the ``wiLinks`` surface gets it, so everywhere else the parse is
+// exactly the three above.
+const remarkPluginsWithWiLinks = [...remarkPlugins, remarkWiLinks];
 const rehypePlugins = [rehypeHighlight];
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
@@ -410,6 +459,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   onCitationClick,
   renderCitation,
   renderFileRef,
+  wiLinks,
   headingAnchors,
   prose,
   streaming,
@@ -426,8 +476,16 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         headingAnchors ?? false,
         reading,
         renderFileRef,
+        wiLinks,
       ),
-    [onCitationClick, renderCitation, headingAnchors, reading, renderFileRef],
+    [
+      onCitationClick,
+      renderCitation,
+      headingAnchors,
+      reading,
+      renderFileRef,
+      wiLinks,
+    ],
   );
 
   return (
@@ -441,7 +499,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+        remarkPlugins={wiLinks ? remarkPluginsWithWiLinks : remarkPlugins}
         rehypePlugins={streaming ? undefined : rehypePlugins}
         components={components}
       >

@@ -22,6 +22,17 @@ _HEADER = (
     "repeat it. Work only on what is still needed, and keep every fact stated here."
 )
 
+# A «البحث التكميلي» turn (supplementary_search.md §9, D4): the earlier report
+# reaches the aggregator in full, so "do not repeat it" gives way to the
+# reminder rule. "Do not search for it again" stays: the expanders read it.
+_COMPLETION_HEADER = (
+    "This turn continues an earlier search in this conversation. What follows is "
+    "already established: take it as given and do not search for it again. Do not "
+    "answer it again either: where a settled point matters to the new answer, "
+    "recall it in one sentence that names the earlier report's card (WI-<n>). "
+    "Work only on what is still needed, and keep every fact stated here."
+)
+
 
 def _on_for(enabled: Any, users: Any, user_id: str) -> bool:
     if not enabled:
@@ -52,8 +63,9 @@ def full_text_enabled(user_id: str) -> bool:
         return False
 
 
-def render_prior_coverage(handoff: Mapping[str, Any]) -> str:
-    parts = [_HEADER]
+def render_prior_coverage(handoff: Mapping[str, Any], completion: bool = False) -> str:
+    """The block's text; ``completion`` swaps in the reminder-rule header."""
+    parts = [_COMPLETION_HEADER if completion else _HEADER]
     restatement = str(handoff.get("restatement") or "").strip()
     if restatement:
         parts.append(f"The question, with every fact established:\n{restatement}")

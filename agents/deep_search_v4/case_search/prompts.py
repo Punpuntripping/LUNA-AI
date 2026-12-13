@@ -714,11 +714,29 @@ def get_expander_prompt(key: str) -> str:
     return EXPANDER_PROMPTS[key]
 
 
+# «البحث التكميلي» (.claude/plans/supplementary_search.md §7): the rule at the
+# head of the <completion> section. It travels in the USER message so the
+# system prompt — the prefix-cache key — is the same on every turn, and the
+# section sits outside <context_blocks> because the prompt calls those
+# background, while this one directs the search.
+COMPLETION_RULES = """\
+## Completing an earlier search
+
+This turn completes earlier searches in this conversation. Unlike `<context_blocks>`, this section directs the search:
+- `<focus>`, when present, holds the open points the new information touches. Start your decision points from them.
+- `<earlier_sub_queries>` lists the queries those searches already ran, each marked with what came of it:
+  - **«لم يُجب»** — it found little. Retry it only if the question needs it, and only re-worded in the courts' wording or carrying the new facts — never verbatim.
+  - **«حُسم في WI-n»** — that report settled it. Do not repeat it. A query on the same decision point is allowed only from a new angle, when the new facts change that point.
+  - **«نُقلت مصادره»** — its sources are already in this search's references. Never search it again.
+- Any other decision point the question raises gets its own queries, as usual."""
+
+
 def build_expander_user_message(
     focus_instruction: str,
     user_context: str,
     context_blocks: list[ContextBlock] | None = None,
     cap: int | None = None,
+    completion_md: str | None = None,
 ) -> str:
     """Build the user message for the expander agent.
 
@@ -751,6 +769,13 @@ def build_expander_user_message(
     ``case_brief`` / ``prior_search_lessons``) via
     :func:`build_reranker_user_message`. Do not "restore" the old zero-blocks
     invariant here — it is superseded, not forgotten (trap §10.5).
+
+    ``completion_md`` is the data of a «البحث التكميلي» turn — the ``<focus>``
+    and ``<earlier_sub_queries>`` sub-blocks, already rendered and escaped by
+    the bundle. It is printed as it is inside a ``<completion>`` section that
+    opens with :data:`COMPLETION_RULES`, after ``<context_blocks>`` and before
+    the cap block, which has to stay last. ``None`` (every ordinary search)
+    leaves the message byte-identical.
     """
     memory_md, other_blocks = split_conversation_memory(context_blocks)
     parts = [
@@ -771,6 +796,9 @@ def build_expander_user_message(
             parts.append(f"    {_esc(block.body)}")
             parts.append("  </block>")
         parts.append("</context_blocks>")
+    if completion_md and completion_md.strip():
+        parts.append("")
+        parts.append(f"<completion>\n{COMPLETION_RULES}\n{completion_md.strip()}\n</completion>")
     # ⚠ LAST in the message, after <context_blocks> — it overrides the prompt's
     # own "Number of queries" guidance, so it has to be read after it.
     if cap is not None:

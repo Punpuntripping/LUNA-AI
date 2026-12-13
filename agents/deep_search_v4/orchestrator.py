@@ -42,7 +42,7 @@ import httpx
 from supabase import Client as SupabaseClient
 
 from agents.deep_search_v4.aggregator.deps import build_aggregator_deps
-from agents.deep_search_v4.aggregator.models import AggregatorInput, AggregatorOutput
+from agents.deep_search_v4.aggregator.models import AggregatorInput, AggregatorOutput, PriorReport
 from agents.deep_search_v4.aggregator.runner import handle_aggregator_turn
 from agents.deep_search_v4.case_search.loop import run_case_search
 from agents.deep_search_v4.case_search.models import CaseSearchDeps
@@ -192,6 +192,14 @@ class FullLoopDeps:
     # it was shown). Empty (the default, the flag off, «بحث موسّع», or no document
     # shown with text) leaves the aggregator's input, prompt and output as before.
     case_document_file_refs: list[FileRefDoc] = field(default_factory=list)
+    # «البحث التكميلي» (supplementary_search.md §3 steps 4–7): the turn's
+    # ``CompletionBundle`` when the planner named earlier reports and the bundle
+    # was built; ``None`` on every ordinary search (flag off, no report named, a
+    # failed build), which leaves every call site as it was. Read at the call
+    # sites only — each expander's own ``<completion>`` body, the carried sources
+    # after the Article 40 pin, the aggregator's ``<prior_reports>`` — so it never
+    # reaches the sector_picker or a reranker.
+    completion: Any = None
     _events: list[dict] = field(default_factory=list)
     # Telemetry stash — the planner's RetrievalConfig / decision, when run via
     # run_retrieval. Typed Any to keep this module decoupled from the schema.
@@ -211,6 +219,9 @@ class FullLoopDeps:
     # AggregatorInput as actually handed to handle_aggregator_turn (post-merge,
     # post-from_ura). Useful for the monitor to render exactly what the LLM saw.
     _aggregator_input: Any | None = None
+    # «البحث التكميلي»: the carried ref_ids that actually entered the URA (a
+    # source the fresh search found again is not among them). Empty otherwise.
+    _carried_ref_ids: list[str] = field(default_factory=list)
     # Conversation identity — populated by ``run_retrieval`` from PlannerDeps so
     # every span emitted inside ``run_full_loop`` (per-phase, aggregator) can be
     # filtered by conversation_id in Logfire without a trace_id pivot. Defaults
@@ -401,6 +412,48 @@ def _case_documents_for(deps: FullLoopDeps, recipient: str) -> list[ContextBlock
 
 
 # ---------------------------------------------------------------------------
+# «البحث التكميلي» — the completion bundle at the call sites
+# ---------------------------------------------------------------------------
+
+
+def _completion_kw(deps: FullLoopDeps, side: str) -> dict[str, Any]:
+    """``{"completion_md": body}`` for one expander (``"reg"`` / ``"case"``) on a
+    completion turn, else ``{}``, so an ordinary search calls its executor exactly
+    as before. Each side gets its own body: the same ``<focus>``, then only the
+    earlier sub-queries of its own side (already escaped by the bundle)."""
+    bundle = deps.completion
+    if bundle is None:
+        return {}
+    body = getattr(bundle, f"expander_body_{side}_md", None)
+    return {"completion_md": body} if body else {}
+
+
+def _completes_reports(bundle: Any) -> bool:
+    """The aggregator reads earlier reports this turn — what turns on its
+    completion rules and the reminder-rule header of ``prior_coverage``."""
+    return bool(getattr(bundle, "prior_reports", None))
+
+
+def _apply_completion(agg_input: AggregatorInput, bundle: Any) -> None:
+    """The reports this turn completes and the points it starts from, onto the
+    aggregator's input.
+
+    Passed raw: ``build_aggregator_user_message`` escapes both, and the bundle
+    leaves them unescaped for that reason. A malformed report costs the
+    aggregator its ``<prior_reports>`` (it then writes as on an ordinary search),
+    never the turn.
+    """
+    try:
+        reports = [PriorReport(**d) for d in bundle.prior_reports or []]
+    except Exception:  # noqa: BLE001 - a completion is never worth the turn
+        logger.warning("run_full_loop: prior reports not passed to the aggregator", exc_info=True)
+        return
+    if reports:
+        agg_input.prior_reports = reports
+        agg_input.completion_focus_md = bundle.focus_md
+
+
+# ---------------------------------------------------------------------------
 # Phase wrappers
 # ---------------------------------------------------------------------------
 
@@ -490,6 +543,9 @@ async def _run_reg_compliance_phase(
             ),
             # Editorial query cap — the same ceiling the case phase gets.
             expander_query_cap=deps.expander_query_cap,
+            # «البحث التكميلي»: this expander's <completion> body, read on every
+            # round. Nothing on an ordinary search.
+            **_completion_kw(deps, "reg"),
         )
 
         t0 = _time.perf_counter()
@@ -720,6 +776,9 @@ async def _run_case_phase(
             # ⚠ Not "the cap split between them" — a job's width is a property
             # of the question, not of the executor.
             expander_query_cap=deps.expander_query_cap,
+            # «البحث التكميلي»: this expander's <completion> body, read on every
+            # expander run. Nothing on an ordinary search.
+            **_completion_kw(deps, "case"),
         )
     except Exception as exc:
         logger.error("case_search phase failed: %s", exc, exc_info=True)
@@ -922,6 +981,18 @@ async def run_full_loop(
         # principles' entity_ref is only certain once hydrated. Fail-soft.
         if _principles_enabled():
             await pin_article_40(deps.supabase, ura)
+        # «البحث التكميلي» (plan §6): the sources an earlier search kept and no
+        # report cited, appended at the end of their tier — after the pin, so the
+        # fresh results keep the low [n]. One the fresh search found again is
+        # skipped: the fresh copy wins. Never raises.
+        if deps.completion is not None:
+            from agents.deep_search_v4.supplementary import inject_carried
+
+            deps._carried_ref_ids = inject_carried(ura, deps.completion.carried)
+            logger.info(
+                "run_full_loop[%s]: carried %d of %d source(s) into the URA",
+                query_id, len(deps._carried_ref_ids), len(deps.completion.carried or []),
+            )
         deps._ura = ura
         logger.info(
             "run_full_loop[%s]: URA built -- high=%d medium=%d (reg=%s cases=%s)",
@@ -955,6 +1026,11 @@ async def run_full_loop(
         # both stay off and the turn is byte-identical to before.
         if deps.case_document_file_refs:
             agg_input.file_ref_docs = list(deps.case_document_file_refs)
+        # «البحث التكميلي» (plan §8.1): the picked reports in full + the chosen
+        # points. Their presence is what turns the completion rules on in the
+        # runner; an ordinary search sets nothing.
+        if deps.completion is not None:
+            _apply_completion(agg_input, deps.completion)
         deps._aggregator_input = agg_input
         agg_deps = build_aggregator_deps(
             detail_level=deps.detail_level,
@@ -984,6 +1060,17 @@ async def run_full_loop(
         ) as _agg_span:
             if deps._case_docs_telemetry:
                 _agg_span.set(**deps._case_docs_telemetry)
+            if deps.completion is not None:
+                from agents.deep_search_v4.aggregator.prompts import COMPLETION_PROMPT_VERSION
+
+                _agg_span.set(**{
+                    # Absent when no report body reached the aggregator: the
+                    # rules were not in its prompt.
+                    **({"completion.prompt_version": COMPLETION_PROMPT_VERSION}
+                       if agg_input.prior_reports else {}),
+                    "completion.prior_reports": len(agg_input.prior_reports),
+                    "completion.carried": len(deps._carried_ref_ids),
+                })
             agg_output = await handle_aggregator_turn(agg_input, agg_deps)
             _agg_span.set(
                 references=len(agg_output.references),
@@ -1118,6 +1205,8 @@ def _spawn_sector_picker_task(
 def _build_candidate_context_blocks(
     decision: Any,
     deps: PlannerDeps,
+    *,
+    completion: bool = False,
 ) -> dict[str, ContextBlock]:
     """Build the candidate ``ContextBlock`` objects from planner decision + deps.
 
@@ -1138,6 +1227,9 @@ def _build_candidate_context_blocks(
     ``planner_brief``. Note that ``recent_messages`` is NOT a context block — it
     reaches the decider prompt only via dynamic instructions (handled by the
     planner in Wave 2), never downstream.
+
+    ``completion`` — a «البحث التكميلي» turn whose aggregator reads the earlier
+    reports: ``prior_coverage`` gets the reminder-rule header (plan §9).
     """
     candidates: dict[str, ContextBlock] = {}
 
@@ -1242,11 +1334,17 @@ def _build_candidate_context_blocks(
         )
 
     # prior_coverage — what the artifact_analyzer established and what is missing.
+    # On a completion the earlier report reaches the aggregator whole, so "do not
+    # repeat it" gives way to the reminder rule; "do not search for it again"
+    # stays for the expanders.
     handoff = getattr(deps, "analyzer_handoff", None)
     if handoff:
         candidates[PRIOR_COVERAGE_LABEL] = ContextBlock(
             label=PRIOR_COVERAGE_LABEL,
-            body=render_prior_coverage(handoff),
+            body=(
+                render_prior_coverage(handoff, completion=True)
+                if completion else render_prior_coverage(handoff)
+            ),
             persistence="turn",
         )
 
@@ -1300,6 +1398,7 @@ def _select_forwarded_blocks(
     deps: PlannerDeps,
     *,
     include_planner_brief: bool,
+    completion: bool = False,
 ) -> list[ContextBlock]:
     """Pick the ``ContextBlock`` list to forward downstream.
 
@@ -1310,8 +1409,11 @@ def _select_forwarded_blocks(
     ``planner_brief`` through its own dedicated ``<planner_brief>`` tag (it is
     passed to ``run_sector_picker`` as a separate param) and would otherwise
     double-render it inside ``<context_blocks>``.
+
+    ``completion`` — see :func:`_build_candidate_context_blocks`. Only
+    ``run_retrieval``'s own list passes it; the sector_picker's stays as it is.
     """
-    candidates = _build_candidate_context_blocks(decision, deps)
+    candidates = _build_candidate_context_blocks(decision, deps, completion=completion)
     declared = set(getattr(decision, "context_labels", None) or [])
     forced = _FORCE_FORWARD_LABELS if include_planner_brief else (
         _FORCE_FORWARD_LABELS - {"planner_brief"}
@@ -1486,6 +1588,110 @@ def _build_case_document_lists(
     return lists, telemetry
 
 
+async def _build_completion(decision: Any, deps: PlannerDeps) -> Any | None:
+    """«البحث التكميلي» (supplementary_search.md §3 step 4): the ``CompletionBundle``
+    for the earlier reports the planner named, or ``None``.
+
+    ``decision.supplement_item_ids`` is filled and checked by the runner
+    (``settle_supplements``) and exists only on a flagged user's decision, so a
+    decision naming no report — every ordinary search, every «بحث شامل» search —
+    reads nothing. A build that fails or finds no live report is logged once and
+    the turn runs as an ordinary search: a completion is never worth the turn.
+    """
+    picked = [str(i) for i in (getattr(decision, "supplement_item_ids", None) or []) if i]
+    if not picked:
+        return None
+    from agents.utils.supplementary_flags import supplementary_enabled
+
+    user_id = str(getattr(deps, "user_id", "") or "")
+    if not supplementary_enabled(user_id):
+        return None
+    conversation_id = str(getattr(deps, "conversation_id", "") or "")
+    t0 = _time.perf_counter()
+    bundle = None
+    error = ""
+    try:
+        from agents.deep_search_v4.supplementary import build_bundle, render_focus
+
+        # The chosen points' stored text, as the planner side holds it (encoded,
+        # unescaped): the expanders' <focus> and the aggregator's <completion_focus>.
+        focus_md = render_focus(
+            getattr(deps, "open_points", None) or [],
+            getattr(decision, "completion_points", None) or [],
+        )
+        # Sync reads; the turn codec rides into the thread (contextvars).
+        bundle = await asyncio.to_thread(
+            build_bundle,
+            deps.supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            picked_item_ids=picked,
+            focus_md=focus_md,
+        )
+    except Exception as exc:  # noqa: BLE001 - fall back to an ordinary search
+        error = type(exc).__name__
+        bundle = None
+    duration_ms = int((_time.perf_counter() - t0) * 1000)
+    if bundle is None:
+        logger.warning(
+            "run_retrieval: completion of %d report(s) not built%s — ordinary search",
+            len(picked), f" ({error})" if error else "",
+        )
+        _logfire.info(
+            "deep_search.supplementary",
+            conversation_id=conversation_id or None,
+            outcome="fallback",
+            picked=len(picked),
+            error=error or None,
+            duration_ms=duration_ms,
+        )
+        return None
+    meta = bundle.metadata or {}
+    logger.info(
+        "run_retrieval: completion of %s — chain=%s graded=%s carried=%d",
+        [r.alias for r in bundle.picked], meta.get("chain"), meta.get("graded"),
+        len(bundle.carried or []),
+    )
+    _logfire.info(
+        "deep_search.supplementary",
+        conversation_id=conversation_id or None,
+        outcome="built",
+        picked=len(bundle.picked or []),
+        chain=len(bundle.chain or []),
+        prior_reports=len(bundle.prior_reports or []),
+        graded=meta.get("graded"),
+        carried=len(bundle.carried or []),
+        points=len(getattr(decision, "completion_points", None) or []),
+        duration_ms=duration_ms,
+    )
+    return bundle
+
+
+def _supplement_record(bundle: Any, injected: list[str], decision: Any) -> dict[str, Any]:
+    """What the new report's ``workspace_items.metadata`` keeps of the completion
+    (plan §10), as ``SearchPublishInput`` keyword arguments:
+
+    - ``supplements`` — the item_ids of the reports it completed: the chain the
+      next completion follows, and the planner's chain marker;
+    - ``supplement`` — the bundle's ids and counts, the carried ref_ids that
+      actually entered the references (``injected``), the points chosen, and the
+      prompt version when the aggregator read the reports.
+
+    Ids, aliases and counts only — no text, encoded or real.
+    """
+    supplement = dict(bundle.metadata or {})
+    supplement["injected"] = list(injected or [])
+    supplement["points"] = [str(p) for p in getattr(decision, "completion_points", None) or []]
+    if _completes_reports(bundle):
+        from agents.deep_search_v4.aggregator.prompts import COMPLETION_PROMPT_VERSION
+
+        supplement["prompt_version"] = COMPLETION_PROMPT_VERSION
+    return {
+        "supplements": [str(r.item_id) for r in bundle.picked or []],
+        "supplement": supplement,
+    }
+
+
 async def run_retrieval(
     query: str,
     config: RetrievalConfig,
@@ -1520,8 +1726,13 @@ async def run_retrieval(
     # ``conversation_memory`` never reach a reranker. Do not "restore" the
     # zero-blocks rule.
     decision = deps._decision
+    # «البحث التكميلي»: the earlier reports the planner named, bundled once, before
+    # the blocks are selected (the prior_coverage header follows it). ``None`` —
+    # every ordinary search, the flag off, a failed build — is today's search.
+    completion = await _build_completion(decision, deps)
     selected_blocks: list[ContextBlock] = _select_forwarded_blocks(
-        decision, deps, include_planner_brief=True
+        decision, deps, include_planner_brief=True,
+        completion=_completes_reports(completion),
     )
     if selected_blocks:
         logger.info(
@@ -1643,6 +1854,7 @@ async def run_retrieval(
         context_blocks=selected_blocks,
         case_document_blocks=case_document_blocks,
         case_document_file_refs=list(file_ref_docs or []),
+        completion=completion,
         conversation_id=getattr(deps, "conversation_id", "") or "",
         # Live progress sink — the SAME callback the planner's logger fires
         # (PlannerDeps.emit_sse). None outside a real dispatch → guarded no-op.
@@ -1677,6 +1889,10 @@ async def run_retrieval(
     deps._aggregator_input = full_deps._aggregator_input
     deps._events.extend(full_deps._events)
     deps._agg_output = agg_output
+    # «البحث التكميلي»: what the publish writes into the new report's metadata
+    # (``_run_deep_search`` passes it on). Set on a completion turn only.
+    if completion is not None:
+        deps._supplement = _supplement_record(completion, full_deps._carried_ref_ids, decision)
     return agg_output
 
 

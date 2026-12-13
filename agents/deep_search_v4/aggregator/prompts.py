@@ -835,18 +835,69 @@ def with_file_refs(prompt: str) -> str:
     return out
 
 
-def get_aggregator_prompt(prompt_key: str, *, file_refs: bool = False) -> str:
+# ---------------------------------------------------------------------------
+# Completion — «البحث التكميلي» (supplementary_search.md §8.2; D4, D9, D16, D17,
+# D20). The turn completes earlier reports, which arrive in full as
+# <prior_reports>. Applied on top of any variant, in either order with the
+# file-tag rules, ONLY when AggregatorInput.prior_reports is set; otherwise
+# every prompt is byte-identical.
+# ---------------------------------------------------------------------------
+
+#: Recorded with the aggregator run when the rules are on.
+COMPLETION_PROMPT_VERSION = "completion-v1"
+
+#: The rules go right after this rule of _SHARED_ROLE_AR: <prior_reports> is
+#: the other block that is not a basis for `[n]`.
+_COMPLETION_ANCHOR = (
+    "- `<context_blocks>` are supporting topical background, not a basis for the "
+    "answer. The answer is built on `<references>` first; context adds framing "
+    "knowledge not present in the references. Do not cite any context block as if "
+    "it were a reference: `[n]` citations come exclusively from `<references>`. Do "
+    "not write «according to the prior search summary» as a legal basis.\n"
+)
+
+_COMPLETION_RULES_AR = """\
+- **`<prior_reports>` — this turn completes earlier searches.** Each `<report>` there is an earlier search report from this conversation, in full, under the alias of its card (`WI-1`). What those reports concluded is settled: do not answer it again.
+  - **What to answer.** Answer the new information this turn brings and the points in `<completion_focus>` — that is the answer.
+  - **Reminders and pointers.** When a settled point matters to the new answer, recall it in one sentence that names its card — «في WI-1 تقرّر أن … لكن ذلك لا يصح إلا إذا …» — or point the reader there — «كما ظهر لنا في WI-1».
+    - Write the alias bare, as `WI-<n>`, with no brackets of any kind, so it is never mistaken for a `[n]` citation or a file tag.
+    - Name only the aliases on the `<report>` tags of `<prior_reports>`. These are the only aliases that belong in the answer: the user sees these reports as cards and the alias opens the card. A `case_document` is still named by what it is.
+    - A reminder carries no `[n]`. A prior report is not a reference: `[n]` comes only from `<references>`, as everywhere.
+  - **A changed conclusion is said openly.** When the new facts or the new sources change a conclusion of an earlier report, say so plainly: what was concluded there (name its card), what changed, and why. Never reverse an earlier conclusion silently.
+  - **What the new information rules out.** When it matters to the answer, say what the new information excludes — the `planner_brief` block states it, under «ما غيّرته المعلومة الجديدة».
+  - **Carried sources.** Some references in `<references>` were kept by an earlier search and carried into this one; they are ordinary references — cite them with `[n]` like any other.
+"""
+
+
+def with_completion(prompt: str) -> str:
+    """``prompt`` with the completion rules right after the ``<context_blocks>``
+    rule. A prompt without that rule, or already carrying the completion rules, is
+    returned unchanged — so the order against :func:`with_file_refs` never matters
+    (their anchors are distinct and neither insertion holds the other's)."""
+    if _COMPLETION_ANCHOR not in prompt or _COMPLETION_RULES_AR in prompt:
+        return prompt
+    return prompt.replace(_COMPLETION_ANCHOR, _COMPLETION_ANCHOR + _COMPLETION_RULES_AR, 1)
+
+
+def get_aggregator_prompt(
+    prompt_key: str, *, file_refs: bool = False, completion: bool = False,
+) -> str:
     """Fetch a prompt by key; raises KeyError for unknown keys.
 
     ``file_refs`` — the variant with the file-tag rules (aggregator_file_refs.md
-    §4.3); False returns the stored prompt unchanged."""
+    §4.3); ``completion`` — with the «البحث التكميلي» rules (supplementary_search.md
+    §8.2). Both False returns the stored prompt unchanged."""
     if prompt_key not in AGGREGATOR_PROMPTS:
         raise KeyError(
             f"Unknown aggregator prompt key: {prompt_key!r}. "
             f"Available: {sorted(AGGREGATOR_PROMPTS.keys())}"
         )
     prompt = AGGREGATOR_PROMPTS[prompt_key]
-    return with_file_refs(prompt) if file_refs else prompt
+    if file_refs:
+        prompt = with_file_refs(prompt)
+    if completion:
+        prompt = with_completion(prompt)
+    return prompt
 
 
 # ---------------------------------------------------------------------------
@@ -913,6 +964,36 @@ _MEMORY_CONFLICT_NOTE = (
 )
 
 
+def _esc_attr(value: object) -> str:
+    """``_esc`` for a value inside a double-quoted attribute."""
+    return _esc(value).replace('"', "&quot;")
+
+
+def _render_completion(agg_input: "AggregatorInput") -> list[str]:
+    """``<prior_reports>`` + ``<completion_focus>`` and their blank lines; ``[]``
+    unless the turn completes earlier reports. The focus goes only with them: on
+    its own it would be a block no rule in the prompt explains."""
+    reports = getattr(agg_input, "prior_reports", None) or []
+    if not reports:
+        return []
+    lines = ["<prior_reports>"]
+    for report in reports:
+        lines.append(
+            f'  <report alias="{_esc_attr(report.alias)}" title="{_esc_attr(report.title)}">'
+        )
+        lines.append(_esc((report.body_md or "").strip()))
+        lines.append("  </report>")
+    lines.append("</prior_reports>")
+    lines.append("")
+    focus = (getattr(agg_input, "completion_focus_md", None) or "").strip()
+    if focus:
+        lines.append("<completion_focus>")
+        lines.append(_esc(focus))
+        lines.append("</completion_focus>")
+        lines.append("")
+    return lines
+
+
 def build_aggregator_user_message(
     agg_input: "AggregatorInput",
     references: list["Reference"],
@@ -959,6 +1040,10 @@ def build_aggregator_user_message(
         lines.append(memory_md)
         lines.append(_MEMORY_CONFLICT_NOTE)
         lines.append("")
+
+    # «البحث التكميلي» (supplementary_search.md §8.1): the reports this turn
+    # completes and the points it starts from. Nothing on an ordinary search.
+    lines.extend(_render_completion(agg_input))
 
     # §5.3.B — planner-curated context bundle, rendered BEFORE <references>.
     # Empty list (default) emits nothing — pre-redesign behavior preserved.

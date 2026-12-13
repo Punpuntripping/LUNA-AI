@@ -50,6 +50,12 @@ class SearchPublishInput:
     # The orchestrator already assesses this report beside the responder (the
     # «أسئلة المتابعة» sheet, plan §15.4 b): the publish hook must not start a second.
     assessed_beside: bool = False
+    # «البحث التكميلي» (.claude/plans/supplementary_search.md §10) — a completion
+    # turn only: the item_ids of the reports this one completed, and the
+    # completion's ids and counts (no text). Empty / None on every other search,
+    # which leaves the stored metadata as it was.
+    supplements: list[str] = field(default_factory=list)
+    supplement: Optional[dict] = None
 
 
 @dataclass

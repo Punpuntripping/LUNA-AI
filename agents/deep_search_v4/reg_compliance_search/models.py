@@ -467,6 +467,12 @@ class LoopState:
     # ``None`` (in-app, CLI, monitor) renders no block and clamps nothing: the
     # expander user message stays byte-identical to what it was before.
     expander_query_cap: int | None = None
+    # «البحث التكميلي» (.claude/plans/supplementary_search.md §7): the open
+    # points this completion starts from and the earlier sub-queries, graded.
+    # Read on EVERY expander run, so a round-2+ weak-axes retry cannot repeat a
+    # settled query. ``None`` (every ordinary search) renders nothing and the
+    # expander user message stays byte-identical.
+    completion_md: str | None = None
     step_timings: dict = field(default_factory=dict)  # {expander: float, search: float, reranker: float, aggregator: float}
 
 

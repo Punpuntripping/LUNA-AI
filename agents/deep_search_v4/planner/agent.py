@@ -38,7 +38,7 @@ from agents.utils.agent_models import ModelPolicy, get_agent_model
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 
 from .deps import PlannerDeps
-from .models import PlannerDecision, PlannerResponse
+from .models import PlannerDecision, PlannerResponse, SupplementaryPlannerDecision
 from .prompts import (
     LONG_MESSAGE_REVIEW_RULE,
     MAX_REQUEST_QUOTE_CHARS,
@@ -49,6 +49,7 @@ from .prompts import (
     decider_system_prompt,
     build_responder_instructions,
     locate_request_quotes,
+    with_supplementary,
 )
 
 
@@ -143,9 +144,11 @@ def _decision_of_single_plan(plan: Any) -> PlannerDecision:
     )
 
 
-def _one_planner_salvager(offer_on: bool):
+def _one_planner_salvager(offer_on: bool, decision_cls: type[PlannerDecision] = PlannerDecision):
     """``TextOutput`` coercer for a plain-text JSON answer: a «بحث شامل» plan when the
-    object has ``requests`` (and the offer is on), else a :class:`PlannerDecision`."""
+    object has ``requests`` (and the offer is on), else a ``decision_cls`` — the
+    decider's own decision class (:class:`SupplementaryPlannerDecision` for a
+    flagged «البحث التكميلي» user)."""
     from agents.utils.structured_output import _extract_json_object
 
     def _coerce(text: str) -> Any:
@@ -161,7 +164,7 @@ def _one_planner_salvager(offer_on: bool):
         if offer_on and "requests" in data:
             from agents.deep_search_v4.extended.models import ExtendedSearchPlan as cls
         else:
-            cls = PlannerDecision
+            cls = decision_cls
         try:
             out = cls.model_validate(data)
         except ValidationError as exc:
@@ -178,6 +181,7 @@ def create_planner_decider(
     completion_search: bool = False,
     one_planner: bool = False,
     extended: Any = None,
+    supplementary: bool = False,
 ) -> Agent[PlannerDeps, PlannerDecision | DeferredToolRequests]:
     """Build the phase-1 decider agent.
 
@@ -201,6 +205,12 @@ def create_planner_decider(
     شامل», and when the offer is available it may end the run in an
     :class:`~agents.deep_search_v4.extended.models.ExtendedSearchPlan` — two or more
     searches, shown to the user as a plan card. Both off → today's decider, exactly.
+
+    ``supplementary`` (SUPPLEMENTARY_SEARCH_ENABLED, .claude/plans/supplementary_search.md
+    §4): the decision is a :class:`SupplementaryPlannerDecision` (``supplements`` /
+    ``completion_points``), the static prompt gets the «البحث التكميلي» section, and
+    the per-turn blocks carry ``<open_points>`` and the chain marker. The three
+    change together; off → the decider above, byte for byte.
     """
     model = get_agent_model("deep_planner" if one_planner else "planner_decider", model_override)
 
@@ -214,6 +224,10 @@ def create_planner_decider(
         except Exception:  # noqa: BLE001
             logger.error("planner: complete_search prompt could not be built — keeping fetch_article", exc_info=True)
             completion_search = False
+    decision_cls: type[PlannerDecision] = PlannerDecision
+    if supplementary:
+        system_prompt = with_supplementary(system_prompt)
+        decision_cls = SupplementaryPlannerDecision
 
     # The one planner (ONE_PLANNER_ENABLED): «بحث شامل» is an output only when the
     # turn's offer is available; V4.1 sometimes finalises in plain text, so it gets
@@ -223,13 +237,13 @@ def create_planner_decider(
     if one_planner:
         from agents.deep_search_v4.extended.models import ExtendedSearchPlan
 
-        finals: list[Any] = [PlannerDecision, ExtendedSearchPlan] if offer_on else [PlannerDecision]
+        finals: list[Any] = [decision_cls, ExtendedSearchPlan] if offer_on else [decision_cls]
         output_type: list[Any] = [
-            *finals, DeferredToolRequests, TextOutput(_one_planner_salvager(offer_on)),
+            *finals, DeferredToolRequests, TextOutput(_one_planner_salvager(offer_on, decision_cls)),
         ]
         one_planner_kw["model_settings"] = {"max_tokens": ONE_PLANNER_MAX_TOKENS}
     else:
-        output_type = [PlannerDecision, DeferredToolRequests]
+        output_type = [decision_cls, DeferredToolRequests]
 
     agent: Agent[PlannerDeps, PlannerDecision | DeferredToolRequests] = Agent(
         model,
@@ -245,6 +259,8 @@ def create_planner_decider(
     @agent.instructions
     def _comprehension(ctx: RunContext[PlannerDeps]) -> str:
         """Inject the per-turn comprehension blocks (case_brief / messages / …)."""
+        if supplementary:
+            return build_decider_instructions(ctx.deps, supplementary=True)
         return build_decider_instructions(ctx.deps)
 
     @agent.instructions

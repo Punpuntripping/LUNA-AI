@@ -7,6 +7,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { CopyMenu } from "@/components/common/CopyMenu";
 import { cn } from "@/lib/utils";
+import type { WiLinks } from "@/lib/markdown/remark-wi-links";
 
 interface ArtifactPreviewProps {
   /** Raw markdown body. Copy button copies this string verbatim. */
@@ -61,6 +62,12 @@ interface ArtifactPreviewProps {
    * identity-stable (a ``MarkdownRenderer`` memo dependency).
    */
   renderFileRef?: (ref: string) => ReactNode;
+  /**
+   * When provided, a card alias in ``content`` (``WI-3``) links to that card
+   * in the pane (``MarkdownRenderer.wiLinks``). AgentSearchViewer wires it;
+   * omitted → the alias stays plain text. Keep it identity-stable.
+   */
+  wiLinks?: WiLinks;
   /** Test hook. */
   "data-testid"?: string;
 }
@@ -92,6 +99,7 @@ export function ArtifactPreview({
   plainCopy = true,
   onCitationClick,
   renderFileRef,
+  wiLinks,
   "data-testid": testId,
 }: ArtifactPreviewProps) {
   // Single-button path only (``plainCopy={false}``) — CopyMenu owns its own
@@ -182,6 +190,7 @@ export function ArtifactPreview({
               content={content}
               onCitationClick={onCitationClick}
               renderFileRef={renderFileRef}
+              wiLinks={wiLinks}
             />
           ) : (
             <p className="text-sm text-muted-foreground">لا يوجد محتوى للعرض.</p>

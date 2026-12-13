@@ -256,6 +256,17 @@ class FileRef(BaseModel):
     char_end: Optional[int] = Field(default=None, description="Where the section ends in the file's text")
 
 
+class PriorReport(BaseModel):
+    """An earlier report a «البحث التكميلي» turn completes (supplementary_search.md
+    §8.1, D4). ``body_md`` is its ``content_md`` with the ``[n]`` marks, the file
+    tags and any embedded reference section removed, so nothing in it can pass for
+    a citation of this turn's ``<references>``."""
+
+    alias: str = Field(description='The card alias the user sees, e.g. "WI-1"')
+    title: str = Field(description="The report's title")
+    body_md: str = Field(description="The report's full text, references stripped")
+
+
 class AggregatorOutput(BaseModel):
     """Final output returned to callers (post-validation + artifact built)."""
 
@@ -405,6 +416,14 @@ class AggregatorInput:
     # the runner resolves the tags in ``synthesis_md`` against it. Empty = no
     # file refs this turn.
     file_ref_docs: list = field(default_factory=list)
+    # «البحث التكميلي» (supplementary_search.md §8.1): the earlier reports this
+    # turn completes, at most 2, in full. Non-empty is what makes the turn a
+    # completion — the runner then adds the completion rules to the prompt.
+    # Empty (every ordinary search) = prompt and user message byte-identical.
+    prior_reports: list[PriorReport] = field(default_factory=list)
+    # The open points the planner chose, verbatim, unescaped; rendered as
+    # <completion_focus> on a completion turn only.
+    completion_focus_md: str | None = None
 
     def __post_init__(self) -> None:
         # ``Literal`` on a dataclass field is type-hint only -- not enforced at
