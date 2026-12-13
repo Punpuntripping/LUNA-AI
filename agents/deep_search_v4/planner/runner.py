@@ -52,6 +52,7 @@ from .logger import (
 )
 from .models import (
     MAX_COMPLETION_POINTS,
+    MAX_RECALL_REFS,
     MAX_SUPPLEMENTS,
     PinnedPlan,
     PlannerDecision,
@@ -472,8 +473,12 @@ def settle_supplements(decision: Any, deps: Any) -> Any:
       ``referenced_wi`` fills ``referenced_item_id``;
     - a point id counts only when it was rendered this turn
       (``deps.open_point_ids``); at most :data:`MAX_COMPLETION_POINTS` stay;
-    - no report kept → no points;
-    - the flag off for this user → both cleared.
+    - a ``recall_refs`` id counts only when ``<cited_refs>`` showed it this turn
+      (``deps.prior_refs``), written as the model may write it («WI-2:3») and
+      kept canonical («WI-2·3»); one per source, at most :data:`MAX_RECALL_REFS`
+      (D24);
+    - no report kept → no points, no recalled sources;
+    - the flag off for this user → all cleared.
 
     A «بحث شامل» plan, and every plain :class:`PlannerDecision` (the flag off, or
     a «بحث شامل» run as one search — D15: a completion is always one search),
@@ -484,9 +489,11 @@ def settle_supplements(decision: Any, deps: Any) -> Any:
         return decision
     raw_aliases = list(decision.supplements or [])
     raw_points = list(decision.completion_points or [])
+    raw_refs = list(decision.recall_refs or [])
     aliases: list[str] = []
     item_ids: list[str] = []
     points: list[str] = []
+    refs: list[str] = []
     try:
         if getattr(deps, "supplementary_on", False):
             shown = {
@@ -517,16 +524,30 @@ def settle_supplements(decision: Any, deps: Any) -> Any:
                     points.append(point)
                     if len(points) == MAX_COMPLETION_POINTS:
                         break
+            from agents.deep_search_v4.supplementary.recall import parse_ref_id
+
+            shown_refs = getattr(deps, "prior_refs", None) or {}
+            sources: set[str] = set()
+            for raw in raw_refs:
+                ref = shown_refs.get(parse_ref_id(raw) or "")
+                if ref is None or ref.ref_id in sources:
+                    continue
+                sources.add(ref.ref_id)
+                refs.append(ref.id)
+                if len(refs) == MAX_RECALL_REFS:
+                    break
     except Exception as exc:  # noqa: BLE001 - a completion is never worth the turn
         logger.warning("planner: supplements not settled (%s); ordinary search", type(exc).__name__)
-        aliases, item_ids, points = [], [], []
-    if aliases != raw_aliases or points != raw_points:
+        aliases, item_ids, points, refs = [], [], [], []
+    if aliases != raw_aliases or points != raw_points or refs != raw_refs:
         logger.info(
-            "planner: supplements settled %d→%d, completion_points %d→%d",
+            "planner: supplements settled %d→%d, completion_points %d→%d, recall_refs %d→%d",
             len(raw_aliases), len(aliases), len(raw_points), len(points),
+            len(raw_refs), len(refs),
         )
     decision.supplements = aliases
     decision.completion_points = points
+    decision.recall_refs = refs
     decision.supplement_item_ids = item_ids
     try:
         _span = _logfire.current_span()
@@ -534,6 +555,7 @@ def settle_supplements(decision: Any, deps: Any) -> Any:
             _span.set_attributes({
                 "planner.supplements": aliases,
                 "planner.completion_points": points,
+                "planner.recall_refs": refs,
             })
     except Exception:
         pass

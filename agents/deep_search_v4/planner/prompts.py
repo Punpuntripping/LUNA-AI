@@ -38,6 +38,7 @@ Both phases get a **dynamic instruction**:
 from __future__ import annotations
 
 import html
+from collections.abc import Mapping
 
 from agents.deep_search_v4.shared.case_documents import forwardable_documents
 from agents.utils.attachment_delivery import delivery_enabled
@@ -444,9 +445,9 @@ PLANNER_DECIDER_SYSTEM_PROMPT = (
 # ---------------------------------------------------------------------------
 
 SUPPLEMENTARY_RULE = """\
-## «البحث التكميلي» — completing earlier reports (`supplements`, `completion_points`)
+## «البحث التكميلي» — completing earlier reports (`supplements`, `completion_points`, `recall_refs`)
 
-Two more fields of the decision, both empty by default: `supplements` (aliases from `<prior_searches>`, «WI-3») and `completion_points` (ids from `<open_points>`, «T2», «R3»).
+Three more fields of the decision, all empty by default: `supplements` (aliases from `<prior_searches>`, «WI-3»), `completion_points` (ids from `<open_points>`, «T2», «R3») and `recall_refs` (ids from `<cited_refs>`, «WI-2·3»).
 
 When the latest message brings **new information** — an attached file, facts the user tells, an answer to a «أسئلة المتابعة» question, or a thread of their file not discussed yet — and it bears on the ground an earlier report in `<prior_searches>` covered, name that report in `supplements`: at most 2, the most relevant first. The search then completes those reports instead of starting over: what they settled is taken as given, what they missed is searched again, and the new report says what the new information changed. A tag carrying `supplements="WI-1"` marks a report that already completed WI-1: the later one holds the latest state of that line of work.
 
@@ -454,14 +455,34 @@ When the latest message brings **new information** — an attached file, facts t
 
 - In `completion_points`, name by id only the points the new information **touches**. A point it does not touch stays out, even when it is open: never take up a thread on your own. An attached file touches the threads its content speaks to. `completion_points` counts only together with `supplements`.
 - The points' stored text goes down to the search on its own, word for word. Do not copy it into `planner_brief`.
+
+`<cited_refs>`, under each report in `<prior_searches>`, lists the sources that report cited: one line each, an id («WI-2·3») and a title. Their text is not shown to you.
+
+- When the new information turns on what one of those sources says, name it in `recall_refs` by its id, copied as printed: at most 10, only the ones the new information touches. Each reaches the search and the answer in full, and the answer can cite it. `recall_refs` counts only together with `supplements`.
+- The reports you name in `supplements` reach the answer in full. A law or an article an earlier report discusses is therefore never a reason to fetch its text: a source in `<cited_refs>` goes in `recall_refs`, and the rest of what the reports said is already in them. Fetch a text only when the latest message itself names it — the user's words, or a file attached now — and no `<cited_refs>` holds it.
 - In `planner_brief`, under the heading «ما غيّرته المعلومة الجديدة», state what the new information establishes and what it **rules out** (e.g. «لا يوجد إقرار مكتوب بالدين»). Facts only, as everywhere in the brief: no angles to search, and no retelling of the user's message, which goes down word for word on its own.
-- A new question with no bearing on an earlier report is an ordinary search: leave both fields empty.
+- A new question with no bearing on an earlier report is an ordinary search: leave all three fields empty.
 - When nothing is new and an earlier report already answers the message, set `already_covered` as before. Completion is for new information, never for asking the same thing again.
 - Only reports listed in `<prior_searches>` count — never an attached item. A «بحث شامل» plan is never a completion: these fields belong to a one-search decision."""
 
 
+#: The fetch tools' «a prior search cites it» case, as both tool sections word
+#: it — and what a flagged decider reads in its place (D24): an earlier report's
+#: source is recalled by id, never fetched again.
+_PRIOR_SEARCH_FETCH_CASE = (
+    "- **A prior search cites it** (`<prior_searches>`) and the user is now asking about it."
+)
+_PRIOR_SEARCH_RECALL_CASE = (
+    "- **A prior search cites it** (`<prior_searches>`): never fetch it. It is listed "
+    "under that report in `<cited_refs>`; name it in `recall_refs` (see «البحث التكميلي»)."
+)
+
+
 def with_supplementary(prompt: str) -> str:
-    """A flagged user's decider prompt: ``prompt`` + the «البحث التكميلي» section."""
+    """A flagged user's decider prompt: ``prompt`` + the «البحث التكميلي» section,
+    with the fetch tool's «a prior search cites it» case pointing at
+    ``recall_refs`` instead (D24)."""
+    prompt = prompt.replace(_PRIOR_SEARCH_FETCH_CASE, _PRIOR_SEARCH_RECALL_CASE)
     return f"{prompt}\n\n{SUPPLEMENTARY_RULE}"
 
 
@@ -860,7 +881,9 @@ def has_family_line(text: object) -> bool:
     return str(text or "").lstrip().startswith(FAMILY_LINE_MARKERS)
 
 
-def _render_prior_searches(prior_searches, *, chain: bool = False) -> str | None:
+def _render_prior_searches(
+    prior_searches, *, chain: bool = False, cited_refs: Mapping[str, list] | None = None,
+) -> str | None:
     """Render the prior_searches XML block when non-empty.
 
     Each entry renders ``{item_id, title, describe_query, confidence}`` plus
@@ -874,6 +897,9 @@ def _render_prior_searches(prior_searches, *, chain: bool = False) -> str | None
     ``chain`` (a flagged «البحث التكميلي» decider only): a report that completed
     earlier ones carries ``supplements="WI-1"`` on its tag. Off — every other
     reader, the responder included — the block is unchanged.
+
+    ``cited_refs`` (the same decider only): ``{report item_id: [RecallRef]}`` —
+    each report's ``<cited_refs>``, the sources it cited by id and title (D24).
     """
     if not prior_searches:
         return None
@@ -908,6 +934,12 @@ def _render_prior_searches(prior_searches, *, chain: bool = False) -> str | None
             parts.append(f"    <summary>{_esc(summary)}</summary>")
         else:
             parts.append(f"    <summary>{_SUMMARY_PENDING}</summary>")
+        if cited_refs:
+            from agents.deep_search_v4.supplementary.recall import render_cited_refs
+
+            refs_block = render_cited_refs(cited_refs.get(str(getattr(prior, "item_id", "") or "")) or [])
+            if refs_block:
+                parts.append(refs_block)
         parts.append("  </prior_search>")
     parts.append("</prior_searches>")
     # If every prior entry was skipped for missing wi_seq, return None so
@@ -1029,7 +1061,12 @@ def build_decider_instructions(deps, *, supplementary: bool = False) -> str:
     if messages_block is not None:
         blocks.append(messages_block)
     if supplementary:
-        prior_block = _render_prior_searches(getattr(deps, "prior_searches", None), chain=True)
+        by_report: dict[str, list] = {}
+        for ref in (getattr(deps, "prior_refs", None) or {}).values():
+            by_report.setdefault(str(ref.item_id), []).append(ref)
+        prior_block = _render_prior_searches(
+            getattr(deps, "prior_searches", None), chain=True, cited_refs=by_report,
+        )
     else:
         prior_block = _render_prior_searches(getattr(deps, "prior_searches", None))
     if prior_block is not None:

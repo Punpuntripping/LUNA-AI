@@ -107,9 +107,12 @@ def expander_body(
     graded_in_order: Iterable[GradedSubQuery],
     *,
     cap: int = EXPANDER_LINE_CAP,
+    recalled: Iterable[str] = (),
 ) -> str | None:
-    """``<focus>`` then ``<earlier_sub_queries>`` (at most ``cap`` lines, in the
-    order given); a block with nothing in it is left out, and ``None`` when both are.
+    """``<focus>``, ``<earlier_sub_queries>`` (at most ``cap`` lines, in the
+    order given), then ``<recalled_sources>`` — the titles of the earlier
+    reports' sources this search already holds (``recall.recalled_lines``, D24).
+    A block with nothing in it is left out, and ``None`` when all are.
 
     ``focus_md`` (``open_points.render_focus``) comes unescaped by design: the
     block that carries a body escapes it."""
@@ -120,6 +123,9 @@ def expander_body(
     lines = [subquery_line(g) for g in list(graded_in_order)[:max(0, cap)]]
     if lines:
         parts.append("<earlier_sub_queries>\n" + "\n".join(lines) + "\n</earlier_sub_queries>")
+    held = [_esc(" ".join(str(line).split())) for line in recalled if str(line).strip()]
+    if held:
+        parts.append("<recalled_sources>\n" + "\n".join(held) + "\n</recalled_sources>")
     return "\n".join(parts) if parts else None
 
 

@@ -327,6 +327,7 @@ This turn completes earlier searches in this conversation. Unlike `<context_bloc
   - **«لم يُجب»** — it found little. Retry it only if the question needs it, and only re-worded or carrying the new facts — never verbatim.
   - **«حُسم في WI-n»** — that report settled it. Do not repeat it. A sub-query on the same point is allowed only from a new angle, when the new facts change that point.
   - **«نُقلت مصادره»** — its sources are already in this search's references. Never search it again.
+- `<recalled_sources>`, when present, lists sources the earlier reports cited that this search already holds in full. Write no sub-query to find them again.
 - Anything else the question needs gets its own sub-queries, as usual."""
 
 

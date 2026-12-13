@@ -1619,6 +1619,12 @@ async def _build_completion(decision: Any, deps: PlannerDeps) -> Any | None:
             getattr(deps, "open_points", None) or [],
             getattr(decision, "completion_points", None) or [],
         )
+        # D24: the cited sources the planner recalled, as the runner settled them
+        # against this turn's <cited_refs>.
+        shown_refs = getattr(deps, "prior_refs", None) or {}
+        recalled = [
+            shown_refs[i] for i in (getattr(decision, "recall_refs", None) or []) if i in shown_refs
+        ]
         # Sync reads; the turn codec rides into the thread (contextvars).
         bundle = await asyncio.to_thread(
             build_bundle,
@@ -1627,6 +1633,7 @@ async def _build_completion(decision: Any, deps: PlannerDeps) -> Any | None:
             conversation_id=conversation_id,
             picked_item_ids=picked,
             focus_md=focus_md,
+            recalled=recalled,
         )
     except Exception as exc:  # noqa: BLE001 - fall back to an ordinary search
         error = type(exc).__name__
@@ -1661,6 +1668,7 @@ async def _build_completion(decision: Any, deps: PlannerDeps) -> Any | None:
         prior_reports=len(bundle.prior_reports or []),
         graded=meta.get("graded"),
         carried=len(bundle.carried or []),
+        recalled=len(meta.get("recalled") or []),
         points=len(getattr(decision, "completion_points", None) or []),
         duration_ms=duration_ms,
     )

@@ -1059,6 +1059,30 @@ def _load_planner_open_points(
     deps.open_point_ids = {p.id for p in points}
 
 
+def _load_planner_prior_refs(
+    supabase: SupabaseClient, deps: Any, prior_searches: list[PriorSearchSummary],
+) -> None:
+    """«البحث التكميلي» D24: the sources each report in ``<prior_searches>`` cited
+    — ``<cited_refs>``, the ids ``recall_refs`` may name — onto ``deps``. Flagged
+    users only. The loader encodes the titles and persists the fakes itself.
+    Never raises: nothing loaded = nothing to recall."""
+    if not getattr(deps, "supplementary_on", False):
+        return
+    try:
+        from agents.deep_search_v4.supplementary.recall import load_prior_refs
+
+        refs = load_prior_refs(
+            supabase,
+            user_id=deps.user_id,
+            conversation_id=deps.conversation_id,
+            prior_searches=prior_searches,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_load_planner_prior_refs: skipped (%s)", type(e).__name__)
+        refs = []
+    deps.prior_refs = {r.id: r for r in refs}
+
+
 def _load_prior_search_summaries(
     supabase: SupabaseClient, conversation_id: str, user_id: str
 ) -> list[PriorSearchSummary]:
@@ -1877,6 +1901,9 @@ async def _resume_major_agent_inner(
             if getattr(_resume_deps, "supplementary_on", False):
                 await asyncio.to_thread(
                     _load_planner_open_points, supabase, _resume_deps, _resume_prior_searches,
+                )
+                await asyncio.to_thread(
+                    _load_planner_prior_refs, supabase, _resume_deps, _resume_prior_searches,
                 )
 
             # Same tool set as the fresh leg. The argument is passed only when
@@ -5609,6 +5636,7 @@ async def _run_deep_search(
         # points are checked against.
         if getattr(deps, "supplementary_on", False):
             await asyncio.to_thread(_load_planner_open_points, supabase, deps, prior_searches)
+            await asyncio.to_thread(_load_planner_prior_refs, supabase, deps, prior_searches)
 
         # The one planner: what it is told about «بحث شامل» this turn (available /
         # not, with the reason). Built BEFORE the persist below — its data block is

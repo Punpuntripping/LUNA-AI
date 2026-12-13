@@ -28,7 +28,15 @@ from .models import (
     ReportRef,
 )
 from .open_points import OpenPoint, load_open_points, render_focus, render_open_points
-from .render import expander_body, split_sides, strip_refs
+from .recall import (
+    RecallRef,
+    load_prior_refs,
+    parse_ref_id,
+    recalled_lines,
+    recalled_sources,
+    render_cited_refs,
+)
+from .render import CASE_DOMAINS, expander_body, split_sides, strip_refs
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +47,7 @@ def _build(
     conversation_id: str,
     picked_item_ids: list[str],
     focus_md: str | None,
+    recalled: list[RecallRef],
 ) -> CompletionBundle | None:
     rows = load_report_rows(supabase, user_id=user_id, conversation_id=conversation_id)
     chain = resolve_chain(rows, picked_item_ids)
@@ -60,9 +69,15 @@ def _build(
     # carry its sources a second time.
     carried_before = carried_before_map(report_ref(r) for r in rows if r.get("item_id"))
     exhausted = settle_exhausted(chain, grading.graded, data, grading.cited, carried_before)
+    # D24: the sources the planner recalled go first, inside the same ceiling;
+    # the uncited ones fill what is left.
+    recalled_src = recalled_sources(recalled)
+    recalled_ids = {s.ref_id for s in recalled_src}
     carried, qualified = select_carried(
-        chain, grading.graded, data, grading.cited, carried_before=carried_before,
+        chain, grading.graded, data, grading.cited,
+        ceiling=max(0, CEILING - len(recalled_src)), carried_before=carried_before,
     )
+    carried = recalled_src + [c for c in carried if c.ref_id not in recalled_ids]
 
     # وضع السرية: titles, report bodies and sub-query texts are stored REAL and
     # all of them reach an LLM. Encoded here at assembly; the new fakes are
@@ -103,9 +118,12 @@ def _build(
                 "ref_id": c.ref_id,
                 "origin_item_id": c.origin_item_id,
                 "origin_sub_query_index": c.origin_sub_query_index,
+                **({"recalled": True} if c.ref_id in recalled_ids else {}),
             }
             for c in carried
         ],
+        # The planner's ids («WI-2·3») whose source went in (D24).
+        "recalled": [r.id for r in recalled if r.ref_id in recalled_ids],
         "carry_candidates": qualified,
         "ceiling_hit": qualified > CEILING,
         "expander_lines": {
@@ -114,18 +132,25 @@ def _build(
         },
     }
     logger.info(
-        "supplementary: chain=%s graded=%s exhausted=%d carried=%d/%d expander_lines=%s",
-        metadata["chain"], metadata["graded"], exhausted, len(carried), qualified,
-        metadata["expander_lines"],
+        "supplementary: chain=%s graded=%s exhausted=%d recalled=%d carried=%d/%d expander_lines=%s",
+        metadata["chain"], metadata["graded"], exhausted, len(recalled_src), len(carried),
+        qualified, metadata["expander_lines"],
     )
+    held = [r for r in recalled if r.ref_id in recalled_ids]
     return CompletionBundle(
         picked=chain.picked,
         chain=chain.reports,
         graded=grading.graded,
         carried=carried,
         prior_reports=prior_reports,
-        expander_body_reg_md=expander_body(focus_md, reg_side),
-        expander_body_case_md=expander_body(focus_md, case_side),
+        expander_body_reg_md=expander_body(
+            focus_md, reg_side,
+            recalled=recalled_lines(r for r in held if r.domain not in CASE_DOMAINS),
+        ),
+        expander_body_case_md=expander_body(
+            focus_md, case_side,
+            recalled=recalled_lines(r for r in held if r.domain in CASE_DOMAINS),
+        ),
         metadata=metadata,
         focus_md=focus_md or None,
     )
@@ -138,8 +163,13 @@ def build_bundle(
     conversation_id: str,
     picked_item_ids: list[str],
     focus_md: str | None,
+    recalled: list[RecallRef] | None = None,
 ) -> CompletionBundle | None:
     """The completion bundle for ``picked_item_ids`` (at most :data:`MAX_PICKED`).
+
+    ``recalled`` — the earlier reports' cited sources the planner named
+    (``recall_refs``, settled by the runner): they go into the search first,
+    inside the carry ceiling (D24).
 
     Sync (the supabase client is). ``None`` when no picked id is a live report
     of this user's conversation, and on ANY error — logged; the caller then runs
@@ -148,7 +178,10 @@ def build_bundle(
     if not (supabase and user_id and conversation_id and picked_item_ids):
         return None
     try:
-        return _build(supabase, str(user_id), str(conversation_id), list(picked_item_ids), focus_md)
+        return _build(
+            supabase, str(user_id), str(conversation_id), list(picked_item_ids), focus_md,
+            list(recalled or []),
+        )
     except Exception as exc:  # noqa: BLE001 — a completion is never worth a failed turn
         logger.warning(
             "supplementary: bundle not built — ordinary search (%s: %s)",
@@ -167,10 +200,14 @@ __all__ = [
     "CompletionBundle",
     "GradedSubQuery",
     "OpenPoint",
+    "RecallRef",
     "ReportRef",
     "build_bundle",
     "inject_carried",
     "load_open_points",
+    "load_prior_refs",
+    "parse_ref_id",
+    "render_cited_refs",
     "render_focus",
     "render_open_points",
     "strip_refs",

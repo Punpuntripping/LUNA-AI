@@ -728,6 +728,7 @@ This turn completes earlier searches in this conversation. Unlike `<context_bloc
   - **«لم يُجب»** — it found little. Retry it only if the question needs it, and only re-worded in the courts' wording or carrying the new facts — never verbatim.
   - **«حُسم في WI-n»** — that report settled it. Do not repeat it. A query on the same decision point is allowed only from a new angle, when the new facts change that point.
   - **«نُقلت مصادره»** — its sources are already in this search's references. Never search it again.
+- `<recalled_sources>`, when present, lists rulings the earlier reports cited that this search already holds in full. Write no query to find them again.
 - Any other decision point the question raises gets its own queries, as usual."""
 
 

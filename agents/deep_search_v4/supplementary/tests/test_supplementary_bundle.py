@@ -74,10 +74,63 @@ def test_bundle_assembles_chain_grades_carry_and_text():
             {"ref_id": "reg:b", "origin_item_id": "wi1", "origin_sub_query_index": 0},
             {"ref_id": "reg:c", "origin_item_id": "wi1", "origin_sub_query_index": 0},
         ],
+        "recalled": [],
         "carry_candidates": 2,
         "ceiling_hit": False,
         "expander_lines": {"reg": 4, "case": 0},
     }
+
+
+def test_recalled_sources_go_first_and_reach_the_expander_as_titles():
+    """D24: the planner recalled WI-2's [2] (reg:e) and WI-1's [1] (reg:a). Both
+    go in first, the citing report as origin; the uncited b, c follow; the reg
+    expander is told it holds them, by title."""
+    from agents.deep_search_v4.supplementary.recall import RecallRef
+
+    supabase = _world()
+    recalled = [
+        RecallRef(id="WI-2·2", alias="WI-2", item_id="wi2", n=2, ref_id="reg:e", domain="regulations",
+                  title="نظام تجريبي: المادة الخامسة", row=reg("e", sq=[1])),
+        RecallRef(id="WI-1·1", alias="WI-1", item_id="wi1", n=1, ref_id="reg:a", domain="regulations",
+                  title="نظام تجريبي: المادة الأولى", row=reg("a", "high", [0])),
+    ]
+    bundle = build_bundle(
+        supabase, user_id=USER, conversation_id=CONVO, picked_item_ids=["wi2"], focus_md=None,
+        recalled=recalled,
+    )
+    assert [(c.ref_id, c.origin_alias, c.relevance) for c in bundle.carried] == [
+        ("reg:e", "WI-2", "medium"), ("reg:a", "WI-1", "high"), ("reg:b", "WI-1", "medium"),
+        ("reg:c", "WI-1", "medium"),
+    ]
+    assert bundle.carried[0].result.appears_in_sub_queries == []
+    assert bundle.metadata["recalled"] == ["WI-2·2", "WI-1·1"]
+    assert bundle.metadata["carried"][:2] == [
+        {"ref_id": "reg:e", "origin_item_id": "wi2", "origin_sub_query_index": -1, "recalled": True},
+        {"ref_id": "reg:a", "origin_item_id": "wi1", "origin_sub_query_index": -1, "recalled": True},
+    ]
+    assert bundle.expander_body_reg_md.split("\n")[-4:] == [
+        "<recalled_sources>",
+        "- WI-2 · نظام تجريبي: المادة الخامسة",
+        "- WI-1 · نظام تجريبي: المادة الأولى",
+        "</recalled_sources>",
+    ]
+    # No ruling recalled: the case expander has nothing at all this time.
+    assert bundle.expander_body_case_md is None
+
+
+def test_recalled_sources_share_the_ceiling(monkeypatch):
+    """A ceiling of 2 with one recalled source leaves room for one carried one."""
+    from agents.deep_search_v4.supplementary.recall import RecallRef
+
+    monkeypatch.setattr("agents.deep_search_v4.supplementary.CEILING", 2)
+    recalled = [RecallRef(id="WI-1·1", alias="WI-1", item_id="wi1", n=1, ref_id="reg:a",
+                          domain="regulations", title="ت", row=reg("a", "high", [0]))]
+    bundle = build_bundle(
+        _world(), user_id=USER, conversation_id=CONVO, picked_item_ids=["wi2"], focus_md=None,
+        recalled=recalled,
+    )
+    assert [c.ref_id for c in bundle.carried] == ["reg:a", "reg:b"]
+    assert bundle.metadata["carry_candidates"] == 2
 
 
 def test_a_source_is_carried_once_even_when_its_carrier_is_not_in_the_chain():

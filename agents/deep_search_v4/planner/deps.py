@@ -219,6 +219,11 @@ class PlannerDeps:
     supplementary_on: bool = False
     open_points: list = field(default_factory=list)
     open_point_ids: set[str] = field(default_factory=set)
+    # ``prior_refs``: the sources each report in ``<prior_searches>`` cited,
+    # keyed by their id («WI-2·3» → ``supplementary.recall.RecallRef``, title
+    # encoded) — rendered under each report and the only ids ``recall_refs`` may
+    # keep (D24). Flagged users only.
+    prior_refs: dict = field(default_factory=dict)
 
     # --- read-back slots (populated by run_retrieval from FullLoopDeps) ----
     _per_executor_stats: dict[str, dict] = field(default_factory=dict)

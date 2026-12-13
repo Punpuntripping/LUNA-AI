@@ -158,12 +158,14 @@ def test_none_and_bare_string_are_lists() -> None:
 # --------------------------------------------------------------------------- schema
 
 
-def test_flagged_schema_is_base_plus_two_fields() -> None:
+def test_flagged_schema_is_base_plus_three_fields() -> None:
     base = PlannerDecision.model_json_schema()
     flagged = SupplementaryPlannerDecision.model_json_schema()
     assert flagged["title"] == base["title"] == "PlannerDecision"
     assert flagged["description"] == base["description"]
-    assert set(flagged["properties"]) - set(base["properties"]) == {"supplements", "completion_points"}
+    assert set(flagged["properties"]) - set(base["properties"]) == {
+        "supplements", "completion_points", "recall_refs",
+    }
     # The resolver-filled field is never shown to the model.
     assert "supplement_item_ids" not in flagged["properties"]
     for name, prop in base["properties"].items():
@@ -176,10 +178,26 @@ def test_flagged_schema_is_base_plus_two_fields() -> None:
 def test_section_appended_only_when_flagged() -> None:
     assert "البحث التكميلي" not in PLANNER_DECIDER_SYSTEM_PROMPT
     flagged = with_supplementary(PLANNER_DECIDER_SYSTEM_PROMPT)
-    assert flagged == f"{PLANNER_DECIDER_SYSTEM_PROMPT}\n\n{SUPPLEMENTARY_RULE}"
+    # The fetch tool's «a prior search cites it» case now points at recall_refs (D24).
+    assert prompts_mod._PRIOR_SEARCH_FETCH_CASE in PLANNER_DECIDER_SYSTEM_PROMPT
+    expected = PLANNER_DECIDER_SYSTEM_PROMPT.replace(
+        prompts_mod._PRIOR_SEARCH_FETCH_CASE, prompts_mod._PRIOR_SEARCH_RECALL_CASE,
+    )
+    assert flagged == f"{expected}\n\n{SUPPLEMENTARY_RULE}"
+    assert prompts_mod._PRIOR_SEARCH_FETCH_CASE not in flagged
     for needle in ("`supplements`", "`completion_points`", "<open_points>", "ما غيّرته المعلومة الجديدة",
-                   "`already_covered`", "at most 2"):
+                   "`already_covered`", "at most 2", "`recall_refs`", "<cited_refs>", "at most 10"):
         assert needle in SUPPLEMENTARY_RULE
+
+
+def test_complete_search_prompt_points_prior_citations_at_recall() -> None:
+    """The complete_search section words the same case; a flagged decider reads it
+    as «recall it», never «fetch it» (D24)."""
+    base = prompts_mod.decider_system_prompt(True)
+    assert base.count(prompts_mod._PRIOR_SEARCH_FETCH_CASE) == 1
+    flagged = with_supplementary(base)
+    assert prompts_mod._PRIOR_SEARCH_FETCH_CASE not in flagged
+    assert flagged.count(prompts_mod._PRIOR_SEARCH_RECALL_CASE) == 1
 
 
 def _chained_priors(deps):

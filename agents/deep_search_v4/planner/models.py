@@ -230,9 +230,10 @@ class PlannerDecision(BaseModel):
         return "" if v is None else v
 
 
-# «البحث التكميلي» (.claude/plans/supplementary_search.md §4.2, D5).
+# «البحث التكميلي» (.claude/plans/supplementary_search.md §4.2, D5, D24).
 MAX_SUPPLEMENTS = 2
 MAX_COMPLETION_POINTS = 8
+MAX_RECALL_REFS = 10
 
 
 class SupplementaryPlannerDecision(PlannerDecision):
@@ -261,9 +262,17 @@ class SupplementaryPlannerDecision(PlannerDecision):
             "Only with supplements; empty otherwise."
         ),
     )
+    recall_refs: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Ids from the <cited_refs> of <prior_searches> (WI-2·3 …) whose text "
+            "the new search needs in hand, at most 10. Only with supplements; "
+            "empty otherwise."
+        ),
+    )
     supplement_item_ids: SkipJsonSchema[list[str]] = Field(default_factory=list)
 
-    @field_validator("supplements", "completion_points", mode="before")
+    @field_validator("supplements", "completion_points", "recall_refs", mode="before")
     @classmethod
     def _coerce_id_list(cls, v):
         if v is None:
@@ -549,6 +558,7 @@ class PinnedPlan:
 
 __all__ = [
     "MAX_COMPLETION_POINTS",
+    "MAX_RECALL_REFS",
     "MAX_SUPPLEMENTS",
     "Mode",
     "SuggestedAction",

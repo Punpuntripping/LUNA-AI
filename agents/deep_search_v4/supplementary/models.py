@@ -65,7 +65,9 @@ class GradedSubQuery:
 @dataclass
 class CarriedSource:
     """A source an earlier search kept, no chain report cited, and no report of
-    the conversation received by carry before (G3, D10, D22).
+    the conversation received by carry before (G3, D10, D22) — or one an earlier
+    report cited that the planner recalled (D24: ``origin_*`` is the citing
+    report, ``origin_sub_query_index`` is -1).
 
     ``result`` is the typed URA result rebuilt from the earlier ``ura_json`` row,
     with ``appears_in_sub_queries = []``: its indexes belong to another search.
