@@ -3004,6 +3004,11 @@ async def create_checkout(
         "customer_name_snapshot": customer.get("full_name_ar"),
         "customer_email_snapshot": customer.get("email"),
     }
+    # A Tamara SANDBOX order moves no money: livemode = FALSE (194's meaning)
+    # keeps it out of revenue sums and batch counters. Only that case names the
+    # column, so a Moyasar or live Tamara INSERT keeps the default (TRUE).
+    if provider == PROVIDER_TAMARA and not tamara_client.is_live():
+        payload["livemode"] = False
     # Only an offer row names the 183 columns, so an ordinary checkout's INSERT
     # is byte-identical to the pre-183 one. The group marks the first month
     # non-refundable; the terms are what the v3-intro disclosure is built from,

@@ -207,6 +207,21 @@ def test_checkout_opens_a_tamara_order_for_the_yearly_price(monkeypatch):
     assert "501234567" not in repr(row)
 
 
+@pytest.mark.parametrize("live", [False, True])
+def test_a_sandbox_order_is_recorded_as_no_real_money(monkeypatch, live):
+    # 2026-12-13: the first sandbox purchase on the live site was stored with
+    # livemode = TRUE, i.e. counted as revenue. Sandbox → FALSE; live → default.
+    monkeypatch.setattr(tc, "is_live", lambda *_a, **_k: live)
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    tam = FakeTamara(monkeypatch)
+    row = _row(db, _open(db, tam)["payment_id"])
+    if live:
+        assert "livemode" not in row or row["livemode"] is True
+    else:
+        assert row["livemode"] is False
+
+
 def test_a_monthly_sale_is_never_a_tamara_sale(keys):
     db = FakeSupabase(sub("free"))
     launch_yearly(db)
