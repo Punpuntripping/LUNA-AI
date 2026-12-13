@@ -1351,7 +1351,7 @@ export const paymentsApi = {
     }),
 
   /**
-   * «تمارا» (246, tamara_bnpl.md) — a YEARLY sale paid in instalments. Same
+   * «تمارا» (247, tamara_bnpl.md) — a YEARLY sale paid in instalments. Same
    * rule as `checkout`: the server prices it; the body carries the plan, the
    * optional offer slug and the customer's Saudi mobile (Tamara requires it;
    * we never store it). Answers the Tamara page to send the browser to.

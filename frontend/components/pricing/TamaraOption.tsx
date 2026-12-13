@@ -44,7 +44,7 @@ function phoneKey(raw: string): string {
 
 /**
  * «ادفع على دفعات مع تمارا» — under the card form on a YEARLY checkout only
- * (246, .claude/plans/tamara_bnpl.md). Rendered only when the server's
+ * (247, .claude/plans/tamara_bnpl.md). Rendered only when the server's
  * checkout said `tamara_available`.
  *
  * Opening Tamara prices the SAME yearly sale again on the server (the card

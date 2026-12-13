@@ -1131,7 +1131,7 @@ export interface PaymentCheckoutResponse {
    */
   offer_campaign?: CheckoutOfferCampaign | null;
   /**
-   * May `/pay` offer «ادفع بالتقسيط مع تمارا» under the card form (246,
+   * May `/pay` offer «ادفع بالتقسيط مع تمارا» under the card form (247,
    * tamara_bnpl.md)? True only on a yearly row for a user Tamara is offered
    * to. ADDITIVE: absent = false (an older backend), and the page is as before.
    */

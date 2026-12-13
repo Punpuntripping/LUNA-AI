@@ -235,7 +235,7 @@ test("the receipts note states both yearly refund rules", async () => {
   const { YEARLY_REFUND_POLICY_NOTE } = await import("../pricing");
   assert.equal(
     YEARLY_REFUND_POLICY_NOTE,
-    "الدفعات السنوية: استرداد كامل دون أي رسوم خلال 30 يوماً لعرض السنة الأولى، وخلال 7 أيام لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.",
+    "الدفعات السنوية: استرداد كامل دون أي رسوم خلال 30 يوماً لعرض السنة الأولى، وخلال 30 يوماً لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.",
   );
 });
 

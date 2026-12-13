@@ -315,7 +315,7 @@ async def moyasar_webhook(
     return result
 
 
-# ── Tamara (246, .claude/plans/tamara_bnpl.md) — yearly plans only ──────────
+# ── Tamara (247, .claude/plans/tamara_bnpl.md) — yearly plans only ──────────
 
 @router.post("/tamara/checkout")
 async def tamara_checkout(

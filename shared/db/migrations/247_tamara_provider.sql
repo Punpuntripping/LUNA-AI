@@ -1,4 +1,4 @@
--- Migration 246: Tamara (buy now, pay later) as a payment provider — YEARLY only.
+-- Migration 247: Tamara (buy now, pay later) as a payment provider — YEARLY only.
 --
 -- .claude/plans/tamara_bnpl.md. Owner 2026-12-12: Tamara is offered beside the
 -- card form on yearly checkouts. A Tamara payment is OURS exactly like a
@@ -40,7 +40,7 @@ ALTER TABLE public.payment_transactions
 
 COMMENT ON COLUMN public.payment_transactions.provider IS
     'Who took the money: moyasar (web card) | tamara (web, buy now pay later — '
-    'yearly only, 246) | apple | google | test_store (194: the RevenueCat Test '
+    'yearly only, 247) | apple | google | test_store (194: the RevenueCat Test '
     'Store, never real money). moyasar and tamara rows are OURS: receipts, VAT '
     'bookkeeping, refunds (each through its own provider). Only moyasar rows '
     'renew on a stored card. The stores own all of that for their rows.';
@@ -92,7 +92,7 @@ BEGIN
     END IF;
 
     -- Only a NEW yearly subscription paid on the web — by card (moyasar) or
-    -- through Tamara (246). Renewals grant nothing; yearly is web-only.
+    -- through Tamara (247). Renewals grant nothing; yearly is web-only.
     IF v_pay.user_id IS NULL
        OR v_pay.status IS DISTINCT FROM 'paid'
        OR v_pay.billing_term IS DISTINCT FROM 'yearly'

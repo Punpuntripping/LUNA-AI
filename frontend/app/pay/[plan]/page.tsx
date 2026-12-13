@@ -790,7 +790,7 @@ export default function PayPlanPage() {
         </section>
       )}
 
-      {/* «تمارا» (246, tamara_bnpl.md) — a YEARLY row only, and only when the
+      {/* «تمارا» (247, tamara_bnpl.md) — a YEARLY row only, and only when the
           server offers it to this user. Below the card form, never instead of
           it: the card stays the first way to pay. */}
       {session?.tamara_available && yearlyView && !termMismatch && !storeManaged && plan && (

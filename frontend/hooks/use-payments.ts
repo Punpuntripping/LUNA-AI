@@ -177,7 +177,7 @@ export function useVerifyPayment() {
 }
 
 /** `POST /payments/tamara/verify` — the callback page's sync for a Tamara
- *  order (246). Same answers and the same refresh as `useVerifyPayment`. */
+ *  order (247). Same answers and the same refresh as `useVerifyPayment`. */
 export function useVerifyTamara() {
   const queryClient = useQueryClient();
 

@@ -1,4 +1,4 @@
-# Tamara — buy now, pay later on YEARLY plans (migration 246)
+# Tamara — buy now, pay later on YEARLY plans (migration 247)
 
 Owner decisions (2026-12-12): BNPL on **yearly subscriptions only**, never monthly.
 Tamara merchant account accepted (merchant P4949990, live keys from partners.tamara.co).
@@ -8,7 +8,7 @@ Tamara merchant account accepted (merchant P4949990, live keys from partners.tam
 - The SAME yearly sale as the card one: `payment_service.create_checkout(..., provider="tamara")`
   prices it (first-year offer / list / campaign / month→year credit), runs every guard,
   supersedes the open quote and inserts the row. Only `provider` differs.
-- OURS like a Moyasar row (246): receipt number, grant, extra usage (الاستخدام الإضافي),
+- OURS like a Moyasar row (247): receipt number, grant, extra usage (الاستخدام الإضافي),
   history, self-serve refund (through Tamara's simplified refund, explicit amount).
 - NEVER: a card token, a renewal (renewal_service refuses a term whose funding payment is
   not Moyasar → a Tamara term simply ends after 365 days), a VAT line on the Tamara order
@@ -43,7 +43,7 @@ Tamara merchant account accepted (merchant P4949990, live keys from partners.tam
 
 ## Deploy order
 
-1. Migration 246 (provider CHECK + receipt trigger + extra-usage grant admit 'tamara').
+1. Migration 247 (provider CHECK + receipt trigger + extra-usage grant admit 'tamara').
 2. Backend with the env vars (TAMARA_ENABLED + TAMARA_USERS = test accounts first).
 3. Frontend.
 4. Tamara portal → Settings → Webhooks: type Order, events Approved (mandatory),

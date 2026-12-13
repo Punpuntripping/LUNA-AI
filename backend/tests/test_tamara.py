@@ -1,4 +1,4 @@
-"""Tamara — buy now, pay later on yearly plans (246, .claude/plans/tamara_bnpl.md).
+"""Tamara — buy now, pay later on yearly plans (247, .claude/plans/tamara_bnpl.md).
 
 Same harness as ``test_payments``: the in-memory PostgREST stand-in holds real
 rows and runs the payment RPCs with their preconditions, so the REAL checkout,
@@ -342,7 +342,7 @@ def test_approved_is_authorised_captured_then_granted(monkeypatch):
     s = db.tables["user_subscriptions"][0]
     assert s["plan_id"] == "pro" and s["billing_term"] == "yearly"
     assert ps._parse_ts(s["expires_at"]) > _now() + timedelta(days=364)
-    # 246: the yearly extra usage is granted to a Tamara purchase too.
+    # 247: the yearly extra usage is granted to a Tamara purchase too.
     assert [(g["points"], g["payment_id"]) for g in db.extra_usage_grants] == [(100.0, quote["payment_id"])]
     # No card behind a Tamara purchase — nothing to tokenize, ever.
     assert captured == []
@@ -600,7 +600,7 @@ def test_a_first_year_offer_refunds_in_full_through_tamara(monkeypatch):
 def test_a_list_price_yearly_refund_keeps_the_fee(monkeypatch):
     db = FakeSupabase(sub("free"))
     launch_yearly(db)
-    # The offer is used → the yearly list price, 7 days, fee deducted.
+    # The offer is used → the yearly list price, 30 days, fee deducted.
     used = paid_row(db, "pro", "790.90", billing_term="yearly", term_days=365, yearly_offer=True,
                     status="refunded", refund_policy="full_30d", provider="moyasar")
     assert used

@@ -161,7 +161,7 @@ In-app purchases (mobile Phase 4b, `.claude/plans/mobile/08_phase4b_build_spec.m
 §3): migration 194 lets ``payment_transactions.provider`` be ``apple`` /
 ``google`` / ``test_store``. Apple and Google are merchant of record for those
 rows, so this module treats ONLY its own providers' rows (moyasar, and
-tamara since 246) as its own:
+tamara since 247) as its own:
 history, refunds, receipts, the paid path and the funding-cash read all skip
 or refuse the rest, and checkout refuses 409 while a store bills the running
 plan. A web payment refunded after a store took the plan over (B5 crossover)
@@ -170,12 +170,12 @@ is recorded as refunded but never revokes the grant or releases the seat
 (``store_crossover_refunds``) is read defensively, so nothing depends on 194
 being applied.
 
-Tamara (246, `.claude/plans/tamara_bnpl.md`): ``provider = 'tamara'`` rows are
+Tamara (247, `.claude/plans/tamara_bnpl.md`): ``provider = 'tamara'`` rows are
 OURS too (``OWN_PROVIDERS``) — history, receipts, the paid path, the
 funding-cash read and refunds (through Tamara) — but are YEARLY only, never
 carry a card token and never renew. ``tamara_service`` opens and settles them;
 this module only prices them (``create_checkout(provider="tamara")``) and runs
-the shared paid / failed / refunded paths. ⚠ APPLY 246 BEFORE DEPLOYING (the
+the shared paid / failed / refunded paths. ⚠ APPLY 247 BEFORE DEPLOYING (the
 provider CHECK refuses 'tamara' before it).
 """
 from __future__ import annotations
@@ -216,7 +216,7 @@ _logfire = get_logfire()
 # ── provider constants ───────────────────────────────────────────────────────
 
 PROVIDER = "moyasar"
-# Tamara (246, .claude/plans/tamara_bnpl.md): buy now, pay later on YEARLY
+# Tamara (247, .claude/plans/tamara_bnpl.md): buy now, pay later on YEARLY
 # plans. Its rows are OURS like Moyasar's — receipt, VAT split, grant, refund
 # (through Tamara) — but never a card token and never a renewal.
 PROVIDER_TAMARA = "tamara"
@@ -263,7 +263,7 @@ REFUND_MARGIN_HALALAS = 50           # our 0.50 SAR — break-even + a token mar
                                      # business nothing, not earn it anything)
 REFUND_FEE_FALLBACK_HALALAS = 340    # ≈ a mada basic refund; used ONLY when
                                      # raw_payload.fee is absent (legacy rows)
-TAMARA_REFUND_FEE_HALALAS = REFUND_FEE_FALLBACK_HALALAS  # 246 — see _refund_fee_halalas
+TAMARA_REFUND_FEE_HALALAS = REFUND_FEE_FALLBACK_HALALAS  # 247 — see _refund_fee_halalas
 
 
 def _refund_fee_halalas(row: dict) -> int:
@@ -275,7 +275,7 @@ def _refund_fee_halalas(row: dict) -> int:
     """
     if _is_tamara_row(row):
         # Tamara's order carries no per-order fee figure for us to read back,
-        # so its 7-day refund deducts the same flat figure a card refund with
+        # so its fee-deducted refund keeps the same flat figure a card refund with
         # no recorded fee does (owner to set a Tamara-specific rule).
         return TAMARA_REFUND_FEE_HALALAS
     payload = row.get("raw_payload") or {}
@@ -308,7 +308,8 @@ HISTORY_LIMIT = 50
 # (owner 2026-12-09, migration 242): ``refund_policy = 'full_30d'`` = 100 %, no
 # fee, within 30 days of paid_at — stamped on a FIRST-YEAR OFFER purchase only,
 # once per person; every other yearly charge (list-price purchase, renewal) is
-# refundable for 7 days, fee deducted (``YEARLY_REFUND_WINDOW``).
+# refundable for 30 days, fee deducted (``YEARLY_REFUND_WINDOW`` — owner
+# 2026-12-13: was 7 days).
 #
 # Web only (owner 2026-12-08): no store product exists, and the app never
 # sends ``billing_term``. Yearly purchases never claim or release an
@@ -322,7 +323,7 @@ YEARLY_TERM_DAYS = 365
 YEARLY_PLAN_IDS: tuple[str, ...] = ("pro", "pro_plus", "max")
 REFUND_POLICY_FULL_30D = "full_30d"
 FULL_REFUND_WINDOW = timedelta(days=30)
-YEARLY_REFUND_WINDOW = timedelta(days=7)
+YEARLY_REFUND_WINDOW = timedelta(days=30)  # owner 2026-12-13 (was 7 days)
 # Shown on GET /payments/yearly when the catalog cannot be read. The truth is
 # 244's floor(plans.points_weekly) — the weekly limit itself (owner 2026-12-12;
 # was weekly ÷ 2 in 240) — read live below; this is only the display fallback
@@ -431,7 +432,7 @@ FULL_REFUND_WINDOW_CLOSED_AR = (
     "انتهت مهلة الاسترداد (30 يوماً). للمساعدة تواصل معنا على support@rayhanai.com"
 )
 YEARLY_REFUND_WINDOW_CLOSED_AR = (
-    "انتهت مهلة الاسترداد (7 أيام). للمساعدة تواصل معنا على support@rayhanai.com"
+    "انتهت مهلة الاسترداد (30 يوماً). للمساعدة تواصل معنا على support@rayhanai.com"
 )
 
 
@@ -880,7 +881,7 @@ def _is_moyasar_row(row: Optional[dict]) -> bool:
 
 
 def _is_own_row(row: Optional[dict]) -> bool:
-    """Is this OUR payment — Moyasar or Tamara (246)? Store rows (apple /
+    """Is this OUR payment — Moyasar or Tamara (247)? Store rows (apple /
     google / test_store, migration 194) belong to the store: no receipt, no
     refund, no grant from this module (Phase 4b). Every row this backend
     inserts names its provider, so a NULL provider is not one of ours either."""
@@ -1256,7 +1257,7 @@ def _yearly_checkout_price(
     The price BEFORE any upgrade credit: the offer while this person has never
     paid (or refunded) an offer purchase of this plan, else the yearly list
     price. ``refund_policy`` is 'full_30d' for an OFFER sale while their
-    once-per-person 30-day full refund is unused (242), else None (7 days + fee).
+    once-per-person 30-day full refund is unused (242), else None (30 days + fee).
 
     FAIL-CLOSED, like ``_checkout_price``: an RPC error or an unchargeable
     answer raises ``PricingUnavailable`` (checkout answers 503). Never falls
@@ -1430,8 +1431,8 @@ def _full_refund_applies(row: Optional[dict], full_refund_available: Optional[bo
 
 def _refund_window(row: Optional[dict], full_refund: bool) -> tuple[timedelta, str]:
     """How long ``row`` stays refundable, and the answer once that has passed:
-    30 days for a full refund; 7 days (fee deducted) for any other YEARLY
-    charge (owner 2026-12-09); 24 h for everything else."""
+    30 days for a full refund; 30 days too, fee deducted, for any other
+    YEARLY charge (owner 2026-12-13, was 7); 24 h for everything else."""
     if full_refund:
         return FULL_REFUND_WINDOW, FULL_REFUND_WINDOW_CLOSED_AR
     if (row or {}).get("billing_term") == BILLING_TERM_YEARLY:
@@ -2267,7 +2268,7 @@ def _revoke_plan_grant(supabase: SupabaseClient, payment_id: str) -> str:
 
 
 def _list_transactions(supabase: SupabaseClient, user_id: str) -> list[dict]:
-    # OUR rows only — Moyasar and Tamara (246). /history is our receipts list,
+    # OUR rows only — Moyasar and Tamara (247). /history is our receipts list,
     # and the store owns its own receipts and refunds (Phase 4b). The M-1
     # sibling scan reads the same window, which is right — a store row never
     # carries an upgrade credit, and a Tamara row can be superseded like any.
@@ -2391,7 +2392,7 @@ def transaction_summary(
     caller, read once by the caller. A ``refund_policy='full_30d'`` row (a
     first-year offer purchase) is refundable for 30 days at the FULL amount
     with no fee while that is true; None (not read) quotes the fee rule
-    (``_full_refund_applies``). Any other yearly row: 7 days, fee deducted.
+    (``_full_refund_applies``). Any other yearly row: 30 days, fee deducted.
     """
     paid_at = _parse_ts(row.get("paid_at"))
     full_refund = _full_refund_applies(row, full_refund_available)
@@ -2458,7 +2459,7 @@ def transaction_summary(
         # its stamped refund policy ('full_30d' | null), and whether THIS row
         # refunds in full (30 days, no fee) — false for a full_30d purchase once
         # the person's one full refund is used, and for every renewal (242: a
-        # yearly row that is not full refunds for 7 days, fee deducted).
+        # yearly row that is not full refunds for 30 days, fee deducted).
         "billing_term": row.get("billing_term") or BILLING_TERM_STANDARD,
         "refund_policy": row.get("refund_policy"),
         "full_refund": full_refund,
@@ -2510,7 +2511,7 @@ def _funding_payment_cash(
     already discounted by a credit is credited a share of what they actually
     paid for that term, which is what makes credits impossible to chain.
 
-    Our rows only — Moyasar and Tamara (Phase 4b, 246): this values a WEB term
+    Our rows only — Moyasar and Tamara (Phase 4b, 247): this values a WEB term
     for the upgrade credit. A store row's cash was never ours to credit. (The
     store side's web → app crossover reads its own, Moyasar-only query.)
 
@@ -2529,7 +2530,7 @@ def _funding_payment_cash(
         .select(columns)
         .eq("user_id", str(user_id))
         .eq("plan_id", str(plan_id))
-        # Ours: Moyasar and Tamara (246) — a yearly term bought through Tamara
+        # Ours: Moyasar and Tamara (247) — a yearly term bought through Tamara
         # is valued at the cash it was sold for, like a card purchase.
         .in_("provider", list(OWN_PROVIDERS))
         .eq("status", "paid")
@@ -2752,7 +2753,7 @@ async def create_checkout(
     it the ordinary yearly way. Either way the response's ``offer_campaign``
     says which, so the page can explain. Ignored on a standard checkout.
 
-    ``provider`` (246, tamara_bnpl.md) — "moyasar" (the default: the card form)
+    ``provider`` (247, tamara_bnpl.md) — "moyasar" (the default: the card form)
     or "tamara", which only ``tamara_service.create_checkout`` passes. The
     price, the credit, every guard and the row are IDENTICAL; only the row's
     ``provider`` differs, and a Tamara row is yearly or nothing. No Moyasar key
@@ -3217,7 +3218,7 @@ async def create_checkout(
             if campaign is not None
             else ({"status": "not_on_sale", "title_ar": None} if offer_slug is not None else None)
         ),
-        # 246 — ADDITIVE. May the page offer «ادفع بالتقسيط مع تمارا» under the
+        # 247 — ADDITIVE. May the page offer «ادفع بالتقسيط مع تمارا» under the
         # card form? Yearly checkouts only, and only to the users
         # TAMARA_ENABLED / TAMARA_USERS name. The app ignores it.
         "tamara_available": bool(
@@ -3909,7 +3910,7 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # immediately when SUBSCRIPTION_AUTO_RENEWAL_ENABLED is off — with the flag
     # down no token is ever extracted, let alone stored.
     #
-    # A Tamara row (246) has no card: the customer pays Tamara, never us, so
+    # A Tamara row (247) has no card: the customer pays Tamara, never us, so
     # there is nothing to tokenize — and a term bought that way never renews
     # on a stored card (renewal_service refuses a term it did not fund).
     if _is_moyasar_row(row):
@@ -4447,7 +4448,8 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
     refunds the FULL amount, fee 0.00, for 30 days from ``paid_at`` — only
     while ``yearly_full_refund_available(user, exclude=this row)`` (one per
     person). Every other YEARLY charge (list price, renewal, or the full refund
-    already used) refunds for 7 days with the fee deducted (owner 2026-12-09).
+    already used) refunds for 30 days with the fee deducted (owner 2026-12-13;
+    7 days before).
     The term revoke subtracts the 365 days it bought (239's revoke_plan_grant),
     and its extra-usage grant is voided (240).
     """
@@ -4459,7 +4461,7 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
 
     # An App Store / Google Play payment is refunded by the store, never through
     # Moyasar (Phase 4b). Before the status checks, so the answer is the reason.
-    # A Tamara row (246) is ours: refunded through Tamara below.
+    # A Tamara row (247) is ours: refunded through Tamara below.
     if not _is_own_row(row):
         raise LunaHTTPException(
             status_code=409,
@@ -4594,7 +4596,7 @@ async def refund_payment(supabase: SupabaseClient, user_id: str, payment_id: str
         )
 
     if _is_tamara_row(row):
-        # 246 — the money goes back through Tamara (simplified refund, an
+        # 247 — the money goes back through Tamara (simplified refund, an
         # EXPLICIT amount: partial when a fee is kept). Tamara takes it off the
         # customer's remaining instalments / returns what they already paid.
         try:

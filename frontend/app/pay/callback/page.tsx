@@ -37,7 +37,7 @@ type Phase =
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 /**
- * A Tamara return (246): `/pay/callback?provider=tamara&payment_id=<ours>`,
+ * A Tamara return (247): `/pay/callback?provider=tamara&payment_id=<ours>`,
  * to which Tamara appends `paymentStatus` / `orderId`. Our id is the first
  * UUID after `payment_id=` — read that way because Tamara may append its own
  * parameters with a second `?`. `paymentStatus` is DISPLAY-ONLY: it may turn
@@ -221,7 +221,7 @@ export default function PayCallbackPage() {
   // Where a failed payment sends the user back to. The plan comes from the
   // verify response when the server knows it; /pricing is the honest fallback
   // rather than guessing a plan the user did not choose.
-  // A Tamara purchase is always yearly (246).
+  // A Tamara purchase is always yearly (247).
   const retryHref = tamara
     ? result?.plan_id
       ? `/pay/${result.plan_id}?term=yearly`

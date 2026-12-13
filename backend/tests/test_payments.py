@@ -4197,15 +4197,15 @@ def test_the_full_refund_window_is_30_days(keys, provider_refunds):
 
 def test_the_full_refund_is_once_per_person(keys, provider_refunds):
     """A second new yearly purchase after one full refund falls back to the
-    yearly fee rule: 7 days, minus the fee (owner 2026-12-09)."""
+    yearly fee rule: 30 days, minus the fee (owner 2026-12-13; was 7)."""
     db = FakeSupabase(yearly_sub("max"))
     yearly_paid_row(db, "pro", status="refunded")          # the one, already used
-    late = yearly_paid_row(db, "max", "1790.90", paid_days_ago=7.5)
+    late = yearly_paid_row(db, "max", "1790.90", paid_days_ago=30.5)
     err = _raises(ps.refund_payment(db, USER, late["payment_id"]))
-    assert err.detail == ps.YEARLY_REFUND_WINDOW_CLOSED_AR  # the 7-day copy
+    assert err.detail == ps.YEARLY_REFUND_WINDOW_CLOSED_AR  # the 30-day fee copy
     assert provider_refunds == []
 
-    fresh = yearly_paid_row(db, "max", "1790.90", paid_days_ago=6)
+    fresh = yearly_paid_row(db, "max", "1790.90", paid_days_ago=29)
     result = run(ps.refund_payment(db, USER, fresh["payment_id"]))
     assert provider_refunds == [(MOYASAR_ID, 179090 - 338)]
     assert result["refund_fee_sar"] == "3.38" and result["full_refund"] is False
@@ -4214,18 +4214,19 @@ def test_the_full_refund_is_once_per_person(keys, provider_refunds):
     assert asked[-1]["p_exclude_payment_id"] == fresh["payment_id"]
 
 
-def test_a_yearly_renewal_refunds_for_7_days_minus_the_fee(keys, provider_refunds):
+def test_a_yearly_renewal_refunds_for_30_days_minus_the_fee(keys, provider_refunds):
     """Owner 2026-12-09: the full refund is the first-year offer's alone. A
-    renewal — even one stamped full_30d by the pre-242 code — refunds for 7
-    days with the fee deducted, and never asks the once-per-person rule."""
+    renewal — even one stamped full_30d by the pre-242 code — refunds for 30
+    days with the fee deducted (7 before 2026-12-13), and never asks the
+    once-per-person rule."""
     db = FakeSupabase(yearly_sub("pro"))
-    late = yearly_paid_row(db, "pro", "990.90", paid_days_ago=7.5,
+    late = yearly_paid_row(db, "pro", "990.90", paid_days_ago=30.5,
                            initiated_by="renewal", yearly_offer=False)
     err = _raises(ps.refund_payment(db, USER, late["payment_id"]))
     assert err.detail == ps.YEARLY_REFUND_WINDOW_CLOSED_AR
     assert provider_refunds == []
 
-    renewal = yearly_paid_row(db, "pro", "990.90", paid_days_ago=6,
+    renewal = yearly_paid_row(db, "pro", "990.90", paid_days_ago=29,
                               initiated_by="renewal", yearly_offer=False)
     assert renewal["refund_policy"] == "full_30d"          # a legacy stamp, ignored
     result = run(ps.refund_payment(db, USER, renewal["payment_id"]))
@@ -4234,16 +4235,16 @@ def test_a_yearly_renewal_refunds_for_7_days_minus_the_fee(keys, provider_refund
     assert "yearly_full_refund_available" not in [n for n, _ in db.rpc_params]
 
 
-def test_a_list_price_yearly_purchase_refunds_for_7_days_minus_the_fee(keys, provider_refunds):
+def test_a_list_price_yearly_purchase_refunds_for_30_days_minus_the_fee(keys, provider_refunds):
     """No offer → no full refund (242 stamps refund_policy NULL), even while the
-    person's one full refund is unused: 7 days, fee deducted."""
+    person's one full refund is unused: 30 days, fee deducted."""
     db = FakeSupabase(yearly_sub("pro"))
-    row = yearly_paid_row(db, "pro", "990.90", paid_days_ago=5,
+    row = yearly_paid_row(db, "pro", "990.90", paid_days_ago=20,
                           yearly_offer=False, refund_policy=None)
     y = next(r for r in run(ps.list_history(db, USER)) if r["payment_id"] == row["payment_id"])
     assert y["refundable"] is True and y["full_refund"] is False
     assert y["refund_quote_fee_sar"] == "3.38"
-    assert ps._parse_ts(y["refund_deadline"]) == ps._parse_ts(row["paid_at"]) + timedelta(days=7)
+    assert ps._parse_ts(y["refund_deadline"]) == ps._parse_ts(row["paid_at"]) + timedelta(days=30)
 
     result = run(ps.refund_payment(db, USER, row["payment_id"]))
     assert provider_refunds == [(MOYASAR_ID, 99090 - 338)]
@@ -4295,9 +4296,16 @@ def test_history_quotes_the_full_refund(keys):
 def test_history_falls_back_to_the_standard_quote_once_the_full_refund_is_used(keys):
     db = FakeSupabase(yearly_sub("pro"))
     yearly_paid_row(db, "max", status="refunded")
+    # Day 10: still inside the yearly fee window (30 days since 2026-12-13),
+    # but quoted WITH the fee — the full refund is spent.
     row = yearly_paid_row(db, "pro", paid_days_ago=10)
     y = next(r for r in run(ps.list_history(db, USER)) if r["payment_id"] == row["payment_id"])
-    assert y["refundable"] is False and y["full_refund"] is False
+    assert y["refundable"] is True and y["full_refund"] is False
+    assert y["refund_quote_fee_sar"] not in (None, "0.00")
+    # Day 31: past it.
+    old = yearly_paid_row(db, "pro", paid_days_ago=31)
+    o = next(r for r in run(ps.list_history(db, USER)) if r["payment_id"] == old["payment_id"])
+    assert o["refundable"] is False and o["full_refund"] is False
 
 
 def test_a_dashboard_refund_of_a_yearly_payment_voids_its_extra_usage(keys, monkeypatch):

@@ -693,7 +693,8 @@ export function resolvePlanPricing(
 // pro / pro_plus / max, so every entitlement surface keeps working untouched.
 // What changes is the price, the term (365 days), the renewal (at the yearly
 // LIST price), the refund (owner 2026-12-09: 100 %, no fee, within 30 days for
-// the FIRST-YEAR OFFER only; any other yearly charge 7 days, fee deducted)
+// the FIRST-YEAR OFFER only; any other yearly charge 30 days, fee deducted —
+// 7 days until 2026-12-13)
 // and one perk: «الاستخدام الإضافي», granted with each NEW yearly purchase.
 //
 // ⚠ THE SERVER DECIDES THE PRICE, exactly as for monthly. `PricingPlan.yearly`
@@ -722,8 +723,10 @@ export function yearlyOnSale(
 /** How long after a first-year OFFER charge its full, no-fee refund stays available. */
 export const YEARLY_REFUND_DAYS = 30;
 
-/** Any other yearly charge (list price, renewal): refundable this long, fee deducted. */
-export const YEARLY_FEE_REFUND_DAYS = 7;
+/** Any other yearly charge (list price, renewal): refundable this long, fee
+ *  deducted. Owner 2026-12-13: 30 days (was 7) — the server's
+ *  `YEARLY_REFUND_WINDOW` enforces it; this only labels and falls back. */
+export const YEARLY_FEE_REFUND_DAYS = 30;
 
 /** Cadence label beside a yearly price (the monthly cards say «شهرياً»). */
 export const YEARLY_PERIOD = "سنوياً";
@@ -1121,7 +1124,7 @@ export function offerCampaignView(
  * The receipts row is a full, no-fee refund — the server quoted a fee of
  * exactly 0 and the whole amount back (a yearly `full_30d` row inside its 30
  * days). Decided from the QUOTE, never from `refund_policy` alone: a second new
- * yearly purchase after a used full refund carries the 7-day + fee rule, and
+ * yearly purchase after a used full refund carries the 30-day + fee rule, and
  * only the server knows which applies.
  */
 export function isFullRefundQuote(item: PaymentHistoryItem): boolean {
@@ -1144,9 +1147,10 @@ export function isFullRefundQuote(item: PaymentHistoryItem): boolean {
  * Shown in سجل المدفوعات under the standard refund note, only while a yearly
  * row is listed — it is refund copy, so it lives at the refund action like
  * `REFUND_POLICY_NOTE`. Owner 2026-12-09: the full refund is the first-year
- * offer's; every other yearly payment refunds for 7 days with the fee.
+ * offer's; every other yearly payment refunds with the fee (30 days since
+ * 2026-12-13, was 7).
  */
-export const YEARLY_REFUND_POLICY_NOTE = `الدفعات السنوية: استرداد كامل دون أي رسوم خلال ${YEARLY_REFUND_DAYS} يوماً لعرض السنة الأولى، وخلال ${YEARLY_FEE_REFUND_DAYS} أيام لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.`;
+export const YEARLY_REFUND_POLICY_NOTE = `الدفعات السنوية: استرداد كامل دون أي رسوم خلال ${YEARLY_REFUND_DAYS} يوماً لعرض السنة الأولى، وخلال ${YEARLY_FEE_REFUND_DAYS} يوماً لغيرها مع خصم رسوم بوابة الدفع + 0.50 ريال.`;
 
 // -----------------------------------------------
 // Phase E — the copy that must appear before purchase

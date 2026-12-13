@@ -126,7 +126,7 @@ def _row(label: str, value: str, *, strong: bool = False) -> str:
     )
 
 
-# Tamara (246, .claude/plans/tamara_bnpl.md): its go-live checklist wants the
+# Tamara (247, .claude/plans/tamara_bnpl.md): its go-live checklist wants the
 # customer's communication to name Tamara as the payment method. A card
 # receipt carries no method line, as before.
 TAMARA_METHOD_AR = "تمارا — الدفع بالتقسيط"

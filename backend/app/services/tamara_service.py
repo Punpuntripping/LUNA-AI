@@ -1,4 +1,4 @@
-"""Tamara — buy now, pay later, on YEARLY plans only (246, tamara_bnpl.md).
+"""Tamara — buy now, pay later, on YEARLY plans only (247, tamara_bnpl.md).
 
 Owner 2026-12-12: Tamara is offered beside the card form on the yearly page and
 nowhere else. The money rules are payment_service's, unchanged — this module

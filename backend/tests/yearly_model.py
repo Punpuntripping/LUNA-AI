@@ -237,7 +237,7 @@ class YearlyModel:
         if (pay.get("user_id") is None or pay.get("status") != "paid"
                 or (pay.get("billing_term") or "standard") != "yearly"
                 or (pay.get("initiated_by") or "user") != "user"
-                # 246: a yearly subscription paid through Tamara is granted too.
+                # 247: a yearly subscription paid through Tamara is granted too.
                 or pay.get("provider") not in ("moyasar", "tamara")):
             return 0.0
         plan = self._y_plan(pay.get("plan_id")) or {}

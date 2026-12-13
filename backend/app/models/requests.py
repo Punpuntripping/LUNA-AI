@@ -444,7 +444,7 @@ class CheckoutRequest(BaseModel):
 
 
 class TamaraCheckoutRequest(BaseModel):
-    """POST /api/v1/payments/tamara/checkout (246, tamara_bnpl.md)
+    """POST /api/v1/payments/tamara/checkout (247, tamara_bnpl.md)
 
     A YEARLY sale paid through Tamara. ``plan_id`` / ``offer`` mean exactly what
     they mean on /checkout (the server prices it the same way); ``phone`` is the

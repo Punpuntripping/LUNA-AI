@@ -40,7 +40,7 @@ import type { PaymentHistoryItem, PaymentStatus } from "@/types";
 
 const REFUND_WINDOW_MS = REFUND_WINDOW_HOURS * 60 * 60 * 1000;
 /** Fallback windows when the server sends no flag: a `full_30d` row (the
- *  first-year offer), and any other yearly row (7 days, fee deducted). */
+ *  first-year offer), and any other yearly row (30 days, fee deducted). */
 const YEARLY_REFUND_WINDOW_MS = YEARLY_REFUND_DAYS * 24 * 60 * 60 * 1000;
 const YEARLY_FEE_REFUND_WINDOW_MS = YEARLY_FEE_REFUND_DAYS * 24 * 60 * 60 * 1000;
 
