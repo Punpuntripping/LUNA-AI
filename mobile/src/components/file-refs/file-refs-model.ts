@@ -7,8 +7,6 @@ import {
   type FileRefRow,
 } from "@contracts";
 
-import { typeVariants } from "@/theme/typography";
-
 // «من مستنداتك» view rules — pure (no RN), unit-tested under node. Ported from
 // the web's AgentSearchViewer.tsx / FileRefList.tsx / FileRefSectionDialog.tsx
 // (aggregator_file_refs.md §4.6); the copy is `FILE_REFS_AR` (@contracts).
@@ -93,27 +91,6 @@ export function fileRefSheetMeta(head: SheetHeadRow): string[] {
 
 /** A square's border + vertical padding: 1 + 1, top and bottom. */
 export const FILE_REF_SQUARE_CHROME = 4;
-
-/**
- * Size and vertical place of the inline chip in a report paragraph.
- *
- * Both platforms sit an inline view's BOTTOM on the text baseline (iOS
- * RCTTextLayoutManager, Android TextLayoutManager `getLineBaseline - height`).
- * `drop` lowers it so its middle lands ¼ em above the baseline — the web's
- * `align-middle` (box middle at baseline + half the x-height) for Naskh body
- * text. `scale` = «إعدادات الخط» size (the body and the number grow together;
- * the reader's line SPACING is the body's, not the number's); `fontScale` = the
- * OS text size, already capped like AppText.
- */
-export function fileRefChipMetrics(
-  scale: number,
-  fontScale: number,
-): { lineHeight: number; height: number; drop: number } {
-  const lineHeight = Math.round(typeVariants.xs.lineHeight * scale);
-  const height = lineHeight * fontScale + FILE_REF_SQUARE_CHROME;
-  const bodyFont = typeVariants.base.fontSize * scale * fontScale;
-  return { lineHeight, height, drop: Math.max(0, Math.round(height / 2 - bodyFont / 4)) };
-}
 
 /** What the sheet's body shows. */
 export type FileRefSheetBody = "gone" | "loading" | "error" | "text" | "empty";

@@ -6,7 +6,6 @@ import { appendReferencesForCopy, type FileRefRow } from "@contracts";
 
 import {
   bodyCitesFiles,
-  fileRefChipMetrics,
   fileRefListLine,
   fileRefRowFor,
   fileRefSheetBody,
@@ -100,19 +99,6 @@ describe("section sheet", () => {
     assert.equal(fileRefSheetBody({ gone: false, loading: false, error: true, text: "" }), "error");
     assert.equal(fileRefSheetBody({ gone: false, loading: false, error: false, text: "نص" }), "text");
     assert.equal(fileRefSheetBody({ gone: false, loading: false, error: false, text: "" }), "empty");
-  });
-});
-
-describe("chip metrics", () => {
-  test("default size: a 22pt square lowered to centre on the line", () => {
-    assert.deepEqual(fileRefChipMetrics(1, 1), { lineHeight: 18, height: 22, drop: 7 });
-  });
-
-  test("grows with «إعدادات الخط» and the OS text size", () => {
-    const big = fileRefChipMetrics(1.2, 1.3);
-    assert.ok(big.height > 22);
-    assert.ok(big.drop >= 7);
-    assert.equal(big.lineHeight, Math.round(18 * 1.2));
   });
 });
 
