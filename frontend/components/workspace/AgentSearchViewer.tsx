@@ -40,6 +40,9 @@ import {
   parseExtendedSynthesis,
 } from "@/lib/contracts/extended-synthesis";
 import type { WiLinks } from "@/lib/markdown/remark-wi-links";
+import { carriedOriginByN } from "@/lib/carried-citations";
+import { CitationMarker } from "@/components/chat/CitationMarker";
+import { WiCitationChip } from "@/components/chat/WiCitationChip";
 import { SHAMIL_FILE_CHIP_SECTION } from "@/components/tour/tour-content";
 import { useChatStore } from "@/stores/chat-store";
 import type { WorkspaceFeedback, WorkspaceItem } from "@/types";
@@ -211,6 +214,31 @@ export function AgentSearchViewer({
     window.requestAnimationFrame(() => setLocalFocusedN(n));
   }, []);
 
+  // «البحث التكميلي» (supplementary_search.md D23): a carried source — kept by
+  // an earlier search, cited here for the first time — cites as that search's
+  // «WI-n» chip in place of «[n]», and the chip still focuses card n. Every
+  // other citation (and every other report: the map is empty) renders exactly
+  // as before.
+  const carriedSeqByN = useMemo(() => {
+    const seqByItemId = new Map<string, number>();
+    for (const wi of conversationWorkspace?.items ?? []) {
+      if (typeof wi.wi_seq === "number") seqByItemId.set(wi.item_id, wi.wi_seq);
+    }
+    return carriedOriginByN(item.metadata, references, (id) => seqByItemId.get(id) ?? null);
+  }, [conversationWorkspace, item.metadata, references]);
+  const renderCarriedCitation = useCallback(
+    (n: number) => {
+      const seq = carriedSeqByN.get(n);
+      return seq != null ? (
+        <WiCitationChip n={n} seq={seq} onClick={handleBodyCitationClick} />
+      ) : (
+        <CitationMarker n={n} onClick={handleBodyCitationClick} />
+      );
+    },
+    [carriedSeqByN, handleBodyCitationClick],
+  );
+  const renderCitation = carriedSeqByN.size > 0 ? renderCarriedCitation : undefined;
+
   // ReferencePanel takes only one focusedReferenceN. Local intra-body click
   // wins over the store value — both clear together via handleFlashDone.
   const focusedN = localFocusedN ?? focusedReferenceN ?? null;
@@ -250,6 +278,7 @@ export function AgentSearchViewer({
         copyContent={copyContent}
         hideToolbar
         onCitationClick={handleBodyCitationClick}
+        renderCitation={renderCitation}
         renderFileRef={renderFileRef}
         wiLinks={wiLinks}
         header={

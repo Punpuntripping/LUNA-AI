@@ -7,6 +7,7 @@ import rehypeHighlight from "rehype-highlight";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "@/components/chat/CodeBlock";
 import { CitationMarker } from "@/components/chat/CitationMarker";
+import { wiChipClassName } from "@/components/workspace/WiBadge";
 import { remarkCitations } from "@/lib/markdown/remark-citations";
 import { remarkFileRefs } from "@/lib/markdown/remark-file-refs";
 import {
@@ -138,8 +139,9 @@ function buildMarkdownComponents(
           style={{ unicodeBidi: "isolate" }}
           onClick={() => wiLinks.open(itemId)}
           aria-label={wiLinkAriaLabel(seq)}
-          // The chat link look (``a`` below) — in the pane, never a new tab.
-          className="text-primary underline underline-offset-2 hover:text-primary/80 transition-colors"
+          // The «WI-n» chip look (``WiBadge``, owner 12-13) — in the pane,
+          // never a new tab.
+          className={cn(wiChipClassName(true), "mx-0.5 align-baseline")}
         >
           {children}
         </button>

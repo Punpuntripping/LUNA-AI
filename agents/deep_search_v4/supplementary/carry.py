@@ -3,6 +3,14 @@
 * **Candidates** — every source a G3 sub-query kept that no chain report cites,
   rebuilt from the earlier ``ura_json`` row into its typed URA result class, so
   nothing is fetched again. Deduplicated by ``ref_id`` across the chain.
+* **Carried at most once** (D22, owner 12-13) — a source a completion carried
+  into a report (``metadata.supplement.injected``, any live report of the
+  conversation) is never carried again. Cited there, it is settled; left
+  uncited, it went unused twice — in the report that kept it and in the one it
+  was carried into — and counts as sufficient. A G3 sub-query whose uncited
+  sources were ALL carried once already is regraded G2 (``exhausted``,
+  :func:`settle_exhausted`): its expander line then says «حُسم في» the report
+  they went to, and nothing of it is carried.
 * **Order** — ``high`` before ``medium``, then how many graded sub-queries of
   the chain kept it, then the most recent report. At most :data:`CEILING`.
 * **Injection** (:func:`inject_carried`) — into the new search's URA after
@@ -31,7 +39,7 @@ from agents.deep_search_v4.ura.schema import URAResult
 from .chain import Chain
 from .grade import ARTICLES, kept_from_runs, row_members, source_keys, ura_rows
 from .load import ChainData
-from .models import CEILING, CarriedSource, GradedSubQuery
+from .models import CEILING, CarriedSource, GradedSubQuery, ReportRef
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +74,8 @@ class _Candidate:
     origin_pos: int
     kept_by: int = 0
     cited: bool = False
+    #: Alias of the report it was carried into before ("" = never carried).
+    carried_into: str = ""
 
     def sort_key(self) -> tuple:
         return (
@@ -76,6 +86,17 @@ class _Candidate:
         )
 
 
+def carried_before_map(reports_newest_first: Iterable[ReportRef]) -> dict[str, str]:
+    """``{source name: alias of the newest report it was carried into}`` over
+    the reports given — every live report of the conversation (D22)."""
+    out: dict[str, str] = {}
+    for ref in reports_newest_first:
+        for ref_id in (ref.metadata or {}).get("injected") or []:
+            for key in source_keys(ref_id):
+                out.setdefault(key, ref.alias)
+    return out
+
+
 def _membership(row: Mapping[str, Any], kept_index: Mapping[str, set[int]]) -> set[int]:
     members = row_members(row)
     for key in source_keys(row.get("ref_id")):
@@ -83,17 +104,29 @@ def _membership(row: Mapping[str, Any], kept_index: Mapping[str, set[int]]) -> s
     return members
 
 
-def carry_candidates(
+@dataclass
+class _Scan:
+    #: Every uncited, never-carried source of a G3 sub-query, once, in carry order.
+    candidates: list[_Candidate]
+    #: G3 sub-queries ``(item_id, index)`` with a source still to carry.
+    live: set[tuple[str, int]]
+    #: G3 sub-queries with an uncited source carried before → the newest
+    #: report one went to.
+    spent: dict[tuple[str, int], str]
+
+
+def _scan(
     chain: Chain,
     graded: Iterable[GradedSubQuery],
     data: ChainData,
     cited: set[str],
-) -> list[_Candidate]:
-    """Every uncited source of a G3 sub-query, once, in carry order."""
+    carried_before: Mapping[str, str],
+) -> _Scan:
     graded = list(graded)
     g3 = {(g.item_id, g.index) for g in graded if g.group == "G3"}
+    scan = _Scan(candidates=[], live=set(), spent={})
     if not g3:
-        return []
+        return scan
     graded_idx: dict[str, set[int]] = {}
     for g in graded:
         graded_idx.setdefault(g.item_id, set()).add(g.index)
@@ -117,6 +150,15 @@ def carry_candidates(
                 continue
             relevance = row.get("relevance") if row.get("relevance") in ("high", "medium") else tier
             g3_hits = sorted(i for i in counted if (report.item_id, i) in g3)
+            keys = source_keys(ref_id)
+            is_cited = bool(keys & cited)
+            carried_into = next((carried_before[k] for k in sorted(keys) if k in carried_before), "")
+            if not is_cited:
+                for i in g3_hits:
+                    if carried_into:
+                        scan.spent.setdefault((report.item_id, i), carried_into)
+                    else:
+                        scan.live.add((report.item_id, i))
             cand = found.get(ref_id)
             if cand is None:
                 if not g3_hits:
@@ -128,7 +170,8 @@ def carry_candidates(
                         ref_id, relevance, row, report.item_id, report.alias,
                         g3_hits[0], rank, pos,
                     )
-                cand.cited = bool(source_keys(ref_id) & cited)
+                cand.cited = is_cited
+                cand.carried_into = carried_into
                 found[ref_id] = cand
             elif g3_hits and (
                 not cand.origin_item_id
@@ -141,9 +184,47 @@ def carry_candidates(
                 cand.origin_index, cand.origin_rank, cand.origin_pos = g3_hits[0], rank, pos
             cand.kept_by += len(counted)
 
-    out = [c for c in found.values() if c.origin_item_id and not c.cited]
-    out.sort(key=_Candidate.sort_key)
-    return out
+    scan.candidates = [
+        c for c in found.values() if c.origin_item_id and not c.cited and not c.carried_into
+    ]
+    scan.candidates.sort(key=_Candidate.sort_key)
+    return scan
+
+
+def carry_candidates(
+    chain: Chain,
+    graded: Iterable[GradedSubQuery],
+    data: ChainData,
+    cited: set[str],
+    carried_before: Mapping[str, str] | None = None,
+) -> list[_Candidate]:
+    """Every uncited source of a G3 sub-query not carried before, once, in carry order."""
+    return _scan(chain, graded, data, cited, carried_before or {}).candidates
+
+
+def settle_exhausted(
+    chain: Chain,
+    graded: Iterable[GradedSubQuery],
+    data: ChainData,
+    cited: set[str],
+    carried_before: Mapping[str, str] | None,
+) -> int:
+    """Regrade, in place, every G3 sub-query whose uncited sources were all
+    carried once already: G2, ``exhausted``, settled in the newest report one
+    of them went to (D22). Returns how many. Run before :func:`select_carried`."""
+    if not carried_before:
+        return 0
+    graded = list(graded)
+    scan = _scan(chain, graded, data, cited, carried_before)
+    settled = 0
+    for g in graded:
+        key = (g.item_id, g.index)
+        if g.group == "G3" and key in scan.spent and key not in scan.live:
+            g.group = "G2"
+            g.settled_in = scan.spent[key]
+            g.exhausted = True
+            settled += 1
+    return settled
 
 
 def select_carried(
@@ -153,11 +234,13 @@ def select_carried(
     cited: set[str],
     *,
     ceiling: int = CEILING,
+    carried_before: Mapping[str, str] | None = None,
 ) -> tuple[list[CarriedSource], int]:
-    """The sources to carry (at most ``ceiling``) and how many qualified."""
+    """The sources to carry (at most ``ceiling``) and how many qualified. A
+    source in ``carried_before`` (:func:`carried_before_map`) never qualifies."""
     carried: list[CarriedSource] = []
     qualified = 0
-    for cand in carry_candidates(chain, graded, data, cited):
+    for cand in carry_candidates(chain, graded, data, cited, carried_before):
         result = rebuild_result(cand.row)
         if result is None:
             continue
@@ -205,4 +288,11 @@ def inject_carried(ura: Any, carried: Iterable[CarriedSource]) -> list[str]:
     return injected
 
 
-__all__ = ["carry_candidates", "inject_carried", "rebuild_result", "select_carried"]
+__all__ = [
+    "carried_before_map",
+    "carry_candidates",
+    "inject_carried",
+    "rebuild_result",
+    "select_carried",
+    "settle_exhausted",
+]

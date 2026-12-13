@@ -25,12 +25,14 @@ from shared.workspace.merge_family import is_merged
 
 from .models import CHAIN_WINDOW, MAX_PICKED, ReportRef
 
-#: The columns the chain reads. ``subtype`` / ``children`` / ``supplements``
-#: come out of ``metadata`` so the (large) metadata of a merged answer is not read.
+#: The columns the chain reads. ``subtype`` / ``children`` / ``supplements`` /
+#: ``injected`` come out of ``metadata`` so the (large) metadata of a merged
+#: answer is not read. ``injected`` — the sources a completion carried into the
+#: report (``metadata.supplement.injected``, D22).
 REPORT_COLUMNS = (
     "item_id, wi_seq, title, kind, created_at, "
     "subtype:metadata->>subtype, children:metadata->children, "
-    "supplements:metadata->supplements"
+    "supplements:metadata->supplements, injected:metadata->supplement->injected"
 )
 
 #: A report without a ``wi_seq`` has no card number to name.
@@ -78,6 +80,15 @@ def _meta(row: Mapping[str, Any], key: str) -> Any:
     return md.get(key) if isinstance(md, Mapping) else None
 
 
+def _injected(row: Mapping[str, Any]) -> Any:
+    """``metadata.supplement.injected`` — the column alias when the read named
+    it, else the nested key of a whole ``metadata``."""
+    if "injected" in row:
+        return row.get("injected")
+    supplement = _meta(row, "supplement")
+    return supplement.get("injected") if isinstance(supplement, Mapping) else None
+
+
 def alias_of(wi_seq: Any) -> str:
     try:
         return f"WI-{int(wi_seq)}" if wi_seq is not None else NO_ALIAS
@@ -102,6 +113,7 @@ def report_ref(row: Mapping[str, Any]) -> ReportRef:
             "subtype": str(_meta(row, "subtype") or ""),
             "children": _id_list(_meta(row, "children")),
             "supplements": _id_list(_meta(row, "supplements")),
+            "injected": _id_list(_injected(row)),
         },
         is_merged=is_merged(row),
     )

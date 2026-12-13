@@ -40,14 +40,27 @@ export function WiBadge({ seq, className, dataTour }: WiBadgeProps) {
       dir="ltr"
       data-tour={dataTour}
       title={`رمز العنصر في هذه المحادثة: WI-${seq}`}
-      className={cn(
-        "inline-flex shrink-0 items-center rounded-full border border-border/70",
-        "bg-muted/50 px-1.5 py-0.5 font-mono text-xs font-medium",
-        "tabular-nums leading-none text-muted-foreground",
-        className,
-      )}
+      className={cn(wiChipClassName(false), className)}
     >
       WI-{seq}
     </span>
+  );
+}
+
+/**
+ * The «WI-3» chip look, shared by the badge and the in-text chips of a report
+ * (a card alias the body names, and a carried source's citation —
+ * supplementary_search.md D23), so every «WI-n» on screen reads as one thing.
+ * ``interactive`` adds the hover + focus states of a button.
+ */
+export function wiChipClassName(interactive: boolean): string {
+  return cn(
+    "inline-flex shrink-0 items-center rounded-full border border-border/70",
+    "bg-muted/50 px-1.5 py-0.5 font-mono text-xs font-medium",
+    "tabular-nums leading-none text-muted-foreground",
+    interactive && [
+      "cursor-pointer transition-colors hover:bg-muted hover:text-foreground",
+      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+    ],
   );
 }

@@ -91,11 +91,15 @@ def report(
     user_id: str = USER,
     conversation_id: str = CONVO,
     title: str | None = None,
+    injected: list[str] | None = None,
 ) -> dict:
-    """A ``workspace_items`` report row; ``minute`` orders them (larger = newer)."""
+    """A ``workspace_items`` report row; ``minute`` orders them (larger = newer).
+    ``injected`` — the sources a completion carried into it (``metadata.supplement``)."""
     metadata: dict = {"confidence": "medium"}
     if supplements is not None:
         metadata["supplements"] = supplements
+    if injected is not None:
+        metadata["supplement"] = {"injected": list(injected)}
     if merged_children is not None:
         metadata["subtype"] = "extended_synthesis"
         metadata["children"] = merged_children

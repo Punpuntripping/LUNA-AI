@@ -56,6 +56,13 @@ interface ArtifactPreviewProps {
    */
   onCitationClick?: (n: number) => void;
   /**
+   * When provided, each ``[n]`` renders as whatever this returns (it wins over
+   * ``onCitationClick``, ``MarkdownRenderer.renderCitation``). AgentSearchViewer
+   * wires it only for a completion report, whose carried sources cite as the
+   * «WI-n» chip. Keep it identity-stable.
+   */
+  renderCitation?: (n: number) => ReactNode;
+  /**
    * When provided, the report's file-ref tags (``[F1·S7]`` / ``[F1]``) render
    * as whatever this returns (``null`` hides one). AgentSearchViewer wires it
    * to ``FileRefChip``. Omitted → the tags stay as plain text. Keep it
@@ -98,6 +105,7 @@ export function ArtifactPreview({
   copyLabel = "نسخ",
   plainCopy = true,
   onCitationClick,
+  renderCitation,
   renderFileRef,
   wiLinks,
   "data-testid": testId,
@@ -189,6 +197,7 @@ export function ArtifactPreview({
             <MarkdownRenderer
               content={content}
               onCitationClick={onCitationClick}
+              renderCitation={renderCitation}
               renderFileRef={renderFileRef}
               wiLinks={wiLinks}
             />

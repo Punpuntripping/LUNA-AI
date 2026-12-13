@@ -3,7 +3,12 @@ from __future__ import annotations
 
 from _supp_fixtures import article40, case, circular, principle, reg, ref, report, run, service, ura_row
 
-from agents.deep_search_v4.supplementary.carry import inject_carried, select_carried
+from agents.deep_search_v4.supplementary.carry import (
+    carried_before_map,
+    inject_carried,
+    select_carried,
+    settle_exhausted,
+)
 from agents.deep_search_v4.supplementary.chain import resolve_chain
 from agents.deep_search_v4.supplementary.grade import grade_chain
 from agents.deep_search_v4.supplementary.load import ChainData
@@ -150,6 +155,62 @@ def test_no_g3_no_carry():
     chain = resolve_chain([rep], ["r1"])
     u = ura_row("r1", "u1", sub_queries=[(0, "regulations", "س")], medium=[reg("a", sq=[0])])
     assert _carry(chain, _data({}, [u], [run("u1", 0, ["a"])])) == ([], 0)
+
+
+# -- carried at most once (D22) -------------------------------------------------
+
+
+def _carried_twice_setup(injected: list[str], wi2_content: str = "", wi2_refs: list[dict] = ()):
+    """WI-1 searched: sub-query 0 kept a, b, c (none cited) → G3. WI-2 is the
+    completion that carried ``injected`` into itself."""
+    wi1 = report("r1", 1, minute=1)
+    wi2 = report("r2", 2, minute=2, supplements=["r1"], injected=injected)
+    chain = resolve_chain([wi2, wi1], ["r2"])
+    u = ura_row("r1", "u1", sub_queries=[(0, "regulations", "س")],
+                medium=[reg("a", sq=[0]), reg("b", sq=[0]), reg("c", sq=[0])])
+    data = _data({"r1": "", "r2": wi2_content}, [u], [run("u1", 0, ["a", "b", "c"])], list(wi2_refs))
+    before = carried_before_map(chain.reports)
+    grading = grade_chain(chain, data)
+    exhausted = settle_exhausted(chain, grading.graded, data, grading.cited, before)
+    carried, qualified = select_carried(chain, grading.graded, data, grading.cited, carried_before=before)
+    return grading.graded, exhausted, carried, qualified
+
+
+def test_a_source_carried_once_is_never_carried_again():
+    graded, exhausted, carried, qualified = _carried_twice_setup(["reg:a", "reg:b"])
+    # c was never carried: the sub-query still has a source to carry → stays G3.
+    assert [c.ref_id for c in carried] == ["reg:c"] and qualified == 1
+    assert exhausted == 0
+    assert [(g.group, g.exhausted) for g in graded] == [("G3", False)]
+
+
+def test_g3_whose_uncited_sources_were_all_carried_once_is_sufficient():
+    graded, exhausted, carried, qualified = _carried_twice_setup(["reg:a", "reg:b", "reg:c"])
+    assert (carried, qualified, exhausted) == ([], 0, 1)
+    [g] = graded
+    assert (g.group, g.exhausted, g.settled_in) == ("G2", True, "WI-2")
+
+
+def test_carried_and_cited_there_is_settled_the_rest_spent():
+    # WI-2 cited a (one cite: still G3 by citations); b and c went unused twice.
+    graded, exhausted, carried, _ = _carried_twice_setup(
+        ["reg:a", "reg:b", "reg:c"], wi2_content="[1]", wi2_refs=[ref("r2", 1, "reg:a")],
+    )
+    [g] = graded
+    assert (g.cited, g.group, g.exhausted, carried, exhausted) == (1, "G2", True, [], 1)
+
+
+def test_no_report_carried_anything_changes_nothing():
+    graded, exhausted, carried, _ = _carried_twice_setup([])
+    assert exhausted == 0 and [c.ref_id for c in carried] == ["reg:a", "reg:b", "reg:c"]
+    assert graded[0].group == "G3" and not graded[0].exhausted
+
+
+def test_carried_before_map_names_the_newest_report_and_both_key_forms():
+    older = resolve_chain([report("r1", 1, minute=1, injected=["reg:x"])], ["r1"]).reports
+    newer = resolve_chain([report("r2", 2, minute=2, injected=["reg:x", "case:CR-9"])], ["r2"]).reports
+    before = carried_before_map([*newer, *older])  # newest first
+    assert before == {"reg:x": "WI-2", "x": "WI-2", "case:CR-9": "WI-2", "CR-9": "WI-2"}
 
 
 # -- inject_carried -----------------------------------------------------------

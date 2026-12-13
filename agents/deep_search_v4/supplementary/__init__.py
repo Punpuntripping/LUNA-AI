@@ -12,8 +12,8 @@ import logging
 from collections import Counter
 from typing import Any
 
-from .carry import inject_carried, select_carried
-from .chain import resolve_chain
+from .carry import carried_before_map, inject_carried, select_carried, settle_exhausted
+from .chain import report_ref, resolve_chain
 from .grade import display_order, grade_chain
 from .load import load_chain_data, load_report_rows
 from .models import (
@@ -55,7 +55,14 @@ def _build(
         searched_ids=[r.item_id for r in chain.reports if not r.is_merged],
     )
     grading = grade_chain(chain, data)
-    carried, qualified = select_carried(chain, grading.graded, data, grading.cited)
+    # D22: a source is carried at most once — over EVERY live report of the
+    # conversation, not only the chain, so picking an older report does not
+    # carry its sources a second time.
+    carried_before = carried_before_map(report_ref(r) for r in rows if r.get("item_id"))
+    exhausted = settle_exhausted(chain, grading.graded, data, grading.cited, carried_before)
+    carried, qualified = select_carried(
+        chain, grading.graded, data, grading.cited, carried_before=carried_before,
+    )
 
     # وضع السرية: titles, report bodies and sub-query texts are stored REAL and
     # all of them reach an LLM. Encoded here at assembly; the new fakes are
@@ -87,6 +94,9 @@ def _build(
         "chain": [r.alias for r in chain.reports],
         "chain_item_ids": [r.item_id for r in chain.reports],
         "graded": {"g1": groups["G1"], "g2": groups["G2"], "g3": groups["G3"]},
+        # G3 sub-queries counted as sufficient (inside the g2 count): every
+        # uncited source they kept was carried once already (D22).
+        "exhausted": exhausted,
         "skipped": dict(grading.skipped),
         "carried": [
             {
@@ -104,8 +114,9 @@ def _build(
         },
     }
     logger.info(
-        "supplementary: chain=%s graded=%s carried=%d/%d expander_lines=%s",
-        metadata["chain"], metadata["graded"], len(carried), qualified, metadata["expander_lines"],
+        "supplementary: chain=%s graded=%s exhausted=%d carried=%d/%d expander_lines=%s",
+        metadata["chain"], metadata["graded"], exhausted, len(carried), qualified,
+        metadata["expander_lines"],
     )
     return CompletionBundle(
         picked=chain.picked,

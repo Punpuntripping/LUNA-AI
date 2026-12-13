@@ -68,6 +68,7 @@ def test_bundle_assembles_chain_grades_carry_and_text():
         "chain": ["WI-2", "WI-1"],
         "chain_item_ids": ["wi2", "wi1"],
         "graded": {"g1": 2, "g2": 1, "g3": 1},
+        "exhausted": 0,
         "skipped": {"articles": 0, "too_long": 0, "no_text": 0},
         "carried": [
             {"ref_id": "reg:b", "origin_item_id": "wi1", "origin_sub_query_index": 0},
@@ -77,6 +78,28 @@ def test_bundle_assembles_chain_grades_carry_and_text():
         "ceiling_hit": False,
         "expander_lines": {"reg": 4, "case": 0},
     }
+
+
+def test_a_source_is_carried_once_even_when_its_carrier_is_not_in_the_chain():
+    """D22: WI-3 carried b and c from WI-1 and cited neither. Picking WI-1 alone
+    (WI-3 is not in its chain) must not carry them a second time: WI-1's
+    sub-query 0 is sufficient — G2, settled in WI-3."""
+    wi1 = report("wi1", 1, minute=1, content="الخلاصة [1].")
+    wi3 = report("wi3", 3, minute=3, content="تكملة بلا إحالة.", supplements=["wi1"],
+                 injected=["reg:b", "reg:c"])
+    u1 = ura_row("wi1", "u1", sub_queries=[(0, "regulations", "سؤال أول")],
+                 high=[reg("a", "high", [0])], medium=[reg("b", sq=[0]), reg("c", sq=[0])])
+    supabase = db([wi1, wi3], [u1], [run("u1", 0, ["a", "b", "c"])], [ref("wi1", 1, "reg:a")])
+    bundle = build_bundle(
+        supabase, user_id=USER, conversation_id=CONVO, picked_item_ids=["wi1"], focus_md=None,
+    )
+    assert [r.alias for r in bundle.chain] == ["WI-1"]
+    assert bundle.carried == []
+    [g] = bundle.graded
+    assert (g.group, g.exhausted, g.settled_in) == ("G2", True, "WI-3")
+    assert bundle.metadata["exhausted"] == 1
+    assert bundle.metadata["graded"] == {"g1": 0, "g2": 1, "g3": 0}
+    assert bundle.expander_body_reg_md.split("\n")[1] == "- G2 «حُسم في WI-3» · WI-1 · الأنظمة: سؤال أول"
 
 
 def test_every_scoped_read_filters_user_and_conversation():

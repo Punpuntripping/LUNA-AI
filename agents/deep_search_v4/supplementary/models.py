@@ -28,7 +28,7 @@ class ReportRef:
     """One report of the completion: picked, a chain ancestor, or a merged answer's report.
 
     ``metadata`` holds only what the chain reads — ``subtype``, ``children``,
-    ``supplements`` — never the row's whole metadata.
+    ``supplements``, ``injected`` — never the row's whole metadata.
     """
 
     item_id: str
@@ -53,13 +53,19 @@ class GradedSubQuery:
     kept: int
     cited: int
     group: Group
-    #: The chain report whose citations settled it (G2 only, else "").
+    #: The chain report whose citations settled it (G2 only, else ""). For an
+    #: ``exhausted`` sub-query: the report its sources were last carried into.
     settled_in: str = ""
+    #: G2 because it is sufficient, not because it was cited (D22): it would be
+    #: G3, but every uncited source it kept was carried into a later report
+    #: once already — cited there or not, a source is carried at most once.
+    exhausted: bool = False
 
 
 @dataclass
 class CarriedSource:
-    """A source an earlier search kept and no chain report cited (G3, D10).
+    """A source an earlier search kept, no chain report cited, and no report of
+    the conversation received by carry before (G3, D10, D22).
 
     ``result`` is the typed URA result rebuilt from the earlier ``ura_json`` row,
     with ``appears_in_sub_queries = []``: its indexes belong to another search.

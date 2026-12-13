@@ -1,9 +1,9 @@
 # «البحث التكميلي» — completion mode of deep search
 
-**Status:** BUILT 2026-12-13 (steps 1–3 and 4b), UNCOMMITTED, on worktree `C:\Programming\LUNA_AI_supplementary`, branch `feat/supplementary-search` off master `0a3f611`.
+**Status:** DEPLOYED 2026-12-13 19:27 AST — master `deecd83` (backend + frontend SUCCESS), flags set on luna-backend for the 2 test accounts (enterprise@ `32c10d30…`, xl0rch `c5f4cff0…`). Built on worktree `C:\Programming\LUNA_AI_supplementary`, branch `feat/supplementary-search` off master `0a3f611`.
 - Interfaces between the build agents: `supplementary_build_contract.md`. Reports: `agents_reports/followup_search/build_A.md`…`build_E.md`.
 - Lead re-check: 952 Python tests pass (the only error is `test_long_message_review`, which also fails on master); `tsc` is clean. With the flag off, a mocked ordinary turn has the same sha256 as master.
-- **Next: step 4, the local replay (§11).** Nothing is deployed.
+- **Next:** live tries in the test accounts (owner), then the replay (§11). Rollback = unset `SUPPLEMENTARY_SEARCH_ENABLED` (restarts the backend).
 - New test files are git-ignored like the existing ones: commit them with `git add -f`.
 
 **Origin:** the design came out of /reflect, 2026-12-12 and 12-13, and the owner approved it with "go with your option, your conclusions are correct".
@@ -71,6 +71,8 @@ What goes wrong as a result, measured on 5 real conversations (`agents_reports/f
 | D19 | **Test accounts first.** | 12-13 |
 | D20 | The aggregator may **point to an earlier report by its alias**, for example «كما ظهر لنا في WI-1». The web renders the alias as a **link in dark green, the same style as links in chat**, and it opens that card. | 12-13 |
 | D21 | **No new tables or columns.** | 12-13 |
+| D22 | **A source is carried at most once.** If a completion carried a source into a report (`metadata.supplement.injected`, any live report of the conversation) and that report did not cite it, it went unused twice and counts as **sufficient**. Either way it is never carried again. A G3 sub-query whose uncited sources were all carried once already becomes **G2 (`exhausted`)**, «حُسم في» the report they went to. Metadata `supplement.exhausted` counts these. Owner, after convo 94c9af18, where 5 patent sources were carried twice and cited 0 times. | 12-13 |
+| D23 | **How a carried source is cited and how `WI-n` looks.** When the new report cites a carried source, the web shows the «WI-n» chip of the search it came from in place of «[n]». The chip still opens the source, as «[n]» does; the reference card keeps its number. The mapping comes from `supplement.carried` ∩ `supplement.injected`, and the aggregator is unchanged. Every «WI-n» in a report (the D20 reminder links too) now uses the `WiBadge` chip look, not the green underlined link. Owner's screenshot; choice: «WI chip opens source». | 12-13 |
 
 Details Claude adds in this plan that were not discussed one by one are marked **[P]**. They follow from the decisions above. Change any of them before the build starts.
 
