@@ -7,6 +7,7 @@ import { useChatStore } from "@/stores/chat-store";
 import { trackWiOpened } from "@/components/analytics/run-tracker";
 import { WiBadge } from "./WiBadge";
 import { ReattachAdvice } from "@/components/files/ReattachAdvice";
+import { workspaceCardLabel } from "@/lib/workspace-labels";
 import type { WorkspaceItem, WorkspaceItemKind } from "@/types";
 
 const KIND_ICON: Record<WorkspaceItemKind, typeof FileText> = {
@@ -17,31 +18,6 @@ const KIND_ICON: Record<WorkspaceItemKind, typeof FileText> = {
   convo_context: MessageSquare,
   references: BookOpen,
   pinned_texts: Pin,
-};
-
-const KIND_LABEL: Record<WorkspaceItemKind, string> = {
-  attachment: "مرفق",
-  note: "ملاحظة",
-  agent_search: "بحث",
-  agent_writing: "مسودة",
-  convo_context: "ملخص المحادثة",
-  references: "مراجع",
-  pinned_texts: "نصوص مثبّتة",
-};
-
-const SUBTYPE_LABEL: Record<string, string> = {
-  report: "تقرير",
-  contract: "عقد",
-  memo: "مذكرة",
-  summary: "ملخص",
-  memory_file: "ذاكرة",
-  legal_opinion: "رأي قانوني",
-  legal_synthesis: "تحليل قانوني",
-  // The merged answer of an extended search (lib/contracts/extended-synthesis).
-  extended_synthesis: "بحث شامل",
-  // The «النصوص المثبّتة» card stores its kind as its subtype too; without this
-  // line the pill showed the raw key.
-  pinned_texts: KIND_LABEL.pinned_texts,
 };
 
 // Retoned to the Luna token family (sage / aubergine / semantic) so the
@@ -88,9 +64,9 @@ export function WorkspaceCard({ item, onClick }: WorkspaceCardProps) {
 
   const Icon = KIND_ICON[item.kind] ?? FileText;
   const subtype = (item.metadata as { subtype?: string } | undefined)?.subtype;
-  const label = subtype
-    ? SUBTYPE_LABEL[subtype] ?? subtype
-    : KIND_LABEL[item.kind];
+  // «بحث عميق» / «بحث شامل» / «مسودة» … — shared with the chat's «افتح …»
+  // button (lib/workspace-labels), so both name a card the same way.
+  const label = workspaceCardLabel(item.kind, subtype);
   const badgeColor =
     KIND_COLORS[item.kind] ?? "bg-muted text-muted-foreground";
 

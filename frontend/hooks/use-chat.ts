@@ -11,6 +11,13 @@ import { workspaceKeys } from "@/hooks/use-workspace";
 import { isMobileViewport } from "@/hooks/use-media-query";
 import { parseNextSteps } from "@/lib/next-steps";
 import { chatShareForOpenedItem } from "@/lib/workspace-split";
+import {
+  RUN_AUTO_OPEN_START,
+  cardToOpenAtDone,
+  onCardCreated,
+  type CreatedCard,
+  type RunAutoOpen,
+} from "@/lib/workspace-auto-open";
 import { parseTemplatesUsed } from "@/lib/templates-used";
 import { extraUsageNoticeFromEvent } from "@/lib/extra-usage";
 import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
@@ -395,11 +402,42 @@ export function useSendMessage(): UseSendMessageReturn {
       let analyticsRunToken = initialRunToken;
 
       let assistantMessageId: string | null = null;
-      // «بحث شامل»: its reports land one by one, each the moment its search
-      // ends. The first one opens; later ones only join the list, so the pane
-      // never jumps away from the report being read. The merged answer
-      // (subtype extended_synthesis) always opens, on full page.
-      let extendedReportOpened = false;
+      // Which of this run's new cards open the pane (lib/workspace-auto-open).
+      // «بحث شامل»: its reports land one by one and are only filed into
+      // «المخرجات» — the pane never opens for them; the merged answer
+      // (subtype extended_synthesis) opens, on full page. A run that ends
+      // with no merged answer opens its first report at `done` (owner Q3).
+      let runAutoOpen: RunAutoOpen = RUN_AUTO_OPEN_START;
+      // Auto-open is a DESKTOP affordance: there the pane appears beside the
+      // still-visible thread. On a phone it is a full-viewport overlay, so
+      // opening it mid-stream yanks the user off the answer they are reading —
+      // with no back button to undo it. Discovery is covered either way: the
+      // assistant bubble renders its «افتح البحث العميق …» button the moment
+      // the run seals.
+      const autoOpenCard = (card: CreatedCard) => {
+        if (isMobileViewport()) return;
+        const chat = useChatStore.getState();
+        const paneWasOpen =
+          chat.workspaceByConversation[conversationId]?.isOpen ?? false;
+        // A legal analysis or «بحث شامل» gets the room: chat at 40%, pane 60%
+        // (owner 2026-12-10); the writer's output: chat at 25%. Before the
+        // open, so a pane that mounts now starts at that split.
+        const chatShare = chatShareForOpenedItem(card.kind, card.subtype);
+        if (chatShare !== null) {
+          chat.requestChatShare(chatShare);
+        }
+        chat.openWorkspaceItem(conversationId, card.item_id);
+        // The turn's first item opens the pane: fold the sidebar so the chat
+        // and the item share the page (owner 2026-11-27). Only for the
+        // conversation on screen — a run finishing in another conversation
+        // leaves the sidebar alone.
+        if (
+          !paneWasOpen &&
+          window.location.pathname === `/chat/${conversationId}`
+        ) {
+          useSidebarStore.getState().setOpen(false);
+        }
+      };
       // Layer 2: flips true once the backend confirms the run is committed
       // (message_start arrives → user row saved, placeholder created, slot
       // reserved). After that, a dropped stream must NOT re-POST — the run
@@ -958,6 +996,12 @@ export function useSendMessage(): UseSendMessageReturn {
               }
               // Clear streaming state without aborting the fetch
               useChatStore.getState().finishStreaming(conversationId);
+              // «بحث شامل» run that filed reports but no merged answer: its
+              // first report opens now, the way the merged answer would have
+              // (owner Q3). Every other run: nothing more to open.
+              const lateCard = cardToOpenAtDone(runAutoOpen);
+              runAutoOpen = RUN_AUTO_OPEN_START;
+              if (lateCard) autoOpenCard(lateCard);
               // «سلسلة تعلّم ريحان» — one completed turn. Counted HERE and not
               // at submit on purpose: a send that never produced an answer
               // (quota block, transport failure) is not a turn the user spent,
@@ -983,47 +1027,16 @@ export function useSendMessage(): UseSendMessageReturn {
               void qc.invalidateQueries({
                 queryKey: workspaceKeys.byConversation(conversationId),
               });
-              // Auto-open is a DESKTOP affordance: there the pane appears
-              // beside the still-visible thread. On a phone it is a
-              // full-viewport overlay, so opening it mid-stream yanks the user
-              // off the answer they are reading — with no back button to undo
-              // it. Discovery is covered either way: the assistant bubble
-              // renders its «افتح التحليل …» chip the moment the run seals.
-              // «النصوص المثبّتة» is supporting material, written while the
-              // search is still running: opening it would take the pane the
-              // report is about to open in. It shows in the list and as a chip.
-              const chat = useChatStore.getState();
-              const shamilReport =
-                (chat.streams[conversationId]?.deepSearchProgress?.searches ?? null) !== null &&
-                payload.subtype !== "extended_synthesis";
-              const laterShamilReport = shamilReport && extendedReportOpened;
-              if (shamilReport) extendedReportOpened = true;
-              if (
-                !isMobileViewport() &&
-                payload.kind !== "pinned_texts" &&
-                !laterShamilReport
-              ) {
-                const paneWasOpen =
-                  chat.workspaceByConversation[conversationId]?.isOpen ?? false;
-                // A legal analysis or «بحث شامل» gets the room: chat at 40%,
-                // pane 60% (owner 2026-12-10); the writer's output: chat at 25%.
-                // Before the open, so a pane that mounts now starts at that split.
-                const chatShare = chatShareForOpenedItem(payload.kind, payload.subtype);
-                if (chatShare !== null) {
-                  chat.requestChatShare(chatShare);
-                }
-                chat.openWorkspaceItem(conversationId, payload.item_id);
-                // The turn's first item opens the pane: fold the sidebar so
-                // the chat and the item share the page (owner 2026-11-27).
-                // Only for the conversation on screen — a run finishing in
-                // another conversation leaves the sidebar alone.
-                if (
-                  !paneWasOpen &&
-                  window.location.pathname === `/chat/${conversationId}`
-                ) {
-                  useSidebarStore.getState().setOpen(false);
-                }
-              }
+              // «النصوص المثبّتة» never opens (supporting material, written
+              // while the search still runs); a «بحث شامل» report is only
+              // filed; the merged answer and every other card open (desktop).
+              // A «بحث شامل» run is the one whose tracker lists searches.
+              const inShamilRun =
+                (useChatStore.getState().streams[conversationId]?.deepSearchProgress
+                  ?.searches ?? null) !== null;
+              const decision = onCardCreated(runAutoOpen, payload, inShamilRun);
+              runAutoOpen = decision.state;
+              if (decision.open) autoOpenCard(payload);
               break;
             }
             case "agent_run_started": {

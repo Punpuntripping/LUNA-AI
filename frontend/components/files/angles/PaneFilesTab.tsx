@@ -16,7 +16,8 @@ import { AnglesStack, FilesViewSwitch, type FilesView } from "./AnglesViews";
  * A chat chip that highlights a file brings «الملفات» forward, so the ringed
  * card is on screen. The «البحث الشامل» tour brings «الخيوط» forward (its
  * step 2 — `tour-store`'s pane request): at once when it arrives, or on mount
- * while it stands (this tab mounts only once «الملفات» is the active tab).
+ * while it stands (this tab mounts only once «الملفات» is the active tab). The
+ * «الخيوط» row under an answer sends the same request, once.
  */
 export function PaneFilesTab({ conversationId, children }: { conversationId: string; children: ReactNode }) {
   const { angleMaps } = useFilesStatus();
@@ -27,7 +28,14 @@ export function PaneFilesTab({ conversationId, children }: { conversationId: str
   );
   const [view, setView] = useState<FilesView>(() => (threadsRequest !== null ? "angles" : "files"));
   useEffect(() => {
-    if (threadsRequest !== null) setView("angles");
+    if (threadsRequest === null) return;
+    setView("angles");
+    // The chat's «الخيوط» row asks once (`once`): served — clear it, or every
+    // later visit to «الملفات» would open on «الخيوط». A tour request stands.
+    const tour = useTourStore.getState();
+    if (tour.paneRequest?.once && tour.paneRequest.seq === threadsRequest) {
+      tour.clearPaneRequest();
+    }
   }, [threadsRequest]);
   // The full maps load only once «الخيوط» is chosen — «الملفات» is the default.
   const ids = useMemo(() => (view === "angles" ? summaries.map((m) => m.map_id) : []), [view, summaries]);

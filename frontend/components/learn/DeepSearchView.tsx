@@ -364,7 +364,7 @@ export function DeepSearchView() {
               <p className="mt-1 text-sm font-semibold leading-7 text-foreground">{QUESTION}</p>
 
               <div className="mt-5 border-t border-border pt-5">
-                <p className="text-xs font-semibold text-primary">تحليل قانوني</p>
+                <p className="text-xs font-semibold text-primary">بحث عميق</p>
                 <h3 className="mt-1 text-lg font-bold leading-8 text-foreground">
                   {REPORT_TITLE}
                 </h3>

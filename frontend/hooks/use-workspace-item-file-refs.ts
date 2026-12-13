@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ApiClientError, workspaceApi } from "@/lib/api";
 import {
   orderFileRefs,
@@ -42,6 +42,44 @@ export function useWorkspaceItemFileRefs(itemId: string | undefined) {
     retry: noRetryOn([403, 404]),
     select: (data) => orderFileRefs(data.file_refs ?? []),
   });
+}
+
+export interface ItemsFileRefs {
+  /** One entry per id, in order: its rows in ``position`` order, or
+   *  ``undefined`` while loading / on error (a 404 is final). */
+  rowsPerItem: (FileRefRow[] | undefined)[];
+  /** Some request has not answered yet. */
+  pending: boolean;
+}
+
+/**
+ * The file refs of several reports at once — the «من مستنداتك» group of the
+ * «افتح …» button under an answer (sources_button_outputs.md §1). Same cache
+ * entries as {@link useWorkspaceItemFileRefs} (key, fetch and «never stale»
+ * rules), so a report opened in the pane and the button share one request.
+ */
+export function useWorkspaceItemsFileRefs(itemIds: readonly string[]): ItemsFileRefs {
+  return useQueries({
+    queries: itemIds.map((itemId) => ({
+      queryKey: workspaceItemFileRefKeys.byItem(itemId),
+      queryFn: () => workspaceApi.listFileRefs(itemId),
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnMount: false,
+      retry: noRetryOn([403, 404]),
+    })),
+    combine: combineFileRefRows,
+  });
+}
+
+/** Module-level, so `useQueries` re-combines only when a result changes. */
+function combineFileRefRows(
+  results: UseQueryResult<WorkspaceItemFileRefsResponse, Error>[],
+): ItemsFileRefs {
+  return {
+    rowsPerItem: results.map((r) => (r.data ? orderFileRefs(r.data.file_refs ?? []) : undefined)),
+    pending: results.some((r) => r.isPending),
+  };
 }
 
 /**

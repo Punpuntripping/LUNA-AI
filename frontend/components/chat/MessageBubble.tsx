@@ -1,10 +1,8 @@
 "use client";
 
 import {
-  BookOpen,
   BookText,
   FileText,
-  FileSearch,
   Gavel,
   ImageIcon,
   AlertCircle,
@@ -25,12 +23,6 @@ import {
   TooltipContent,
   TooltipProvider,
 } from "@/components/ui/tooltip";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { CopyMenu } from "@/components/common/CopyMenu";
 import { cn } from "@/lib/utils";
 import { getRelativeTimeAr } from "@/lib/utils";
@@ -41,7 +33,8 @@ import { NextStepChips } from "@/components/chat/NextStepChips";
 import { TemplatesUsedLine } from "@/components/chat/TemplatesUsedLine";
 import { FollowUpQuestionsLine } from "@/components/chat/FollowUpQuestionsLine";
 import type { FollowUpQuestion } from "@/lib/contracts/follow-up-questions";
-import { WiBadge } from "@/components/workspace/WiBadge";
+import { SourcesButton } from "@/components/chat/SourcesButton";
+import { orderSourceIds } from "@/lib/contracts/source-outputs";
 import { getDoneAt } from "@/components/analytics/run-tracker";
 import { useAnswerSeen } from "@/components/analytics/useAnswerSeen";
 import { parseLibraryLinks, type LibraryLink } from "@/lib/contracts/library-links";
@@ -64,10 +57,15 @@ export interface ArtifactLookupEntry {
   kind: WorkspaceItemKind;
   title: string;
   /** ``metadata.subtype`` — names the artifact far better than kind does
-   *  («التحليل القانوني» rather than «المسودة»). */
+   *  («البحث العميق» rather than «نتيجة البحث»). */
   subtype?: string | null;
   /** ``wi_seq`` — the «WI-3» alias the reply text itself may cite. */
   wi_seq?: number | null;
+  /**
+   * A report whose body cites the user's files (``[F3·S7]`` tags) — only these
+   * are asked for their file refs by the «افتح …» button's «من مستنداتك» group.
+   */
+  hasFileRefs?: boolean;
 }
 
 export type ArtifactLookup = Record<string, ArtifactLookupEntry>;
@@ -90,8 +88,19 @@ interface MessageBubbleProps {
   artifactIds?: string[] | null;
   /** Resolve ``artifactIds[i]`` to its workspace_item kind + title. */
   artifactLookup?: ArtifactLookup;
+  /**
+   * The conversation's card list cannot answer for this message yet (first
+   * load, or a refetch while one of its cards is missing from it). The «افتح …»
+   * button is held back meanwhile, so its count never jumps (2 → 1) when a
+   * supporting card turns out not to be an output.
+   */
+  artifactLookupPending?: boolean;
   /** Open a workspace item in the pane (used by chip click). */
   onOpenArtifact?: (itemId: string) => void;
+  /** Open «المخرجات» › «الملفات» › «الخيوط» (the button's «الخيوط» row). */
+  onOpenThreads?: () => void;
+  /** The shared demo conversation (its «الخيوط» are open to every viewer). */
+  isDemo?: boolean;
   /**
    * First ``agent_search`` artifact of this message — the target of ``[n]``
    * citation clicks. A plain string rather than a per-render closure so
@@ -151,7 +160,10 @@ export const MessageBubble = memo(function MessageBubble({
   onRetry,
   artifactIds,
   artifactLookup,
+  artifactLookupPending,
   onOpenArtifact,
+  onOpenThreads,
+  isDemo,
   citationArtifactId,
   onCitationNavigate,
   referencedItemIds,
@@ -198,17 +210,21 @@ export const MessageBubble = memo(function MessageBubble({
     !isAgentQuestion &&
     Array.isArray(artifactIds) &&
     artifactIds.length > 0;
-  // The cards the «افتح …» button opens: this turn's own, then earlier ones
-  // the reply leans on. One button for both (owner, 2026-11-03): a reply
-  // built from a prior report gets the same green CTA as a search reply.
-  // ``hasArtifacts`` stays own-cards-only — citations resolve against it.
-  const referencedOnly =
-    !isUser && !isAgentQuestion && Array.isArray(referencedItemIds)
-      ? referencedItemIds.filter((id) => !artifactIds?.includes(id))
-      : [];
-  const openIds = hasArtifacts
-    ? [...artifactIds!, ...referencedOnly]
-    : referencedOnly;
+  // The cards the «افتح …» button opens: Rayhan's OUTPUTS only — every search
+  // card and every draft — «البحث الشامل» first, then this turn's, then the
+  // earlier ones the reply leans on (one button for both, owner 2026-11-03).
+  // A reply with no output keeps every card (Q1). Nothing while the card list
+  // cannot answer yet. sources_button_outputs.md §1 — the shared rule.
+  // ``hasArtifacts`` / ``citationArtifactId`` stay on the UNFILTERED own ids —
+  // citations resolve against them.
+  const openIds = useMemo(() => {
+    if (isUser || isAgentQuestion) return [];
+    return orderSourceIds(
+      Array.isArray(artifactIds) ? artifactIds : [],
+      Array.isArray(referencedItemIds) ? referencedItemIds : [],
+      artifactLookupPending ? null : (id) => artifactLookup?.[id],
+    );
+  }, [isUser, isAgentQuestion, artifactIds, referencedItemIds, artifactLookup, artifactLookupPending]);
   // OCR page-budget notices for this turn's files (persisted
   // ``metadata.ocr_notices``; arrives with the refetch at done).
   const rawOcrNotices = !isUser && !isAgentQuestion ? message.metadata?.ocr_notices : undefined;
@@ -625,10 +641,13 @@ export const MessageBubble = memo(function MessageBubble({
               settled. */}
           {!isCurrentlyStreaming && (openIds.length > 0 || libraryLinks.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 mt-3">
-              <ArtifactChip
-                artifactIds={openIds}
+              <SourcesButton
+                conversationId={message.conversation_id}
+                ids={openIds}
                 artifactLookup={artifactLookup}
+                isDemo={isDemo}
                 onOpenArtifact={onOpenArtifact}
+                onOpenThreads={onOpenThreads}
               />
               <LibraryLinkButtons links={libraryLinks} />
             </div>
@@ -826,137 +845,6 @@ export const MessageBubble = memo(function MessageBubble({
     </TooltipProvider>
   );
 });
-
-// ============================================================================
-// Artifact chip (Window C)
-// ============================================================================
-
-interface ArtifactChipProps {
-  artifactIds: string[];
-  artifactLookup?: ArtifactLookup;
-  onOpenArtifact?: (itemId: string) => void;
-}
-
-/**
- * Arabic name of the artifact WITH the definite article, for «افتح ال…».
- *
- * A lookup, not morphology — same reasoning as ReferencePanel's
- * DEFINITE_DOC_TYPE: «ملخص المحادثة» and «نتيجة البحث» are already definite by
- * إضافة and take no «ال» at all, so prefixing programmatically would mangle
- * them. Subtype wins over kind because it is what the reader recognises: the
- * card they are about to open says «تحليل قانوني», not «مسودة».
- */
-const DEFINITE_SUBTYPE: Record<string, string> = {
-  report: "التقرير",
-  contract: "العقد",
-  memo: "المذكرة",
-  summary: "الملخص",
-  memory_file: "الذاكرة",
-  legal_opinion: "الرأي القانوني",
-  legal_synthesis: "التحليل القانوني",
-  extended_synthesis: "البحث الشامل",
-};
-
-const DEFINITE_KIND: Record<WorkspaceItemKind, string> = {
-  attachment: "المرفق",
-  note: "الملاحظة",
-  agent_search: "نتيجة البحث",
-  agent_writing: "المسودة",
-  convo_context: "ملخص المحادثة",
-  references: "المراجع",
-  pinned_texts: "النصوص المثبّتة",
-};
-
-/** «المصدر» is the honest fallback while the workspace list is still loading. */
-function definiteArtifactName(entry: ArtifactLookupEntry | undefined): string {
-  if (!entry) return "المصدر";
-  const bySubtype = entry.subtype ? DEFINITE_SUBTYPE[entry.subtype] : undefined;
-  return bySubtype ?? DEFINITE_KIND[entry.kind] ?? "المصدر";
-}
-
-/**
- * «افتح التحليل القانوني» — the link to this turn's workspace_item(s),
- * rendered in the chips row under an assistant message.
- *
- * - One artifact → a solid primary button naming what it opens. Deliberately
- *   the loudest thing in the row and styled like the library's «فتح النظام في
- *   ريحان» CTA: for a legal answer the source IS the answer's backing, and the
- *   old 10px grey «المصدر» pill read as chrome people scrolled past.
- * - Multiple artifacts → the same button as a DropdownMenu trigger; clicking a
- *   row opens that id.
- */
-function ArtifactChip({
-  artifactIds,
-  artifactLookup,
-  onOpenArtifact,
-}: ArtifactChipProps) {
-  if (artifactIds.length === 0) return null;
-
-  const baseButtonClass = "h-8 gap-1.5 px-3 text-xs";
-
-  if (artifactIds.length === 1) {
-    const id = artifactIds[0];
-    const seq = artifactLookup?.[id]?.wi_seq;
-    return (
-      <Button
-        size="sm"
-        // Tour anchor `artifact-chip` (step 1) — the «افتح التحليل القانوني
-        // WI-1» CTA
-        // the user is asked to click. Inert attribute; both branches of this
-        // chip carry it, and only one ever renders per message.
-        data-tour="artifact-chip"
-        className={baseButtonClass}
-        onClick={() => onOpenArtifact?.(id)}
-      >
-        <BookOpen className="h-3.5 w-3.5" />
-        افتح {definiteArtifactName(artifactLookup?.[id])}
-        {/* The alias the reply body may have named («… (WI-1)»). Rendered as
-            plain dimmed text rather than a WiBadge — inside a solid primary
-            CTA a bordered grey pill reads as a second button. */}
-        {seq !== null && seq !== undefined && (
-          <span dir="ltr" className="font-mono text-xs opacity-70">
-            WI-{seq}
-          </span>
-        )}
-      </Button>
-    );
-  }
-
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="sm"
-          data-tour="artifact-chip"
-          className={baseButtonClass}
-          aria-label="فتح المصادر"
-        >
-          <BookOpen className="h-3.5 w-3.5" />
-          افتح المصادر ({artifactIds.length})
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[220px]">
-        {artifactIds.map((id) => {
-          const entry = artifactLookup?.[id];
-          const label = entry?.title || definiteArtifactName(entry);
-          return (
-            <DropdownMenuItem
-              key={id}
-              onClick={() => onOpenArtifact?.(id)}
-              className="text-xs"
-            >
-              <FileSearch className="h-3 w-3 me-1.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">{label}</span>
-              {/* Alias at the row's end: with several cards on one turn this is
-                  what tells «WI-2» from «WI-3» before opening either. */}
-              <WiBadge seq={entry?.wi_seq} className="ms-auto" />
-            </DropdownMenuItem>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 /**
  * «اقرأ الحكم كاملًا» — one outline button per ruling the reply's text comes

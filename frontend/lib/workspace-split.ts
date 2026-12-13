@@ -13,7 +13,7 @@ export const CHAT_SHARE_FOR_WRITER = 25;
 /**
  * The chat's share for a new item that opens on its own, or null to keep the
  * user's split:
- * - «تحليل قانوني» (`agent_search` · `legal_synthesis` — a deep search report,
+ * - «بحث عميق» (`agent_search` · `legal_synthesis` — a deep search report,
  *   and each «بحث شامل» report) and the «بحث شامل» merged answer
  *   (`agent_search` · `extended_synthesis`) → CHAT_SHARE_FOR_SEARCH;
  * - the writer's output (`agent_writing`) → CHAT_SHARE_FOR_WRITER;

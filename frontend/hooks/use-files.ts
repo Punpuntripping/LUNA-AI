@@ -166,15 +166,20 @@ function useAngleMapsOffGuard() {
  * «الأوجه» (.claude/plans/angle_map_ui.md): the user's angle maps as light rows,
  * newest first — one conversation's when `conversationId` is given (the chat
  * pane), all of them otherwise (/files). Asked only while «الأوجه» is on for
- * this user; off or still loading reads as no maps.
+ * this user; off or still loading reads as no maps. `options.enabled: false`
+ * holds the request back (the «افتح المصادر» button asks only once an answer
+ * cites a file).
  */
-export function useAngleMapList(conversationId?: string | null) {
+export function useAngleMapList(
+  conversationId?: string | null,
+  options: { enabled?: boolean } = {},
+) {
   const { angleMaps } = useFilesStatus();
   const guard = useAngleMapsOffGuard();
   return useQuery({
     queryKey: [...fileKeys.all, "angle-maps", conversationId ?? "all"] as const,
     queryFn: () => guard(() => filesApi.angleMapList(conversationId ?? undefined)),
-    enabled: angleMaps,
+    enabled: angleMaps && (options.enabled ?? true),
     staleTime: 60_000,
     retry: 1,
   });

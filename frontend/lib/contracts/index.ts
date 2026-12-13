@@ -43,5 +43,6 @@ export * from "./quote-refs";
 export * from "./reference-labels";
 export * from "./references-copy";
 export * from "./sse-parser";
+export * from "./source-outputs";
 export * from "./templates-used";
 export * from "./utf8";

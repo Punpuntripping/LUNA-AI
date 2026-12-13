@@ -22,6 +22,9 @@ import {
   type FollowUpQuestion,
 } from "@/lib/contracts/follow-up-questions";
 import { useChatStore, useIsStreaming } from "@/stores/chat-store";
+import { useTourStore } from "@/stores/tour-store";
+import { wiPreviewVisibleContent } from "@/lib/contracts/wi-preview";
+import { hasFileRefTag } from "@/lib/source-menu";
 import {
   MessageBubble,
   type ArtifactLookup,
@@ -101,7 +104,11 @@ export function MessageList({
   // Window C: artifact lookup keyed by workspace_item.item_id → {kind, title}.
   // Re-uses the workspace list query the WorkspacePane already loads so this
   // is free of additional network cost in steady state.
-  const { data: workspaceData } = useConversationWorkspace(conversationId);
+  const {
+    data: workspaceData,
+    isError: workspaceError,
+    isFetching: workspaceFetching,
+  } = useConversationWorkspace(conversationId);
   const artifactLookup = useMemo(() => {
     const out: ArtifactLookup = {};
     for (const item of workspaceData?.items ?? []) {
@@ -114,10 +121,25 @@ export function MessageList({
         // Migration 052 alias: lets the chips echo the «WI-1» the reply text
         // cites, so the sentence and the button name the same thing.
         wi_seq: item.wi_seq,
+        // «من مستنداتك» under the button: only a report whose (visible) body
+        // carries a file tag can have file refs — the others are never asked.
+        hasFileRefs:
+          item.kind === "agent_search" && hasFileRefTag(wiPreviewVisibleContent(item)),
       };
     }
     return out;
   }, [workspaceData?.items]);
+  // The «افتح …» button lists outputs only, so it waits until the card list can
+  // say what each card is (sources_button_outputs.md §1): not loaded yet, or —
+  // on the latest reply only — a refetch in flight while one of its cards is
+  // missing (a card its run just created). Older replies never wait on a
+  // refetch: a card missing there is gone, and holding them back would blink
+  // every button on each refetch. A failed list answers with what it has:
+  // every card unknown, so the button keeps them all, as before.
+  const workspaceListLoading = workspaceData === undefined && !workspaceError;
+  const lookupPendingFor = (ids: readonly string[], isLatest: boolean): boolean =>
+    workspaceListLoading ||
+    (isLatest && workspaceFetching && ids.some((id) => !artifactLookup[id]));
 
   const openWorkspaceItem = useChatStore((s) => s.openWorkspaceItem);
   const openWorkspaceItemAtReference = useChatStore(
@@ -155,6 +177,18 @@ export function MessageList({
     },
     [openWorkspaceItem, conversationId],
   );
+
+  // The button's «الخيوط» row → «المخرجات» › «الملفات» › «الخيوط»: the same
+  // pane moves as the «البحث الشامل» tour's step 2 (open the pane, back to its
+  // list, ask for «الخيوط»), asked once so the next visit opens on «الملفات».
+  const handleOpenThreads = useCallback(() => {
+    const chat = useChatStore.getState();
+    if (!chat.workspaceByConversation[conversationId]?.isOpen) {
+      chat.toggleWorkspace(conversationId);
+    }
+    useChatStore.getState().closeWorkspaceItem(conversationId);
+    useTourStore.getState().requestPaneThreads(conversationId, { once: true });
+  }, [conversationId]);
 
   // Citation clicks always target the message's first agent_search artifact.
   // The id itself is resolved per message in the render loop (a value-stable
@@ -619,6 +653,12 @@ export function MessageList({
             (Array.isArray(msg.referenced_item_ids) && msg.referenced_item_ids.length > 0
               ? msg.referenced_item_ids
               : undefined) ?? referencedItemsByMessage[msg.message_id];
+          const lookupPending =
+            msg.role === "assistant" &&
+            lookupPendingFor(
+              [...(ids ?? []), ...(referencedIds ?? [])],
+              msg.message_id === latestAssistantId,
+            );
           // deep_search receipt: the live tracker collapses into this chip
           // once the run seals (session-only — absent after a reload).
           const deepSearchSummary = deepSearchSummaries[msg.message_id];
@@ -634,7 +674,10 @@ export function MessageList({
                 onRetry={onRetry}
                 artifactIds={ids}
                 artifactLookup={artifactLookup}
+                artifactLookupPending={lookupPending}
                 onOpenArtifact={handleOpenArtifact}
+                onOpenThreads={handleOpenThreads}
+                isDemo={isDemo}
                 citationArtifactId={ids?.find(
                   (id) => artifactLookup[id]?.kind === "agent_search",
                 )}

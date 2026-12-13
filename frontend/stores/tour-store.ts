@@ -30,6 +30,14 @@ export interface TourPaneRequest {
   conversationId: string;
   view: "threads";
   seq: number;
+  /**
+   * A one-off request from outside the tour — the «الخيوط» row of the «افتح
+   * المصادر» menu under an answer (sources_button_outputs.md §1). The «الملفات»
+   * tab clears it once it has switched to «الخيوط», so the next visit to the
+   * tab opens on «الملفات» as usual. A tour request has no `once`: it stands
+   * for its step.
+   */
+  once?: boolean;
 }
 
 interface TourState {
@@ -57,7 +65,7 @@ interface TourState {
   next: (from?: number) => void;
   prev: () => void;
   goTo: (index: number) => void;
-  requestPaneThreads: (conversationId: string) => void;
+  requestPaneThreads: (conversationId: string, options?: { once?: boolean }) => void;
   clearPaneRequest: () => void;
 }
 
@@ -85,9 +93,16 @@ export const useTourStore = create<TourState>((set) => ({
 
   goTo: (index) => set({ stepIndex: Math.max(0, index) }),
 
-  requestPaneThreads: (conversationId) => {
+  requestPaneThreads: (conversationId, options) => {
     paneRequestSeq += 1;
-    set({ paneRequest: { conversationId, view: "threads", seq: paneRequestSeq } });
+    set({
+      paneRequest: {
+        conversationId,
+        view: "threads",
+        seq: paneRequestSeq,
+        ...(options?.once ? { once: true } : {}),
+      },
+    });
   },
 
   clearPaneRequest: () =>
