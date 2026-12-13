@@ -47,6 +47,21 @@ test("n → the origin card's seq; fresh and gone sources stay [n]", () => {
   assert.deepEqual([...carriedOriginByN(metadata, references, seqOf)], [[7, 1], [9, 2]]);
 });
 
+test("a recalled source is the new report's own [n]", () => {
+  const md = {
+    supplement: {
+      carried: [
+        { ref_id: "reg:asked", origin_item_id: "wi2", origin_sub_query_index: -1, recalled: true },
+        { ref_id: "reg:a", origin_item_id: "wi1", origin_sub_query_index: 4 },
+      ],
+      recalled: ["WI-2·2"],
+      injected: ["reg:asked", "reg:a"],
+    },
+  };
+  const references = [{ n: 3, ref_id: "reg:asked" }, { n: 4, ref_id: "reg:a" }];
+  assert.deepEqual([...carriedOriginByN(md, references, seqOf)], [[4, 1]]);
+});
+
 test("an ordinary report, or malformed metadata, maps nothing", () => {
   const refs = [{ n: 1, ref_id: "reg:a" }];
   for (const md of [

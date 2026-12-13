@@ -11,8 +11,10 @@ cited — one line each, an id and a title, never the text:
 It names the ones the new search needs in hand (``recall_refs``, by id). Each
 recalled source is rebuilt from the report's stored search results, as a
 carried source is (:mod:`.carry`): no search, no model call, and it reaches the
-aggregator as a source it can cite — the citation then shows that report's
-«WI-n» chip (D23). The expanders get the recalled titles only.
+aggregator as a source it can cite. It is the new report's own reference: the
+citation shows «[n]», not the citing report's «WI-n» chip (``recalled: true``
+in ``supplement.carried`` tells the frontend, D25). The expanders get the
+recalled titles only.
 
 * **Cited** — a ``workspace_item_references`` row with ``used``. The pinned
   Article 40 (``articles``) is left out, as carry leaves it out: it is pinned
@@ -256,8 +258,9 @@ def render_cited_refs(refs: Iterable[RecallRef], indent: str = "    ") -> str | 
 
 
 def recalled_sources(refs: Iterable[RecallRef]) -> list[CarriedSource]:
-    """The recalled refs as sources for the new search, one per ``ref_id``: the
-    citing report is the origin, so a citation shows its «WI-n» chip (D23)."""
+    """The recalled refs as sources for the new search, one per ``ref_id``. The
+    citing report is the origin; the new report cites the source as its own
+    «[n]» (D25)."""
     out: list[CarriedSource] = []
     seen: set[str] = set()
     for ref in refs:

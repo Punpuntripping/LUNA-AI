@@ -13,6 +13,10 @@
  *   fresh search found too keeps its fresh copy and is not carried, so only a
  *   `ref_id` in BOTH lists counts.
  *
+ * A source the planner recalled (`recalled: true`, D24) is one an earlier
+ * report cited and the user is asking about now. It is the new report's own
+ * reference and renders as «[n]» (D25, owner 12-13).
+ *
  * Pure: metadata + references + a card lookup in, `n → wi_seq` out. A source
  * whose earlier card is gone (deleted) is left out, so it renders as «[n]».
  */
@@ -20,6 +24,7 @@
 interface CarriedEntry {
   ref_id?: unknown;
   origin_item_id?: unknown;
+  recalled?: unknown;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -40,6 +45,7 @@ export function carriedOrigins(metadata: unknown): Map<string, string> {
   if (injected.size === 0) return out;
   for (const raw of Array.isArray(supplement.carried) ? supplement.carried : []) {
     const entry = asRecord(raw) as CarriedEntry | null;
+    if (entry?.recalled === true) continue;
     const refId = typeof entry?.ref_id === "string" ? entry.ref_id : "";
     const origin = typeof entry?.origin_item_id === "string" ? entry.origin_item_id : "";
     if (refId && origin && injected.has(refId) && !out.has(refId)) {
