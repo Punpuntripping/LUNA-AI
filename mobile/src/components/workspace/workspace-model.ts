@@ -94,7 +94,9 @@ export const SUBTYPE_LABEL: Record<string, string> = {
   summary: "ملخص",
   memory_file: "ذاكرة",
   legal_opinion: "رأي قانوني",
-  legal_synthesis: "تحليل قانوني",
+  // In-app name of the deep-search report (sources_button_outputs.md §2); the
+  // public share / blog pages keep «تحليل قانوني» (blogs/copy.ts, owner Q7).
+  legal_synthesis: "بحث عميق",
   // The merged answer of «بحث شامل» (contracts/extended-synthesis.ts).
   extended_synthesis: "بحث شامل",
   // The «النصوص المثبّتة» card stores its kind as its subtype too (web).
@@ -135,7 +137,7 @@ const DEFINITE_SUBTYPE: Record<string, string> = {
   summary: "الملخص",
   memory_file: "الذاكرة",
   legal_opinion: "الرأي القانوني",
-  legal_synthesis: "التحليل القانوني",
+  legal_synthesis: "البحث العميق",
   extended_synthesis: "البحث الشامل",
 };
 const DEFINITE_KIND: Record<WorkspaceItemKind, string> = {

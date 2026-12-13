@@ -55,6 +55,7 @@ export { isFileRefGone, type FilesStatus } from "./status";
 //   useAngleMap(mapId?)              → GET /files/angle-maps/{id}
 //   useAngleMaps(mapIds)             → several maps in full (the pane stacks them)
 //   useWorkspaceItemFileRefs(itemId?)→ GET /workspace/{id}/file-refs (never gated)
+//   useWorkspaceItemsFileRefs(ids)   → the same, for several reports (same cache)
 //   useFileRefSection(itemId?, ref)  → GET /workspace/{id}/file-refs/{ref}/section
 // Plain calls (attachFromFile…) live in `@/api/files`.
 
@@ -180,16 +181,17 @@ export function useFileMatch() {
 /**
  * «الخيوط»: the user's angle maps as light rows, newest first — one
  * conversation's when `conversationId` is given (the pane), all of them
- * otherwise (/files). Asked only while «الخيوط» is on; off or still loading
- * reads as no maps (`data` undefined).
+ * otherwise (/files). Asked only while «الخيوط» is on (and `enabled`, default
+ * true — the «افتح المصادر» list asks only once an answer cites a file); off
+ * or still loading reads as no maps (`data` undefined).
  */
-export function useAngleMapList(conversationId?: string | null) {
+export function useAngleMapList(conversationId?: string | null, options: { enabled?: boolean } = {}) {
   const { angleMaps } = useFilesStatus();
   const guard = useFeatureOffGuard("angle_maps");
   return useQuery({
     queryKey: fileKeys.angleMapList(conversationId),
     queryFn: () => guard(() => listAngleMaps(conversationId)),
-    enabled: angleMaps,
+    enabled: angleMaps && (options.enabled ?? true),
     staleTime: 60_000,
     retry: 1,
   });
@@ -224,6 +226,35 @@ export function useAngleMaps(mapIds: readonly string[]) {
   });
 }
 
+/** Stable (module-level), so `select` / `combine` re-run only on new data. */
+const selectFileRefs = (data: WorkspaceItemFileRefsResponse): FileRefRow[] => orderFileRefs(data.file_refs ?? []);
+const combineFileRefs = (results: { data: FileRefRow[] | undefined; isPending: boolean }[]): ItemsFileRefs => ({
+  rowsPerItem: results.map((r) => r.data),
+  pending: results.some((r) => r.isPending),
+});
+
+export interface ItemsFileRefs {
+  /** One entry per id, in order: its rows in `position` order, or `undefined`
+   *  while loading / on error (a 403 / 404 is final). */
+  rowsPerItem: (FileRefRow[] | undefined)[];
+  /** Some request has not answered yet. */
+  pending: boolean;
+}
+
+/** One report's file refs — shared by the single and the several-at-once hook
+ *  (same key, same rules, so they read one cache entry). */
+function fileRefsQuery(itemId: string) {
+  return {
+    queryKey: workspaceItemFileRefKeys.byItem(itemId),
+    queryFn: () => listFileRefs(itemId),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+    retry: noRetryOn([403, 404]),
+    select: selectFileRefs,
+  } as const;
+}
+
 /**
  * «من مستنداتك» (aggregator_file_refs.md §4.6): the file refs of one
  * `agent_search` report, in `position` order (`orderFileRefs`); `data`
@@ -234,14 +265,23 @@ export function useAngleMaps(mapIds: readonly string[]) {
  */
 export function useWorkspaceItemFileRefs(itemId: string | undefined) {
   return useQuery<WorkspaceItemFileRefsResponse, Error, FileRefRow[]>({
-    queryKey: workspaceItemFileRefKeys.byItem(itemId ?? ""),
-    queryFn: () => listFileRefs(itemId as string),
+    ...fileRefsQuery(itemId ?? ""),
     enabled: !!itemId,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
-    retry: noRetryOn([403, 404]),
-    select: (data) => orderFileRefs(data.file_refs ?? []),
+  });
+}
+
+/**
+ * The file refs of several reports at once — the «افتح …» button's «من
+ * مستنداتك» group (sources_button_outputs.md §1; web
+ * hooks/use-workspace-item-file-refs.ts, same name). The same cache entries as
+ * `useWorkspaceItemFileRefs` (the report's own «من مستنداتك» and the button
+ * share one request), and the same no-refetch rules. Structurally shared: a
+ * stable value until a result changes.
+ */
+export function useWorkspaceItemsFileRefs(itemIds: readonly string[]): ItemsFileRefs {
+  return useQueries({
+    queries: itemIds.map((itemId) => fileRefsQuery(itemId)),
+    combine: combineFileRefs,
   });
 }
 

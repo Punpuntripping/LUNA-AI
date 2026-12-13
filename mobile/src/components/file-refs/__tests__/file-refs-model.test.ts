@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 import { appendReferencesForCopy, type FileRefRow } from "@contracts";
 
 import {
+  bodyCitesFiles,
   fileRefChipMetrics,
   fileRefListLine,
   fileRefRowFor,
@@ -125,5 +126,22 @@ describe("copy text (web AgentSearchViewer → appendReferencesForCopy)", () => 
 
   test("rows still loading ([]) drop every tag, as on the web", () => {
     assert.equal(appendReferencesForCopy("نص [F1·S7].", [], []), "نص.");
+  });
+});
+
+describe("bodyCitesFiles (web hasFileRefTag)", () => {
+  test("a file tag anywhere in the body; a library [n] or no bracket is not one", () => {
+    assert.equal(bodyCitesFiles("نص [F3·S7] آخر"), true);
+    assert.equal(bodyCitesFiles("انظر [F2]."), true);
+    assert.equal(bodyCitesFiles("أ [f-1-s07]"), true);
+    assert.equal(bodyCitesFiles("المادة 77 [3] و[4,17]"), false);
+    assert.equal(bodyCitesFiles("بلا أقواس"), false);
+    assert.equal(bodyCitesFiles(""), false);
+    assert.equal(bodyCitesFiles(null), false);
+    assert.equal(bodyCitesFiles(undefined), false);
+  });
+
+  test("stateless across calls (no global lastIndex)", () => {
+    for (let i = 0; i < 3; i++) assert.equal(bodyCitesFiles("[F3·S7]"), true);
   });
 });

@@ -30,7 +30,6 @@ import {
   citationPressableAt,
   citationsPressable,
   ocrNoticeLines,
-  openArtifactIds,
   referencedIdsOf,
 } from "./answer-extras";
 import { useChatRow } from "./ChatContext";
@@ -38,9 +37,10 @@ import { DeepSearchSummaryChip } from "./DeepSearchProgress";
 import { RetryButton } from "./FailedBubble";
 import { FollowUpLine } from "./follow-up/FollowUpLine";
 import { NextStepChips } from "./NextStepChips";
-import { OpenArtifactButton, viewableArtifacts } from "./OpenArtifactButton";
+import { OpenArtifactButton } from "./OpenArtifactButton";
 import { PlanCard } from "./PlanCard";
 import { QuoteRefSheet } from "./QuoteRefSheet";
+import { sourceButtonIds } from "./sources-model";
 import { TemplatesUsedLine } from "./TemplatesUsedLine";
 
 // M4 — an assistant answer: unframed full-width markdown (port of the web's
@@ -50,7 +50,8 @@ import { TemplatesUsedLine } from "./TemplatesUsedLine";
 // paused with `pause_reason = "extended_plan"`, as the «بحث شامل» plan card in
 // the same frame (a malformed card falls back to the row's text).
 // «افتح ال…» reopens the turn's agent output over the chat — and, like the
-// web, the earlier outputs the reply leans on (`referenced_item_ids`).
+// web, the earlier outputs the reply leans on (`referenced_item_ids`); outputs
+// only, «البحث الشامل» first, plus the files they cite (OpenArtifactButton).
 // OCR page-budget notices (`metadata.ocr_notices`) sit above the answer that
 // rests on them. A reply built from a prior report (`metadata.quote_refs`):
 // its `[n]` open the quote itself (QuoteRefSheet), and نسخ appends the quotes.
@@ -146,12 +147,15 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
     [settled, isQuestion, message.isFailed, isDemo, followUpQuestions, message.message_id],
   );
 
-  // The turn's own outputs, then the earlier ones the reply leans on.
+  // The button's cards: outputs only — «البحث الشامل» first, then the turn's
+  // own, then the earlier ones the reply leans on; none while the
+  // conversation's cards are still loading (`artifactInfo` null). `[n]` above
+  // keeps the turn's own, unfiltered ids (`citationTarget`).
   const referencedIds = referencedIdsOf(message.referenced_item_ids, liveReferenced);
   const openable = useMemo(
     () =>
       settled && !isQuestion && !message.isFailed
-        ? viewableArtifacts(openArtifactIds(message.artifact_ids, referencedIds), artifactInfo)
+        ? sourceButtonIds(message.artifact_ids, referencedIds, artifactInfo)
         : [],
     [settled, isQuestion, message.isFailed, message.artifact_ids, referencedIds, artifactInfo],
   );
@@ -209,8 +213,14 @@ export const AssistantBody = memo(function AssistantBody({ message, streamingCon
         )}
       </Pressable>
 
-      {openable.length > 0 ? (
-        <OpenArtifactButton messageId={message.message_id} ids={openable} info={artifactInfo} onOpen={openArtifact} />
+      {openable.length > 0 && artifactInfo ? (
+        <OpenArtifactButton
+          messageId={message.message_id}
+          conversationId={conversationId}
+          ids={openable}
+          info={artifactInfo}
+          onOpen={openArtifact}
+        />
       ) : null}
       {templates !== undefined ? <TemplatesUsedLine templates={templates} /> : null}
       {hasFollowUps ? <FollowUpLine disabled={running} onPress={() => openFollowUps(message.message_id)} /> : null}

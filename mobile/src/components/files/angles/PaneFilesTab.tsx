@@ -13,6 +13,9 @@ export interface PaneFilesTabProps {
   conversationId: string;
   /** The pane's file list («الملفات»). */
   children: ReactNode;
+  /** The view it opens on — «الخيوط» from the «افتح المصادر» list's row;
+   *  default «الملفات» (`DEFAULT_FILES_VIEW`). */
+  initialView?: FilesView;
 }
 
 /**
@@ -28,10 +31,10 @@ export interface PaneFilesTabProps {
  * never one inside the other. The web's «a highlighted file brings «الملفات»
  * forward» has no app counterpart (the app has no file highlight).
  */
-export function PaneFilesTab({ conversationId, children }: PaneFilesTabProps) {
+export function PaneFilesTab({ conversationId, children, initialView = DEFAULT_FILES_VIEW }: PaneFilesTabProps) {
   const { colours } = useTheme();
   const { maps: summaries } = useAngleMapSummaries(conversationId);
-  const [view, setView] = useState<FilesView>(DEFAULT_FILES_VIEW);
+  const [view, setView] = useState<FilesView>(initialView);
   const { maps, allFailed } = useStackedAngleMaps(summaries, view === "angles");
 
   if (summaries.length === 0) return <>{children}</>;

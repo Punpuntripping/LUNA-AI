@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 
 import { WI_PREVIEW_LEGACY_SUFFIX, type WorkspaceItem, type WorkspaceItemKind, type WorkspaceItemPreview } from "@contracts";
 
+import { workspaceHref, workspaceItemHref, workspaceOpenParams } from "../hrefs";
 import {
   attachmentView,
   ATTACHMENT_TEXTS,
@@ -92,7 +93,7 @@ describe("grouping (web WorkspaceList)", () => {
 describe("card labels (web WorkspaceCard)", () => {
   test("subtype wins, else kind label", () => {
     assert.equal(cardLabel(item("agent_writing", { metadata: { subtype: "memo" } })), "مذكرة");
-    assert.equal(cardLabel(item("agent_writing", { metadata: { subtype: "legal_synthesis" } })), "تحليل قانوني");
+    assert.equal(cardLabel(item("agent_writing", { metadata: { subtype: "legal_synthesis" } })), "بحث عميق");
     assert.equal(cardLabel(item("agent_search")), "بحث");
     assert.equal(cardLabel(item("attachment", { metadata: { subtype: "" } })), "مرفق");
   });
@@ -121,7 +122,7 @@ describe("card labels (web WorkspaceCard)", () => {
   test("«افتح ال…» names (web MessageBubble): subtype, else kind, else «المصدر» — never a raw key", () => {
     assert.equal(definiteArtifactName({ kind: "agent_writing", subtype: "memo" }), "المذكرة");
     assert.equal(definiteArtifactName({ kind: "agent_writing", subtype: "defense_brief" }), "المسودة");
-    assert.equal(definiteArtifactName({ kind: "agent_search", subtype: "legal_synthesis" }), "التحليل القانوني");
+    assert.equal(definiteArtifactName({ kind: "agent_search", subtype: "legal_synthesis" }), "البحث العميق");
     assert.equal(definiteArtifactName({ kind: "agent_writing", subtype: "brief_x" }), "المسودة");
     assert.equal(definiteArtifactName({ kind: "agent_search" }), "نتيجة البحث");
     assert.equal(definiteArtifactName({ kind: "mystery" }), "المصدر");
@@ -308,5 +309,26 @@ describe("partial read note (web AttachmentRenderer PartialReadNote)", () => {
     assert.equal(meta.ocr_pages, undefined);
     assert.deepEqual(meta.ocr_lost_ranges, [[2, 3]]);
     assert.deepEqual(partialReadLines(meta), ["تعذّر استخراج الصفحات 2–3"]);
+  });
+});
+
+describe("workspace hrefs («افتح المصادر» → «المخرجات»)", () => {
+  test("plain, on «الملفات», on «الخيوط», with a file on top", () => {
+    assert.equal(workspaceHref("c 1"), "/workspace/c%201");
+    assert.equal(workspaceHref("c1", { tab: "files" }), "/workspace/c1?tab=files");
+    assert.equal(workspaceHref("c1", { tab: "files", view: "angles" }), "/workspace/c1?tab=files&view=angles");
+    assert.equal(workspaceHref("c1", { tab: "files", item: "a/b" }), "/workspace/c1?tab=files&item=a%2Fb");
+    assert.equal(workspaceItemHref("i1"), "/workspace/item/i1");
+  });
+
+  test("the route reads back only what it knows", () => {
+    assert.deepEqual(workspaceOpenParams({ tab: "files", view: "angles", item: "i1" }), {
+      tab: "files",
+      view: "angles",
+      item: "i1",
+    });
+    assert.deepEqual(workspaceOpenParams({ tab: "items", view: "map", item: "" }), {});
+    assert.deepEqual(workspaceOpenParams({ tab: ["files"], item: ["i1"] }), {});
+    assert.deepEqual(workspaceOpenParams({}), {});
   });
 });

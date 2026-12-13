@@ -1,4 +1,5 @@
 import {
+  EXTENDED_SYNTHESIS_SUBTYPE,
   FOLLOW_UP_SHEET_FEATURE,
   parseFollowUpQuestions,
   parseNextSteps,
@@ -35,7 +36,7 @@ import {
   writeFinalAssistant,
   type ChatCacheAdapter,
 } from "./message-cache";
-import type { AutoOpenKind, ChatNotice, StreamStore } from "./stream-store";
+import type { AutoOpenKind, AutoOpenSignal, ChatNotice, StreamStore } from "./stream-store";
 
 // X3 — the send state machine (port of frontend/hooks/use-chat.ts runSend).
 // Pure: no React / React Native imports. The network (`openStream`) and the
@@ -64,6 +65,20 @@ export const RESUME_STALE_MS = 10_000;
 
 const ATTACHMENT_ONLY_CONTENT = "مرفق";
 const AUTO_OPEN_KINDS: ReadonlySet<WorkspaceItemKind> = new Set<WorkspaceItemKind>(["agent_search", "agent_writing"]);
+
+/**
+ * Which of a turn's cards a settled answer raises when it arrived by poll (the
+ * stream had dropped): the outputs, each request replacing the last — except
+ * that a «بحث شامل» merged answer, when there is one, is the only one (its
+ * reports never open; sources_button_outputs.md §3).
+ */
+export function settledAutoOpens<T extends { kind: WorkspaceItemKind | null; subtype?: string | null }>(
+  items: readonly T[],
+): T[] {
+  const outputs = items.filter((item) => item.kind !== null && AUTO_OPEN_KINDS.has(item.kind));
+  const merged = outputs.filter((item) => item.subtype === EXTENDED_SYNTHESIS_SUBTYPE);
+  return merged.length > 0 ? merged : outputs;
+}
 
 export type OpenStream = (
   conversationId: string,
@@ -201,11 +216,15 @@ interface SendCtx {
   templatesUsed: TemplateUsed[] | undefined;
   outcome: SendResult | null;
   /** «بحث شامل» run (`data.searches` seen on its progress). Its reports land one by
-   *  one as their searches end: the first raises the sheet, later ones only refresh
-   *  the list (the sheet never swaps under the reader); the merged answer
-   *  (subtype `extended_synthesis`) always does. Web use-chat, same rule. */
+   *  one as their searches end and are only filed into «المخرجات» — they never
+   *  raise the sheet; the merged answer (subtype `extended_synthesis`) does, as
+   *  before. A run that ends (`done`) with no merged answer raises its FIRST
+   *  report then (owner Q3). Web use-chat, same rule
+   *  (.claude/plans/sources_button_outputs.md §3). */
   shamil: boolean;
-  shamilReportOpened: boolean;
+  /** The first «بحث شامل» report to land — what `done` opens without a merged answer. */
+  shamilFirstReport: Omit<AutoOpenSignal, "seq"> | null;
+  shamilMerged: boolean;
 }
 
 interface RecoveryWatch {
@@ -522,6 +541,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         // parked, closed by this turn's search, newly asked).
         cache.invalidateFollowUps(conv);
         if (d.artifact_ids?.length) cache.invalidateWorkspace(conv);
+        // Owner Q3: a «بحث شامل» run that ended with no merged answer opens its first report now.
+        if (ctx.shamil && !ctx.shamilMerged && ctx.shamilFirstReport) store.requestAutoOpen(conv, ctx.shamilFirstReport);
         ctx.outcome = ctx.paused || !assistantId ? { status: "paused" } : { status: "done", assistantMessageId: assistantId };
         return true;
       }
@@ -553,12 +574,16 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       case "workspace_item_created": {
         cache.invalidateWorkspace(conv);
         const { item_id: itemId, kind } = ev.data;
-        const shamilReport = ctx.shamil && ev.data.subtype !== "extended_synthesis";
-        const laterShamilReport = shamilReport && ctx.shamilReportOpened;
-        if (shamilReport) ctx.shamilReportOpened = true;
-        if (itemId && kind && AUTO_OPEN_KINDS.has(kind) && !laterShamilReport) {
-          store.requestAutoOpen(conv, { itemId, kind: kind as AutoOpenKind, title: ev.data.title ?? "" });
+        if (!itemId || !kind || !AUTO_OPEN_KINDS.has(kind)) return false;
+        const signal = { itemId, kind: kind as AutoOpenKind, title: ev.data.title ?? "" };
+        const merged = ev.data.subtype === EXTENDED_SYNTHESIS_SUBTYPE;
+        if (ctx.shamil && !merged) {
+          // A «بحث شامل» report: filed, never raised — `done` may open the first.
+          ctx.shamilFirstReport ??= signal;
+          return false;
         }
+        if (merged) ctx.shamilMerged = true;
+        store.requestAutoOpen(conv, signal);
         return false;
       }
       case "workspace_item_updated":
@@ -717,7 +742,8 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
         templatesUsed: undefined,
         outcome: null,
         shamil: false,
-        shamilReportOpened: false,
+        shamilFirstReport: null,
+        shamilMerged: false,
       };
       active.set(conv, ctx);
       store.begin(conv, ctx.sendId);
@@ -830,14 +856,12 @@ export function createChatEngine(deps: ChatEngineDeps): ChatEngine {
       cache
         .lookupWorkspaceItems(conversationId, ids)
         .then((items) => {
-          for (const item of items) {
-            if (item.kind && AUTO_OPEN_KINDS.has(item.kind)) {
-              store.requestAutoOpen(conversationId, {
-                itemId: item.item_id,
-                kind: item.kind as AutoOpenKind,
-                title: item.title,
-              });
-            }
+          for (const item of settledAutoOpens(items)) {
+            store.requestAutoOpen(conversationId, {
+              itemId: item.item_id,
+              kind: item.kind as AutoOpenKind,
+              title: item.title,
+            });
           }
         })
         .catch(() => undefined);

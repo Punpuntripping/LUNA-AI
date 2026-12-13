@@ -12,7 +12,8 @@ export interface ChatRowActions {
   conversationId: string;
   isDemo: boolean;
   artifactKinds: ArtifactKinds;
-  artifactInfo: ArtifactInfoMap;
+  /** `null` while the conversation's cards are still loading. */
+  artifactInfo: ArtifactInfoMap | null;
   /** Paste a next-step prompt into the composer (never sends). */
   pasteIntoComposer: (text: string) => void;
   /** «تعديل» → «حفظ وإرسال»: a NEW send with the edited text. */

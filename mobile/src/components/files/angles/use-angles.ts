@@ -19,10 +19,14 @@ export interface AngleMapSummaries {
   isLoading: boolean;
 }
 
-/** The user's maps (`conversationId` omitted — /files) or one conversation's (the pane). */
-export function useAngleMapSummaries(conversationId?: string | null): AngleMapSummaries {
+/** The user's maps (`conversationId` omitted — /files) or one conversation's
+ *  (the pane, the «افتح المصادر» list). `enabled: false` asks nothing yet. */
+export function useAngleMapSummaries(
+  conversationId?: string | null,
+  options: { enabled?: boolean } = {},
+): AngleMapSummaries {
   const { angleMaps } = useFilesStatus();
-  const list = useAngleMapList(conversationId);
+  const list = useAngleMapList(conversationId, options);
   const maps = useMemo(() => (angleMaps ? (list.data?.maps ?? []) : []), [angleMaps, list.data]);
   return { maps, hasAngles: maps.length > 0, isLoading: angleMaps && list.isLoading };
 }

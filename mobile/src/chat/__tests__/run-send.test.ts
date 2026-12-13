@@ -9,7 +9,7 @@ import { FOLLOW_UP_SHEET_FEATURE, placeholderPollMs, type FollowUpQuestion } fro
 
 import { buildChatItems } from "../chat-items";
 import { chronological } from "../message-cache";
-import { MSG_SEND_FAILED, type FollowUpSink } from "../run-send";
+import { MSG_SEND_FAILED, settledAutoOpens, type FollowUpSink } from "../run-send";
 import { selectDeepSearchProgress, selectExtracting, selectRunningAgent } from "../stream-store";
 import { frame, harness, msg, tick } from "./helpers";
 
@@ -977,25 +977,92 @@ describe("auto-open", () => {
     assert.deepEqual(h.store.getState().autoOpen[C1], { itemId: "d1", kind: "agent_writing", title: "مذكرة", seq: 1 });
   });
 
-  test("«بحث شامل»: the first report opens, later ones never swap the sheet, the merged answer does", async () => {
+  test("«بحث شامل»: reports never open, the merged answer does — and `done` opens nothing more", async () => {
     const h = harness();
     const { promise } = await startSend(h);
     const s = h.streams[0];
     s.push(frame("message_start", START));
     s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 3, done: 0 } } }));
     s.push(frame("workspace_item_created", { item_id: "r2", kind: "agent_search", title: "تقرير 2", created_by: "agent" }));
-    await tick();
-    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "r2", "the first report to finish opens");
     s.push(frame("workspace_item_created", { item_id: "r1", kind: "agent_search", title: "تقرير 1", created_by: "agent" }));
     await tick();
-    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "r2", "a later report only joins the list");
+    assert.equal(h.store.getState().autoOpen[C1], undefined, "reports are only filed into «المخرجات»");
+    assert.equal(h.cache.count(`invalidate:workspace:${C1}`), 2, "…and the list still refreshes for each");
     s.push(frame("workspace_item_created", {
       item_id: "m1", kind: "agent_search", title: "جواب مدمج", created_by: "agent", subtype: "extended_synthesis",
     }));
     await tick();
-    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "m1", "the merged answer always opens");
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "m1", "the merged answer opens");
+    h.store.consumeAutoOpen(C1, "m1");
     s.push(frame("done", DONE));
     await promise;
+    assert.equal(h.store.getState().autoOpen[C1], undefined, "a merged run opens no report at done");
+  });
+
+  test("«بحث شامل» with no merged answer: its FIRST report opens at done (owner Q3)", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_progress", { stage: "searching", text: "", data: { searches: { total: 2, done: 0 } } }));
+    s.push(frame("workspace_item_created", { item_id: "r2", kind: "agent_search", title: "تقرير 2", created_by: "agent" }));
+    s.push(frame("workspace_item_created", { item_id: "r1", kind: "agent_search", title: "تقرير 1", created_by: "agent" }));
+    s.push(frame("token", { text: "نص" }));
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1], undefined, "nothing opens mid-run");
+    s.push(frame("done", { ...DONE, artifact_ids: ["r2", "r1"] }));
+    await promise;
+    assert.deepEqual(h.store.getState().autoOpen[C1], { itemId: "r2", kind: "agent_search", title: "تقرير 2", seq: 1 });
+  });
+
+  test("an ordinary deep search (no `data.searches`) still opens its report as it lands", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    const s = h.streams[0];
+    s.push(frame("message_start", START));
+    s.push(frame("agent_progress", { stage: "searching", text: "" }));
+    s.push(frame("workspace_item_created", {
+      item_id: "r1", kind: "agent_search", title: "تقرير", created_by: "agent", subtype: "legal_synthesis",
+    }));
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "r1");
+    s.push(frame("done", DONE));
+    await promise;
+  });
+
+  test("answered while detached: a merged answer is the only card the poll raises", async () => {
+    const h = harness();
+    const { promise } = await startSend(h);
+    h.streams[0].push(frame("message_start", START));
+    await tick();
+    h.streams[0].fail();
+    assert.equal((await promise).status, "detached");
+
+    // Server order: newest first — the merged answer, then its reports.
+    h.cache.workspace = [
+      { item_id: "m1", kind: "agent_search", title: "جواب مدمج", subtype: "extended_synthesis" },
+      { item_id: "r2", kind: "agent_search", title: "تقرير 2", subtype: "legal_synthesis" },
+      { item_id: "r1", kind: "agent_search", title: "تقرير 1", subtype: "legal_synthesis" },
+    ];
+    h.engine.noteMessagesPage(C1, {
+      messages: [msg({ message_id: "a1", role: "assistant", content: "تم", artifact_ids: ["r1", "r2", "m1"] })],
+      has_more: false,
+    });
+    await tick();
+    assert.equal(h.store.getState().autoOpen[C1]?.itemId, "m1");
+  });
+});
+
+describe("settledAutoOpens", () => {
+  test("the outputs; a merged answer alone when there is one; never notes / null kinds", () => {
+    const report = { item_id: "r", kind: "agent_search" as const, subtype: "legal_synthesis" };
+    const draft = { item_id: "d", kind: "agent_writing" as const };
+    const note = { item_id: "n", kind: "note" as const };
+    const odd = { item_id: "x", kind: null };
+    const merged = { item_id: "m", kind: "agent_search" as const, subtype: "extended_synthesis" };
+    assert.deepEqual(settledAutoOpens([report, note, draft, odd]), [report, draft]);
+    assert.deepEqual(settledAutoOpens([merged, report, note]), [merged]);
+    assert.deepEqual(settledAutoOpens([note, odd]), []);
   });
 });
 

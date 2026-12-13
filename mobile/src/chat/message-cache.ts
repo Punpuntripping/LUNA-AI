@@ -47,6 +47,8 @@ export interface WorkspaceItemRef {
   /** May be null on a malformed row — never trusted blindly. */
   kind: WorkspaceItemKind | null;
   title: string;
+  /** `metadata.subtype` («بحث شامل»'s merged answer = `extended_synthesis`). */
+  subtype?: string | null;
 }
 
 /** A conversation with no messages (also: a just-created one, see useCreateConversation). */

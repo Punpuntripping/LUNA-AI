@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import type { Message, WorkspaceItemKind } from "@contracts";
 
 import { listConversationWorkspace } from "@/api/workspace";
+import { bodyCitesFiles } from "@/components/file-refs/file-refs-model";
 
 import { workspaceKeys } from "./keys";
 
@@ -22,6 +23,9 @@ export interface ArtifactInfo {
   title: string;
   /** `wi_seq` — the «WI-3» alias the reply text itself may cite (web `artifactLookup`). */
   wiSeq: number | null;
+  /** A report whose body cites the user's files (`[F3·S7]`) — only these are
+   *  asked for their file refs by the button's «من مستنداتك» (web `hasFileRefs`). */
+  citesFiles: boolean;
 }
 export type ArtifactInfoMap = ReadonlyMap<string, ArtifactInfo>;
 
@@ -29,12 +33,15 @@ export function useArtifactKinds(conversationId: string | undefined, enabled: bo
   const info = useArtifactInfo(conversationId, enabled);
   return useMemo(() => {
     const map = new Map<string, WorkspaceItemKind>();
-    for (const [id, entry] of info) map.set(id, entry.kind);
+    for (const [id, entry] of info ?? []) map.set(id, entry.kind);
     return map;
   }, [info]);
 }
 
-export function useArtifactInfo(conversationId: string | undefined, enabled: boolean): ArtifactInfoMap {
+/** `null` until the list has loaded (or while it is not asked for): the
+ *  «افتح …» button holds back until then (`orderSourceIds`), so its count never
+ *  jumps from 2 to 1 when a card turns out not to be an output. */
+export function useArtifactInfo(conversationId: string | undefined, enabled: boolean): ArtifactInfoMap | null {
   const { data } = useQuery({
     queryKey: workspaceKeys.byConversation(conversationId ?? ""),
     queryFn: () => listConversationWorkspace(conversationId as string),
@@ -42,6 +49,7 @@ export function useArtifactInfo(conversationId: string | undefined, enabled: boo
     staleTime: 30_000,
   });
   return useMemo(() => {
+    if (!data) return null;
     const map = new Map<string, ArtifactInfo>();
     for (const item of data?.items ?? []) {
       if (!item.kind) continue;
@@ -51,6 +59,7 @@ export function useArtifactInfo(conversationId: string | undefined, enabled: boo
         subtype: typeof subtype === "string" ? subtype : undefined,
         title: item.title,
         wiSeq: item.wi_seq ?? null,
+        citesFiles: item.kind === "agent_search" && bodyCitesFiles(item.content_md),
       });
     }
     return map;

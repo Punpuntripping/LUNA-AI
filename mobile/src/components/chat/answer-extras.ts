@@ -56,21 +56,6 @@ export function citationLabel(n: number, quoteRefs: readonly QuoteRef[]): string
   return quoteRefs.some((r) => r.n === n) ? `عرض المرجع رقم ${n}` : `فتح المرجع رقم ${n}`;
 }
 
-/**
- * The cards «افتح …» opens under a reply (web MessageBubble `openIds`): this
- * turn's own outputs, then the earlier ones the reply leans on
- * (`referenced_item_ids` — a reply built from a prior report gets the same
- * green button, owner 2026-11-03), without repeats.
- */
-export function openArtifactIds(
-  artifactIds: readonly string[] | null | undefined,
-  referencedIds: readonly string[] | null | undefined,
-): string[] {
-  const own = artifactIds ?? [];
-  const referencedOnly = (referencedIds ?? []).filter((id) => !own.includes(id));
-  return [...own, ...referencedOnly];
-}
-
 /** Which referenced ids a reply carries (web MessageList): the persisted
  *  column when it has any, else the live `referenced_existing_item` events. */
 export function referencedIdsOf(persisted: readonly string[] | null | undefined, live: readonly string[] | null): readonly string[] | null {

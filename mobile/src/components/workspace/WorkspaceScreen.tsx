@@ -1,6 +1,6 @@
 import { FlashList } from "@shopify/flash-list";
 import { router } from "expo-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -22,7 +22,7 @@ import { useFilesStatus } from "@/files/use-files";
 import { showToast } from "@/stores/toast";
 import { useTheme } from "@/theme/ThemeProvider";
 
-import { workspaceItemHref } from "./hrefs";
+import { workspaceItemHref, type WorkspaceOpen } from "./hrefs";
 import { useConversationWorkspace, useCreateWorkspaceItem } from "./use-workspace";
 import { WorkspaceCard } from "./WorkspaceCard";
 import {
@@ -57,8 +57,12 @@ type Row =
  * kept while an item is open on top (coming back from a file keeps «الملفات»).
  * «إضافة عنصر» stays on «العناصر»: the web's «إضافة ملف» options (رفع ملف ·
  * ربط من مستندات القضية) have no app counterpart. Off: none of this renders.
+ *
+ * `open` (the «افتح المصادر» list under an answer, `workspaceHref`): start on
+ * «الملفات», on its «الخيوط» view, and/or push one file on top once — back
+ * from it lands on «الملفات», like the web pane's file view.
  */
-export function WorkspaceScreen({ conversationId }: { conversationId: string }) {
+export function WorkspaceScreen({ conversationId, open }: { conversationId: string; open?: WorkspaceOpen }) {
   const { colours, radius } = useTheme();
   const insets = useSafeAreaInsets();
   const list = useConversationWorkspace(conversationId);
@@ -67,8 +71,17 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
   const create = useCreateWorkspaceItem(conversationId);
   // On for THIS user only; loading or a failed status call keeps the screen as it was.
   const { enabled: filesOn, pinnedTexts: pinnedInFiles } = useFilesStatus();
-  const [tab, setTab] = useState<PaneTab>("items");
+  const [tab, setTab] = useState<PaneTab>(open?.tab === "files" ? "files" : "items");
   const onFilesTab = filesOn && tab === "files";
+
+  // The file the list asked for, opened once on top of this screen.
+  const openFile = open?.item;
+  const openedFile = useRef(false);
+  useEffect(() => {
+    if (!openFile || openedFile.current) return;
+    openedFile.current = true;
+    router.push(workspaceItemHref(openFile));
+  }, [openFile]);
 
   const [showHidden, setShowHidden] = useState(false);
   const [collapsed, setCollapsed] = useState<ReadonlySet<WorkspaceItemKind>>(new Set());
@@ -184,7 +197,7 @@ export function WorkspaceScreen({ conversationId }: { conversationId: string }) 
   let content;
   if (onFilesTab && !(list.isError && all.length === 0)) {
     content = (
-      <PaneFilesTab conversationId={conversationId}>
+      <PaneFilesTab conversationId={conversationId} initialView={open?.view === "angles" ? "angles" : undefined}>
         <PaneFileList
           conversationId={conversationId}
           items={list.data ? split.fileItems : undefined}

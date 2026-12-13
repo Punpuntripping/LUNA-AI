@@ -48,7 +48,15 @@ export function createQueryCacheAdapter(qc: QueryClient): ChatCacheAdapter {
       const wanted = new Set(itemIds);
       return res.items
         .filter((item) => wanted.has(item.item_id))
-        .map((item) => ({ item_id: item.item_id, kind: item.kind ?? null, title: item.title ?? "" }));
+        .map((item) => {
+          const subtype = (item.metadata as { subtype?: unknown } | undefined)?.subtype;
+          return {
+            item_id: item.item_id,
+            kind: item.kind ?? null,
+            title: item.title ?? "",
+            subtype: typeof subtype === "string" ? subtype : null,
+          };
+        });
     },
     invalidateFollowUps: (id) => {
       void qc.invalidateQueries({ queryKey: followUpKeys.list(id), exact: true });

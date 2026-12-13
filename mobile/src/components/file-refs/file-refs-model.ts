@@ -1,5 +1,6 @@
 import {
   canonicalFileRef,
+  FILE_REF_TAG_RE,
   FILE_REFS_AR,
   findFileRefTags,
   formatSectionPages,
@@ -11,6 +12,19 @@ import { typeVariants } from "@/theme/typography";
 // «من مستنداتك» view rules — pure (no RN), unit-tested under node. Ported from
 // the web's AgentSearchViewer.tsx / FileRefList.tsx / FileRefSectionDialog.tsx
 // (aggregator_file_refs.md §4.6); the copy is `FILE_REFS_AR` (@contracts).
+
+/** Non-global twin of FILE_REF_TAG_RE: `.test()` keeps no `lastIndex` between calls. */
+const FILE_REF_TAG_ONCE_RE = new RegExp(FILE_REF_TAG_RE.source, "i");
+
+/**
+ * Does this report body cite one of the user's files (`[F3·S7]` / `[F2]`)?
+ * The backend writes the `/file-refs` rows FROM these tags, so a body without
+ * one has none and is never asked (web lib/source-menu.ts `hasFileRefTag`).
+ */
+export function bodyCitesFiles(body: string | null | undefined): boolean {
+  if (!body || !body.includes("[")) return false;
+  return FILE_REF_TAG_ONCE_RE.test(body);
+}
 
 /** A ref's lookup key: canonical when it parses, else as written. */
 export function fileRefKey(ref: string): string {

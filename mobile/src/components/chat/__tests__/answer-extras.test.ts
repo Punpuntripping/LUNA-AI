@@ -11,7 +11,6 @@ import {
   citationPressableAt,
   citationsPressable,
   ocrNoticeLines,
-  openArtifactIds,
   referencedIdsOf,
 } from "../answer-extras";
 
@@ -73,14 +72,9 @@ describe("citationPress", () => {
   });
 });
 
-describe("openArtifactIds (web MessageBubble openIds)", () => {
-  test("own outputs first, then referenced ones not already there", () => {
-    assert.deepEqual(openArtifactIds(["a", "b"], ["b", "c"]), ["a", "b", "c"]);
-    assert.deepEqual(openArtifactIds(null, ["c"]), ["c"]);
-    assert.deepEqual(openArtifactIds(["a"], undefined), ["a"]);
-    assert.deepEqual(openArtifactIds(undefined, null), []);
-  });
-
+// The «افتح …» order itself (own, then referenced, outputs only) is
+// `sourceButtonIds` — sources-model.test.ts.
+describe("referencedIdsOf (web MessageList)", () => {
   test("referenced ids: the persisted column when it has any, else the live events", () => {
     assert.deepEqual(referencedIdsOf(["x"], ["y"]), ["x"]);
     assert.deepEqual(referencedIdsOf([], ["y"]), ["y"]);
