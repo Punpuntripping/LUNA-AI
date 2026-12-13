@@ -603,6 +603,14 @@ class Settings(BaseSettings):
     # needs the redeploy Railway does on every variable edit anyway.
     OFFICIAL_PRINCIPLES_ENABLED: bool = False
 
+    # ── Court points in case search — agents/deep_search_v4/case_search/court_points.py
+    # When the case expander names the matter's court families, rulings of those
+    # families get points added to their similarity score before the cut to the
+    # reranker's window. On by default; set the variable to false to turn it off
+    # (the expander still names the courts, the search ignores them). Env var
+    # name == field name (no validation_alias).
+    CASE_COURT_POINTS_ENABLED: bool = True
+
     # ── Helper frame — .claude/plans/helper_frame.md ────────────────────────
     # Off: OCR, the attachment summary, the pre-router memory hook and the
     # memory agent run exactly as before (inline awaits + memory_task). On: they

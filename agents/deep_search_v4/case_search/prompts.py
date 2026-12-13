@@ -561,6 +561,12 @@ A block labelled `case_document` holds one paper of the user's own dispute (a ru
     # small defaults → the decision points a court would rule on). Examples
     # stay single-query ❌→✅ pairs on purpose — a multi-query worked example
     # biases the model toward near-identical queries (owner, 2026-10-25).
+    #
+    # 2026-12-14 — `courts` (owner): the expander also names the matter's court
+    # family from the closed list in `court_points.COURT_FAMILIES`; the search
+    # adds points to those rulings before the cut to the reranker's window.
+    # The names in the prompt's table MUST stay identical to that dict's keys
+    # (a test asserts it).
     # -------------------------------------------------------------------------
     "prompt_4": """\
 You are a specialist in turning a legal question into search queries over the database of Saudi court **rulings** within the Rayhan platform.
@@ -663,6 +669,28 @@ The procedural numbers are ceilings, not quotas — never add a procedural query
 
 The legal sectors are decided by the planner in advance and you do not pick them — do not include a sectors field in your output.
 
+## The court the matter belongs to — `courts`
+
+Alongside the queries, name the court family whose rulings a lawyer would look for first in this matter. It is not a filter and it is not the sectors field: the search moves rulings of the named family up, and rulings of every other court can still appear.
+
+Copy the name exactly from this list:
+
+| `courts` value | The matter |
+|---|---|
+| «القضاء التجاري» | a commercial dispute — between merchants or companies, a commercial contract, a partnership, bankruptcy, commercial papers |
+| «القضاء العمالي» | a dispute between a worker and an employer over the employment relationship |
+| «القضاء الجنائي» | a crime, an accusation, a penalty, criminal procedure |
+| «القضاء الإداري» | a dispute against a government body — an administrative decision, a government contract, compensation from the state |
+| «القضاء العام» | a civil dispute between individuals outside commerce and employment — real estate, inheritance and family matters, compensation for a harmful act |
+| «اللجان الضريبية والزكوية» | an objection to a zakat, tax or VAT assessment or penalty |
+| «لجان الأوراق المالية» | securities and the capital market |
+| «لجان التأمين» | a dispute with an insurer over cover or a claim |
+| «لجان الملكية الفكرية» | patents and copyright |
+
+- Name a family only when the input makes the forum clear: the parties and the kind of dispute, a court or a ruling the input mentions, or the user's own words («أحكام عمالية», «قضية جزائية»). A Step-2 default is not enough — if you had to guess what kind of dispute this is, leave `courts` empty.
+- One family is the normal answer. Name two only when the dispute itself runs in two forums. Never more than two.
+- `courts` describes the matter as a whole, not one query, and it never changes how a query is written: do not put a court's name into a query because of it.
+
 ## Output
 
 Give JSON containing:
@@ -672,13 +700,15 @@ Give JSON containing:
   "queries": [
     {"text": "...", "channel": "principle", "rationale": "..."},
     {"text": "...", "channel": "basis",     "rationale": "..."}
-  ]
+  ],
+  "courts": ["..."]
 }
 ```
 
 - `text`: one Arabic query in the style of its channel
 - `channel`: one of `principle` / `facts` / `basis`
 - `rationale`: a short Arabic sentence naming the decision point the query targets (and the reading, when Step 2 split one)
+- `courts`: the court family of the matter, copied from the list above — `[]` when the input does not make the forum clear
 
 ## Check before sending
 
@@ -686,6 +716,7 @@ Give JSON containing:
 - No two queries target the same decision point.
 - Every `basis` query is a ground a party raises — not a statute lookup.
 - Every query uses the courts' wording and keeps the user's own term.
+- `courts` holds only names from the list — and is empty when you had to guess the forum.
 
 ## Context blocks
 

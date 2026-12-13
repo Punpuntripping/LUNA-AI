@@ -10,7 +10,7 @@ No retry, no local aggregator. The shared deep_search_v3/aggregator/ handles syn
 
 Models:
 - ExpanderOutput: legacy LLM query expansion result (flat list of strings)
-- ExpanderOutputV2: sectioned — typed queries (channel-tagged)
+- ExpanderOutputV2: sectioned — typed queries (channel-tagged) + court families
 - TypedQuery: one channel-tagged Arabic query
 - CaseKeep / CaseRerankerClassification: per-query LLM reranker output (keep-only)
 - RerankedCaseResult: assembled kept case (code, not LLM)
@@ -33,6 +33,8 @@ from supabase import Client as SupabaseClient
 
 from agents.deep_search_v4.shared import DEFAULT_SEARCH_CONCURRENCY
 from agents.deep_search_v4.shared.context import ContextBlock
+
+from .court_points import clean_courts
 
 CaseChannel = Literal["principle", "facts", "basis"]
 CHANNEL_NAMES: tuple[str, ...] = ("principle", "facts", "basis")
@@ -92,13 +94,18 @@ class TypedQuery(BaseModel):
 
 
 class ExpanderOutputV2(BaseModel):
-    """Sectioned output (prompt_3+). Structural: typed queries only.
+    """Sectioned output (prompt_3+): typed queries, plus the matter's court families.
 
     The legacy `ExpanderOutput.queries: list[str]` is replaced by
     `queries: list[TypedQuery]` so each query carries its channel routing tag.
 
     Sectors are decided by the planner upstream and applied at search time
     via ``LoopState.sectors_override`` — the LLM no longer picks them.
+
+    ``courts`` is NOT a filter: the search adds points to rulings of the named
+    families before the cut to the reranker's window (``court_points.py``).
+    Empty — the default, and what a failed expander falls back to — leaves the
+    search exactly as it is without the field.
     """
 
     queries: list[TypedQuery] = Field(
@@ -126,6 +133,28 @@ class ExpanderOutputV2(BaseModel):
             except (_json.JSONDecodeError, TypeError):
                 pass
         return v
+
+    courts: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The court families this matter belongs to, copied exactly from the "
+            "list in the instructions — at most two; empty when the input does "
+            "not make the forum clear"
+        ),
+    )
+
+    @field_validator("courts", mode="before")
+    @classmethod
+    def _clean_courts(cls, v):
+        # Lenient on purpose: an unknown name, a bare string or a
+        # JSON-stringified list is cleaned, never a validation error — a wrong
+        # court must not cost the run its queries.
+        if isinstance(v, str) and v.strip().startswith("["):
+            try:
+                v = _json.loads(v)
+            except (_json.JSONDecodeError, TypeError):
+                pass
+        return clean_courts(v)
 
 
 # -- Case-local reranker models (bespoke — no shared-schema field leakage) -----

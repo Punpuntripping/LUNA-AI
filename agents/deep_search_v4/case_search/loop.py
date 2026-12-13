@@ -78,6 +78,7 @@ from .unfold_reranker import (
     format_bucket_for_reranker,
     format_candidate_for_reranker,
 )
+from .court_points import apply_court_points, court_points_enabled
 from .expander import EXPANDER_LIMITS, create_expander_agent, get_expander_model_id as _get_expander_model_id
 from .fusion import assemble_buckets, rrf_fuse, wrap_as_fused
 from .logger import (
@@ -671,9 +672,10 @@ class SectionedExpanderNode(BaseNode[LoopState, CaseSearchDeps, CaseSearchResult
             })
 
             logger.info(
-                "SectionedExpanderNode: %d queries, by_channel=%s",
+                "SectionedExpanderNode: %d queries, by_channel=%s, courts=%s",
                 len(output.queries),
                 by_channel,
+                output.courts,
             )
 
             if ctx.deps._log_id:
@@ -820,6 +822,32 @@ class SectionedSearchNode(BaseNode[LoopState, CaseSearchDeps, CaseSearchResult])
             # whole node and lose the sub-queries that DID succeed.
             outcomes: list[CaseSearchOutcome] = await asyncio.gather(*tasks)
 
+            # Court points (court_points.py). When the expander named the
+            # matter's court families, each sub-query's rulings are re-ordered
+            # by score + points HERE — before the channel merge, fusion and the
+            # reranker's window read their order. The corpus holds ~26
+            # commercial rulings per criminal one, so similarity alone fills
+            # the window with the wrong court. Raw scores and the telemetry
+            # below stay what the database returned. No family named (or the
+            # flag off) ⇒ nothing moves.
+            courts: list[str] = (
+                list(getattr(output, "courts", None) or [])
+                if court_points_enabled() else []
+            )
+            court_promoted = 0
+            if courts:
+                for o in outcomes:
+                    o.candidates, moved = apply_court_points(
+                        o.candidates, courts,
+                        top_n=SectionedRerankerNode._TOP_N_PER_QUERY,
+                    )
+                    court_promoted += moved
+                logger.info(
+                    "SectionedSearchNode: court points for %s moved %d rulings "
+                    "into the reranker windows of %d sub-queries",
+                    courts, court_promoted, len(outcomes),
+                )
+
             per_query_candidates: list[list[ChannelCandidate]] = [
                 o.candidates for o in outcomes
             ]
@@ -860,6 +888,10 @@ class SectionedSearchNode(BaseNode[LoopState, CaseSearchDeps, CaseSearchResult])
                 topic_rows_kept=sum(o.topic_rows_kept for o in outcomes),
                 candidates_total=sum(o.count for o in outcomes),
             )
+            if courts:
+                _stamp_span(
+                    _search_span, courts=courts, court_promoted=court_promoted,
+                )
             # Official-principle side-call (principle channel, flag on). Stamped
             # only when it ran, so a run without it carries the same attrs as
             # before. A dead side-call is NOT a failed sub-query — the rulings
