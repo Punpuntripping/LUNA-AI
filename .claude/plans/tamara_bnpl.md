@@ -51,6 +51,36 @@ Tamara merchant account accepted (merchant P4949990, live keys from partners.tam
    `https://api.rayhanai.com/api/v1/payments/webhook/tamara`.
 5. Check the webhook path is not challenged at the Cloudflare edge (like /webhook/moyasar).
 
+## Go-live = Tamara's sandbox UAT first (their email, 2026-12-13)
+
+Live online checkout stays OFF ("Merchant is not found" on live `POST /checkout`)
+until Tamara's integration engineer approves sandbox testing. Sandbox values live in
+the repo-root `.env` as `TAMARA_SANDBOX_*` (notification token + public key; the
+sandbox API TOKEN is still missing). Sandbox portal: partners-sandbox.tamara.co
+(login set via Tamara's activation email).
+
+Checklist (docs.tamara.co/docs/online-go-live-testing-checklist) vs this build:
+
+| Item | Status |
+|---|---|
+| Pre-check, greyed out when ineligible | ✅ checked at click (eligibility needs the phone, which we never hold); a `false` greys the button for that number |
+| Logo + label at the payment option | ✅ official Arabic gradient badge (brand assets v2), 32px, + «دفعات شهرية. متوافقة مع الشريعة الإسلامية.» |
+| Promo widgets (product/cart) | ⏳ optional (custom widgets allowed) — not built; pricing cards could say "or pay in N payments with Tamara" once the account's plans are known |
+| Checkout language = site | ✅ `ar_SA` |
+| Success / cancel / failure redirects | ✅ all three return to `/pay/callback?provider=tamara`; test the Declined number 536422337 |
+| Approved webhook → authorise | ✅ (`_settle`; auto-authorisation also handled) |
+| Capture | ✅ full capture right after authorisation (digital, delivered at once) |
+| Cancel API | N/A — we capture immediately (Tamara: "not applicable if auto-capture"); say so to the engineer |
+| Refund (full + partial) | ✅ simplified refund, explicit amount; Tamara only, never a wallet |
+| Customer communication names Tamara | ✅ receipt «طريقة الدفع: تمارا — الدفع بالتقسيط» (receipt SMTP itself is still down) |
+| `order_reference_id` never reused | ✅ = our payment_id, a fresh row per attempt |
+| discount field | N/A for coupons (yearly takes none); try the New Year offer as `discount` in sandbox |
+
+Sandbox test numbers: eligibility true 966501234567, false 966504591298; checkout
+success = any random 5X (not 52…, not 511111111 / 512345678 / 500000000); declined =
+536422337; OTP = the 4 digits shown on screen; Nafath = "Regenerate ID No."; 3DS
+password `Checkout1!`.
+
 ## Open owner decisions
 
 - Refund fee on a 7-day (non-offer) Tamara refund: today the flat 3.40 SAR

@@ -126,12 +126,23 @@ def _row(label: str, value: str, *, strong: bool = False) -> str:
     )
 
 
+# Tamara (246, .claude/plans/tamara_bnpl.md): its go-live checklist wants the
+# customer's communication to name Tamara as the payment method. A card
+# receipt carries no method line, as before.
+TAMARA_METHOD_AR = "تمارا — الدفع بالتقسيط"
+
+
+def _method_row(provider: Optional[str]) -> str:
+    return _row("طريقة الدفع", TAMARA_METHOD_AR) if provider == "tamara" else ""
+
+
 def render_payment_receipt(
     *,
     receipt_no: Optional[int],
     customer_name: str,
     amount_sar: Any,
     paid_at: datetime,
+    provider: Optional[str] = None,
 ) -> tuple[str, str]:
     """→ ``(subject, html)`` for the purchase receipt. NO tax language."""
     subject = f"إيصال دفع من ريحان — {_receipt_no_display(receipt_no)}"
@@ -140,6 +151,7 @@ def render_payment_receipt(
         + _row("تاريخ الإيصال", _ar_date(paid_at))
         + _row("اسم العميل", customer_name)
         + _row("البيان", STATEMENT_AR)
+        + _method_row(provider)
         + _row("المبلغ الإجمالي", f"{_ar_amount(amount_sar)} ريال سعودي", strong=True)
     )
     return subject, _shell("إيصال دفع", inner)
@@ -151,22 +163,30 @@ def render_refund_receipt(
     customer_name: str,
     refunded_amount_sar: Any,
     refunded_at: datetime,
+    provider: Optional[str] = None,
 ) -> tuple[str, str]:
     """→ ``(subject, html)`` for the refund receipt. NO tax language."""
+    # A Tamara refund goes back through Tamara, never to a card of ours: it
+    # comes off the customer's remaining payments / returns what they paid.
+    arrives = (
+        "تُعيد تمارا المبلغ إليك وفق خطة الدفع لديها."
+        if provider == "tamara"
+        else "يصل المبلغ خلال أيام العمل المعتادة حسب البنك المُصدر."
+    )
     subject = f"إيصال استرداد من ريحان — {_receipt_no_display(receipt_no)}"
     inner = (
         _row("رقم الإيصال الأصلي", _receipt_no_display(receipt_no))
         + _row("تاريخ الاسترداد", _ar_date(refunded_at))
         + _row("اسم العميل", customer_name)
         + _row("البيان", f"استرداد — {STATEMENT_AR}")
+        + _method_row(provider)
         + _row(
             "المبلغ المسترد",
             f"{_ar_amount(refunded_amount_sar)} ريال سعودي",
             strong=True,
         )
         + '<div style="font-size:12px;color:#8A8378;padding-top:10px;">'
-        "أُلغي الاشتراك المرتبط بهذه العملية. يصل المبلغ خلال أيام العمل "
-        "المعتادة حسب البنك المُصدر.</div>"
+        f"أُلغي الاشتراك المرتبط بهذه العملية. {arrives}</div>"
     )
     return subject, _shell("إيصال استرداد", inner)
 
@@ -305,6 +325,7 @@ async def _send(
                 customer_name=name,
                 refunded_amount_sar=payment_row.get("refunded_amount_sar"),
                 refunded_at=now,
+                provider=payment_row.get("provider"),
             )
         else:
             subject, html = render_payment_receipt(
@@ -312,6 +333,7 @@ async def _send(
                 customer_name=name,
                 amount_sar=payment_row.get("amount_sar"),
                 paid_at=now,
+                provider=payment_row.get("provider"),
             )
 
         await run_db(_smtp_send_sync, recipient["email"], subject, html)

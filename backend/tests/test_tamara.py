@@ -621,3 +621,31 @@ def test_history_lists_tamara_purchases(monkeypatch):
     rows = run(ps.list_history(db, USER))
     mine = [r for r in rows if r["payment_id"] == quote["payment_id"]]
     assert mine and mine[0]["provider"] == "tamara" and mine[0]["refundable"] is True
+
+
+# ─────────────── receipts name Tamara (go-live checklist: "Post-Order") ───────
+
+
+def test_receipts_name_tamara_as_the_payment_method():
+    from datetime import datetime, timezone
+    from backend.app.services.receipt_service import (
+        TAMARA_METHOD_AR, render_payment_receipt, render_refund_receipt,
+    )
+    at = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    _, paid = render_payment_receipt(
+        receipt_no=9, customer_name="x", amount_sar="790.90", paid_at=at, provider="tamara"
+    )
+    _, refund = render_refund_receipt(
+        receipt_no=9, customer_name="x", refunded_amount_sar="790.90",
+        refunded_at=at, provider="tamara",
+    )
+    assert TAMARA_METHOD_AR in paid and TAMARA_METHOD_AR in refund
+    assert "تمارا" in refund and "البنك المُصدر" not in refund
+    # A card receipt is unchanged: no method line.
+    _, card = render_payment_receipt(
+        receipt_no=9, customer_name="x", amount_sar="790.90", paid_at=at, provider="moyasar"
+    )
+    assert TAMARA_METHOD_AR not in card and "طريقة الدفع" not in card
+    for blob in (paid, refund):
+        for token in ("ضريب", "فاتورة", "VAT"):
+            assert token not in blob

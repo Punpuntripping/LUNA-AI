@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTamaraCheckout } from "@/hooks/use-payments";
@@ -18,16 +19,27 @@ function isTamaraCheckoutUrl(raw: string): boolean {
   }
 }
 
+/** Arabic-Indic → Latin digits, spaces / dashes / brackets / + dropped. */
+function digitsOf(raw: string): string {
+  return (
+    raw
+      // A parser that must ACCEPT Arabic-Indic input (a phone typed on an
+      // Arabic keyboard) — nothing here is rendered.
+      // eslint-disable-next-line no-restricted-syntax
+      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+      .replace(/[\s\-()+]/g, "")
+  );
+}
+
 /** A Saudi mobile as typed: 05XXXXXXXX (Arabic-Indic digits allowed). The
  *  server re-checks and normalizes; this only spares a round trip. */
 function looksLikeSaudiMobile(raw: string): boolean {
-  const digits = raw
-    // A parser that must ACCEPT Arabic-Indic input (a phone typed on an Arabic
-    // keyboard) — nothing here is rendered.
-    // eslint-disable-next-line no-restricted-syntax
-    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-    .replace(/[\s\-()+]/g, "");
-  return /^(?:00966|966|0)?5\d{8}$/.test(digits);
+  return /^(?:00966|966|0)?5\d{8}$/.test(digitsOf(raw));
+}
+
+/** The same number however it was typed (05…, 5…, +966…) → one key. */
+function phoneKey(raw: string): string {
+  return digitsOf(raw).replace(/^(?:00966|966|0)/, "");
 }
 
 /**
@@ -49,9 +61,15 @@ export function TamaraOption({
 }) {
   const [phone, setPhone] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  // Tamara's pre-check said no for this number: the button stays greyed out
+  // until the number changes (go-live checklist — "greyed-out for ineligible
+  // customers"). The card form above is untouched.
+  const [ineligiblePhone, setIneligiblePhone] = useState<string | null>(null);
   const tamara = useTamaraCheckout();
+  const ineligible = ineligiblePhone !== null && ineligiblePhone === phoneKey(phone);
 
   const submit = () => {
+    if (ineligible) return;
     setLocalError(null);
     if (!looksLikeSaudiMobile(phone)) {
       setLocalError("أدخل رقم جوال سعودي صحيح يبدأ بـ 05");
@@ -70,27 +88,45 @@ export function TamaraOption({
           }
           window.location.assign(res.checkout_url);
         },
+        onError: (err) => {
+          if (err.code === "PAYMENT_TAMARA_NOT_ELIGIBLE") setIneligiblePhone(phoneKey(phone));
+        },
       },
     );
   };
 
   // Still "pending" after success while the browser navigates away.
   const busy = tamara.isPending || tamara.isSuccess;
-  const error =
-    localError ||
-    (tamara.isError
-      ? tamara.error?.message || "تعذّر فتح صفحة تمارا الآن، حاول مجدداً أو ادفع بالبطاقة"
-      : null);
+  const error = ineligible
+    ? null
+    : localError ||
+      (tamara.isError && tamara.error?.code !== "PAYMENT_TAMARA_NOT_ELIGIBLE"
+        ? tamara.error?.message || "تعذّر فتح صفحة تمارا الآن، حاول مجدداً أو ادفع بالبطاقة"
+        : null);
 
   return (
     <section
       className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5"
       data-testid="tamara-option"
     >
-      <div className="flex flex-col gap-1">
-        <h2 className="text-base font-bold text-foreground">
-          أو قسّم المبلغ على دفعات مع تمارا
-        </h2>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-bold text-foreground">
+            أو قسّم المبلغ على دفعات مع تمارا
+          </h2>
+          {/* Tamara's official Arabic badge, 32px high, unaltered (KSA widget
+              guidelines §1.5.1 — brand assets v2). */}
+          <Image
+            src="/payments/tamara-badge-ar.png"
+            alt="تمارا"
+            width={99}
+            height={32}
+            className="h-8 w-auto shrink-0"
+          />
+        </div>
+        <p className="text-sm font-medium text-foreground">
+          دفعات شهرية. متوافقة مع الشريعة الإسلامية.
+        </p>
         <p className="text-sm leading-relaxed text-muted-foreground">
           تختار خطة الدفع وتكمل العملية في صفحة تمارا، ثم تعود إلى ريحان ويُفعَّل
           اشتراكك السنوي فور اعتماد الطلب. هذا الاشتراك لا يتجدد تلقائياً.
@@ -124,6 +160,12 @@ export function TamaraOption({
         </p>
       </div>
 
+      {ineligible && (
+        <p className="text-sm text-muted-foreground" data-testid="tamara-ineligible">
+          الدفع عبر تمارا غير متاح لهذا الرقم حالياً. يمكنك الدفع بالبطاقة أعلاه.
+        </p>
+      )}
+
       {error && (
         <p
           className="flex items-start gap-2 text-sm text-destructive"
@@ -138,7 +180,7 @@ export function TamaraOption({
         variant="outline"
         className="w-full"
         onClick={submit}
-        disabled={busy}
+        disabled={busy || ineligible}
         data-testid="tamara-submit"
       >
         {busy ? (
