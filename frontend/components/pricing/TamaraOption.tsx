@@ -116,11 +116,15 @@ export function TamaraOption({
           </h2>
           {/* Tamara's official Arabic badge, 32px high, unaltered (KSA widget
               guidelines §1.5.1 — brand assets v2). */}
+          {/* `unoptimized`: outside public/brand/ the origin lock refuses the
+              optimizer's header-less internal fetch (400) — see the note on
+              the matcher in middleware.ts. The file is already 296×96. */}
           <Image
             src="/payments/tamara-badge-ar.png"
             alt="تمارا"
             width={99}
             height={32}
+            unoptimized
             className="h-8 w-auto shrink-0"
           />
         </div>
