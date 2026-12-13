@@ -794,7 +794,12 @@ export default function PayPlanPage() {
           server offers it to this user. Below the card form, never instead of
           it: the card stays the first way to pay. */}
       {session?.tamara_available && yearlyView && !termMismatch && !storeManaged && plan && (
-        <TamaraOption planId={plan.id} offer={offer} />
+        <TamaraOption
+          planId={plan.id}
+          offer={offer}
+          amountHalalas={session.amount_halalas}
+          widget={session.tamara_widget ?? null}
+        />
       )}
 
       {/* Refund terms are deliberately NOT here (owner, 2026-08-04): shown

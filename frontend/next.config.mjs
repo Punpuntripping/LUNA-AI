@@ -77,9 +77,19 @@ const nextConfig = {
     // from connect-src and stays that way — shipping our checkout's error
     // telemetry to an unnamed third party is a data-protection decision nobody
     // made, and the form works without it.
+    // Tamara's official widget on /pay's Tamara box (`lib/tamara-widget.ts`,
+    // tamara_bnpl.md § "Official widget"). Measured 2026-12-13 under this CSP:
+    // script + chunks + fonts + logo + JSON from its CDN, and in sandbox the
+    // merchant config from cdn-sandbox.tamaratech.co (fetch). No iframe, no
+    // Tamara API call. Both environments are listed so going live stays a
+    // backend-vars swap. Deliberately NOT allowlisted: the New Relic beacon
+    // the widget bundles (bam.nr-data.net) — same call as AppSignal above;
+    // the widget and its popup work with it blocked.
+    const tamaraCdn = "https://cdn.tamara.co https://cdn-sandbox.tamara.co";
+    const tamaraConfig = "https://cdn-sandbox.tamaratech.co";
     const scriptSrc = isDev
-      ? `'self' 'unsafe-inline' 'unsafe-eval' ${cdnCgi} ${turnstile} ${moyasarCdn} ${jsdelivrCdn} ${applePaySdk}`
-      : `'self' 'unsafe-inline' ${cdnCgi} ${turnstile} ${moyasarCdn} ${jsdelivrCdn} ${applePaySdk}`;
+      ? `'self' 'unsafe-inline' 'unsafe-eval' ${cdnCgi} ${turnstile} ${moyasarCdn} ${jsdelivrCdn} ${applePaySdk} ${tamaraCdn}`
+      : `'self' 'unsafe-inline' ${cdnCgi} ${turnstile} ${moyasarCdn} ${jsdelivrCdn} ${applePaySdk} ${tamaraCdn}`;
     const frameSrc = `https://www.youtube-nocookie.com ${turnstile}`;
 
     return [
@@ -88,7 +98,7 @@ const nextConfig = {
         headers: [
           {
             key: "Content-Security-Policy",
-            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline' ${moyasarCdn} ${jsdelivrCdn}; img-src 'self' https://*.supabase.co https://img.youtube.com data:; connect-src 'self' ${isDev ? "http://localhost:8000 " : ""}https://api.rayhanai.com https://*.supabase.co https://*.railway.app wss://*.supabase.co ${moyasarApi}; font-src 'self' https://fonts.gstatic.com; frame-src ${frameSrc}`,
+            value: `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline' ${moyasarCdn} ${jsdelivrCdn}; img-src 'self' https://*.supabase.co https://img.youtube.com data: ${tamaraCdn}; connect-src 'self' ${isDev ? "http://localhost:8000 " : ""}https://api.rayhanai.com https://*.supabase.co https://*.railway.app wss://*.supabase.co ${moyasarApi} ${tamaraCdn} ${tamaraConfig}; font-src 'self' https://fonts.gstatic.com ${tamaraCdn}; frame-src ${frameSrc}`,
           },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },

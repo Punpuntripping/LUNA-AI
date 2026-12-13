@@ -99,6 +99,28 @@ Live API token: generated 2026-12-13 in partners.tamara.co (API tokens → Gener
 Fixed during the run: the badge through `/_next/image` was refused by the origin lock (7b40a7d,
 `unoptimized`); sandbox rows were written livemode = TRUE (0a3f611).
 
+## Official widget (2026-12-13 — go-live checklist "Brand Guidelines")
+
+Tamara's KSA widget guidelines (docs.tamara.co/docs/tamara-widget-implementation-guidelines-saudi-arabia)
+require on the Tamara box: Tamara logo, its messaging, and a CTA that opens Tamara's OWN popup.
+Our box had the badge + «متوافقة مع الشريعة الإسلامية» only. Now:
+
+- Server: `create_checkout` returns `tamara_widget = {public_key, sandbox}` (only when `tamara_available`);
+  `tamara_client.widget_config()` reads `TAMARA_PUBLIC_KEY`, environment from `TAMARA_API_URL`.
+  The public key is Tamara's browser key by design. Going live = the same backend-vars swap.
+- Page: `components/pricing/TamaraWidget.tsx` loads `https://cdn[-sandbox].tamara.co/widget-v2/tamara-widget.js`
+  and renders `<tamara-widget type="tamara-summary" inline-type="6" amount="DDDD.dd">` — inline-type 6 =
+  "Single Checkout Page", the variant Tamara's direct-widgets doc names for a checkout page on a
+  single-checkout account. Copy (Tamara's): «قسمها على 4 دفعات - بدون رسوم تأخير، متوافقة مع الشريعة الإسلامية»;
+  click → Tamara's popup «خطط دفع تناسب احتياجك» (plans per merchant config: live 2/3/4).
+  White rounded container once painted (guidelines §1.5.1; white in dark mode too).
+  Fallback = our badge + «دفعات شهرية…» until it paints, and for good if it never does.
+- CSP (`next.config.mjs`, baked at build): script/img/font/connect + `cdn.tamara.co`, `cdn-sandbox.tamara.co`;
+  connect + `cdn-sandbox.tamaratech.co` (sandbox merchant config). Measured: no iframe, no Tamara API call.
+  New Relic beacon `bam.nr-data.net` deliberately blocked (widget + popup work without it).
+- Verified locally 2026-12-13 (branch frontend → live backend, `tamara_widget` injected in the test browser):
+  desktop + 390px + dark mode, popup opens, Tamara CDN blocked → fallback shown.
+
 ## Open owner decisions
 
 - Refund fee on a 7-day (non-offer) Tamara refund: today the flat 3.40 SAR

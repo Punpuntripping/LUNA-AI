@@ -98,6 +98,24 @@ def is_live(settings=None) -> bool:
     return (urlparse(_base_url(settings)).hostname or "") == LIVE_HOST
 
 
+def widget_config(settings=None) -> Optional[dict]:
+    """What ``/pay`` needs to show Tamara's OFFICIAL widget (KSA widget
+    guidelines — a go-live checklist item): the merchant's PUBLIC key, which
+    Tamara issues to be embedded in the browser, and whether it is the sandbox
+    one (the page then loads the sandbox script — a key only works with its own
+    environment's script). The environment follows ``TAMARA_API_URL``, so going
+    live stays a backend-vars swap. ``None`` when no key is set: the page keeps
+    its own badge + text. Never raises."""
+    try:
+        settings = settings or get_settings()
+        key = str(getattr(settings, "TAMARA_PUBLIC_KEY", "") or "").strip()
+        if not key:
+            return None
+        return {"public_key": key, "sandbox": not is_live(settings)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def configured(settings=None) -> bool:
     settings = settings or get_settings()
     return bool((getattr(settings, "TAMARA_API_TOKEN", None) or "").strip()) and bool(_base_url(settings))

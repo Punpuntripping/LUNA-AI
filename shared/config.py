@@ -333,7 +333,10 @@ class Settings(BaseSettings):
     # HOST is the mode switch (api.tamara.co = live money,
     # api-sandbox.tamara.co = sandbox). TAMARA_NOTIFICATION_TOKEN is the HS256
     # key Tamara signs every webhook's `tamaraToken` JWT with. TAMARA_PUBLIC_KEY
-    # is for Tamara's frontend widgets — unused today.
+    # is the PUBLIC key Tamara's official widget runs on (/pay's Tamara box,
+    # sent to the browser by design); it must belong to the same environment
+    # as TAMARA_API_URL — the page picks the sandbox or live widget script
+    # from that host. Unset = the box keeps its own badge + text.
     #
     # TAMARA_ENABLED gates the SALE (the yearly page's button + POST
     # /payments/tamara/checkout): off = nobody is offered Tamara. On +

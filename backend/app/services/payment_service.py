@@ -3152,6 +3152,7 @@ async def create_checkout(
     # The disclosure is built from the row as stamped — the same input the
     # consent route and capture_payment_method will hash later.
     stamped = {**payload, **(row or {})}
+    tamara_offered = bool(yearly and provider == PROVIDER and tamara_client.sale_enabled(user_id))
 
     return {
         "payment_id": payment_id,
@@ -3226,9 +3227,11 @@ async def create_checkout(
         # 247 — ADDITIVE. May the page offer «ادفع بالتقسيط مع تمارا» under the
         # card form? Yearly checkouts only, and only to the users
         # TAMARA_ENABLED / TAMARA_USERS name. The app ignores it.
-        "tamara_available": bool(
-            yearly and provider == PROVIDER and tamara_client.sale_enabled(user_id)
-        ),
+        "tamara_available": tamara_offered,
+        # ADDITIVE — Tamara's official widget on the Tamara box (KSA widget
+        # guidelines): the PUBLIC key + which Tamara environment it belongs to.
+        # Only when the box is shown at all; null = the page keeps its own text.
+        "tamara_widget": tamara_client.widget_config() if tamara_offered else None,
     }
 
 

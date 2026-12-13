@@ -17,6 +17,7 @@ The load-bearing assertions:
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Optional
@@ -310,6 +311,28 @@ def test_the_card_checkout_offers_tamara_on_yearly_only(keys, monkeypatch):
     assert run(ps.create_checkout(db, USER, "pro"))["tamara_available"] is False
     monkeypatch.setattr(tc, "sale_enabled", lambda _u: False)
     assert run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))["tamara_available"] is False
+
+
+def test_the_tamara_box_carries_the_official_widget_key_only_when_offered(keys, monkeypatch):
+    widget = {"public_key": "pk-test", "sandbox": True}
+    monkeypatch.setattr(tc, "widget_config", lambda: widget)
+    db = FakeSupabase(sub("free"))
+    launch_yearly(db)
+    assert run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))["tamara_widget"] == widget
+    assert run(ps.create_checkout(db, USER, "pro"))["tamara_widget"] is None          # monthly: no box
+    monkeypatch.setattr(tc, "sale_enabled", lambda _u: False)
+    assert run(ps.create_checkout(db, USER, "pro", billing_term="yearly"))["tamara_widget"] is None
+
+
+@pytest.mark.parametrize("host, sandbox", [
+    ("https://api-sandbox.tamara.co", True),
+    ("https://api.tamara.co", False),
+])
+def test_the_widget_environment_follows_the_api_host(host, sandbox):
+    s = SimpleNamespace(TAMARA_API_URL=host, TAMARA_PUBLIC_KEY=" pk ")
+    assert tc.widget_config(s) == {"public_key": "pk", "sandbox": sandbox}
+    assert tc.widget_config(SimpleNamespace(TAMARA_API_URL=host, TAMARA_PUBLIC_KEY="")) is None
+    assert tc.widget_config(SimpleNamespace(TAMARA_API_URL=host, TAMARA_PUBLIC_KEY=None)) is None
 
 
 def test_the_sale_gate_reads_the_flag_and_the_allowlist(monkeypatch):

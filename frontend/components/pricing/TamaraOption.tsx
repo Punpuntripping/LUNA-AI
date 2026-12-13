@@ -4,7 +4,13 @@ import { useState } from "react";
 import Image from "next/image";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TamaraWidget } from "@/components/pricing/TamaraWidget";
 import { useTamaraCheckout } from "@/hooks/use-payments";
+import {
+  tamaraWidgetAmount,
+  usableTamaraWidget,
+  type TamaraWidgetConfig,
+} from "@/lib/tamara-widget";
 
 /** Only ever send the browser to Tamara's own checkout host. */
 function isTamaraCheckoutUrl(raw: string): boolean {
@@ -42,6 +48,30 @@ function phoneKey(raw: string): string {
   return digitsOf(raw).replace(/^(?:00966|966|0)/, "");
 }
 
+/** The box's own Tamara line — the fallback for Tamara's official widget. */
+function OwnTamaraLine() {
+  return (
+    <div className="flex items-center gap-3">
+      {/* Tamara's official Arabic badge, 32px high, unaltered (KSA widget
+          guidelines §1.5.1 — brand assets v2). */}
+      {/* `unoptimized`: outside public/brand/ the origin lock refuses the
+          optimizer's header-less internal fetch (400) — see the note on
+          the matcher in middleware.ts. The file is already 296×96. */}
+      <Image
+        src="/payments/tamara-badge-ar.png"
+        alt="تمارا"
+        width={99}
+        height={32}
+        unoptimized
+        className="h-8 w-auto shrink-0"
+      />
+      <p className="text-sm font-medium text-foreground">
+        دفعات شهرية. متوافقة مع الشريعة الإسلامية.
+      </p>
+    </div>
+  );
+}
+
 /**
  * «ادفع على دفعات مع تمارا» — under the card form on a YEARLY checkout only
  * (247, .claude/plans/tamara_bnpl.md). Rendered only when the server's
@@ -55,10 +85,18 @@ function phoneKey(raw: string): string {
 export function TamaraOption({
   planId,
   offer,
+  amountHalalas,
+  widget,
 }: {
   planId: string;
   offer: string | null;
+  /** The yearly price this checkout charges — what the widget splits. */
+  amountHalalas: number;
+  /** Tamara's official widget (server `tamara_widget`); null = own text. */
+  widget: TamaraWidgetConfig | null;
 }) {
+  const widgetConfig = usableTamaraWidget(widget);
+  const widgetAmount = tamaraWidgetAmount(amountHalalas);
   const [phone, setPhone] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   // Tamara's pre-check said no for this number: the button stays greyed out
@@ -110,27 +148,17 @@ export function TamaraOption({
       data-testid="tamara-option"
     >
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-foreground">
-            أو قسّم المبلغ على دفعات مع تمارا
-          </h2>
-          {/* Tamara's official Arabic badge, 32px high, unaltered (KSA widget
-              guidelines §1.5.1 — brand assets v2). */}
-          {/* `unoptimized`: outside public/brand/ the origin lock refuses the
-              optimizer's header-less internal fetch (400) — see the note on
-              the matcher in middleware.ts. The file is already 296×96. */}
-          <Image
-            src="/payments/tamara-badge-ar.png"
-            alt="تمارا"
-            width={99}
-            height={32}
-            unoptimized
-            className="h-8 w-auto shrink-0"
-          />
-        </div>
-        <p className="text-sm font-medium text-foreground">
-          دفعات شهرية. متوافقة مع الشريعة الإسلامية.
-        </p>
+        <h2 className="text-base font-bold text-foreground">
+          أو قسّم المبلغ على دفعات مع تمارا
+        </h2>
+        {/* Tamara's official widget (logo + Tamara's copy + its popup — the
+            KSA widget guidelines); our own badge + line until it paints, and
+            for good if it never does (no key, script blocked, Tamara down). */}
+        {widgetConfig && widgetAmount ? (
+          <TamaraWidget config={widgetConfig} amount={widgetAmount} fallback={<OwnTamaraLine />} />
+        ) : (
+          <OwnTamaraLine />
+        )}
         <p className="text-sm leading-relaxed text-muted-foreground">
           تختار خطة الدفع وتكمل العملية في صفحة تمارا، ثم تعود إلى ريحان ويُفعَّل
           اشتراكك السنوي فور اعتماد الطلب. هذا الاشتراك لا يتجدد تلقائياً.

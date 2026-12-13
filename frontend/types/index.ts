@@ -1136,6 +1136,12 @@ export interface PaymentCheckoutResponse {
    * to. ADDITIVE: absent = false (an older backend), and the page is as before.
    */
   tamara_available?: boolean;
+  /**
+   * Tamara's official widget on that box: Tamara's PUBLIC widget key and
+   * whether it is the sandbox one (lib/tamara-widget.ts). Set only when
+   * `tamara_available`. ADDITIVE: absent/null = the box keeps its own text.
+   */
+  tamara_widget?: { public_key: string; sandbox: boolean } | null;
 }
 
 /** `POST /payments/tamara/checkout` — where to send the browser. */
