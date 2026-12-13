@@ -81,6 +81,21 @@ success = any random 5X (not 52…, not 511111111 / 512345678 / 500000000); decl
 536422337; OTP = the 4 digits shown on screen; Nafath = "Regenerate ID No."; 3DS
 password `Checkout1!`.
 
+## Live-site sandbox run (2026-12-13, master 0a3f611)
+
+Deployed with TAMARA_API_URL = sandbox, TAMARA_USERS = enterprise@, xl0rch, test@luna-legal.dev.
+Webhook registered by API (`POST /webhooks`, id e6a5bc06-5ce4-44c2-ab4c-9e5480c29eff).
+
+| Case | Result |
+|---|---|
+| Purchase (0501234567, yearly Pro 790.90, 4 payments) | PASS: paid, receipt 103, plan to 2027-12-13, extra usage 100; Tamara fully_captured |
+| Refund from «سجل المدفوعات» | PASS: refunded in full, extra usage voided, plan restored; Tamara fully_refunded |
+| Decline (0536422337) | PASS: «لم تكتمل عملية الدفع… ولم يُخصم منك أي مبلغ»; row failed, nothing granted |
+| Webhooks | **FAIL: none reached the backend.** Likely Cloudflare (Browser Integrity Check blocks some server clients: Python-urllib → 1010, empty UA → 403). Needs the Moyasar webhook's WAF skips on `/api/v1/payments/webhook/tamara`. |
+
+Fixed during the run: the badge through `/_next/image` was refused by the origin lock (7b40a7d,
+`unoptimized`); sandbox rows were written livemode = TRUE (0a3f611).
+
 ## Open owner decisions
 
 - Refund fee on a 7-day (non-offer) Tamara refund: today the flat 3.40 SAR
