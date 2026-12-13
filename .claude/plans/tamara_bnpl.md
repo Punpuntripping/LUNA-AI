@@ -92,7 +92,7 @@ Webhook registered by API (`POST /webhooks`, id e6a5bc06-5ce4-44c2-ab4c-9e5480c2
 | Refund from «سجل المدفوعات» | PASS: refunded in full, extra usage voided, plan restored; Tamara fully_refunded |
 | Decline (0536422337) | PASS: «لم تكتمل عملية الدفع… ولم يُخصم منك أي مبلغ»; row failed, nothing granted |
 | Cancel on Tamara's page (✕ → «إلغاء عملية الدفع والرجوع للمتجر») | PASS: same failure page; row failed, livemode false (0a3f611 working) |
-| Webhooks | **FAIL: none reached the backend.** Likely Cloudflare (Browser Integrity Check blocks some server clients: Python-urllib → 1010, empty UA → 403). Needs the Moyasar webhook's WAF skips on `/api/v1/payments/webhook/tamara`. |
+| Webhooks | **FAIL: none reached the backend.** NOT Cloudflare (checked 12-13 in Security Analytics: zero requests from Tamara on the path in 24 h; registration correct, all 7 events). Tamara's sandbox never attempted delivery: asked their engineer. Optional hardening: add the path to custom rule 1's skips. |
 
 Live API token: generated 2026-12-13 in partners.tamara.co (API tokens → Generate new token, email OTP to mohammed.othman@); in repo-root `.env` only; a read-only live call answers 404 «Order is not found» (token accepted). The 12-12 System token stays active, unused (its value can't be read: Copy gives a 5-char mask). No live webhook registered yet: do it at go-live with the live token.
 
@@ -120,6 +120,9 @@ Our box had the badge + «متوافقة مع الشريعة الإسلامية�
   New Relic beacon `bam.nr-data.net` deliberately blocked (widget + popup work without it).
 - Verified locally 2026-12-13 (branch frontend → live backend, `tamara_widget` injected in the test browser):
   desktop + 390px + dark mode, popup opens, Tamara CDN blocked → fallback shown.
+- DEPLOYED 2026-12-13 (b1fca02, both services). Live check as test@luna-legal.dev: widget painted from the real
+  `tamara_widget` field (sandbox script, 990.90), popup opens, the only CSP blocks = New Relic, card form loads,
+  «الدفع بالتقسيط عبر تمارا» → Tamara sandbox checkout → cancel → «لم تكتمل عملية الدفع»; row failed, livemode false.
 
 ## Open owner decisions
 
