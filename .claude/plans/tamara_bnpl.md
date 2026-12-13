@@ -91,7 +91,10 @@ Webhook registered by API (`POST /webhooks`, id e6a5bc06-5ce4-44c2-ab4c-9e5480c2
 | Purchase (0501234567, yearly Pro 790.90, 4 payments) | PASS: paid, receipt 103, plan to 2027-12-13, extra usage 100; Tamara fully_captured |
 | Refund from «سجل المدفوعات» | PASS: refunded in full, extra usage voided, plan restored; Tamara fully_refunded |
 | Decline (0536422337) | PASS: «لم تكتمل عملية الدفع… ولم يُخصم منك أي مبلغ»; row failed, nothing granted |
+| Cancel on Tamara's page (✕ → «إلغاء عملية الدفع والرجوع للمتجر») | PASS: same failure page; row failed, livemode false (0a3f611 working) |
 | Webhooks | **FAIL: none reached the backend.** Likely Cloudflare (Browser Integrity Check blocks some server clients: Python-urllib → 1010, empty UA → 403). Needs the Moyasar webhook's WAF skips on `/api/v1/payments/webhook/tamara`. |
+
+Live API token: generated 2026-12-13 in partners.tamara.co (API tokens → Generate new token, email OTP to mohammed.othman@); in repo-root `.env` only; a read-only live call answers 404 «Order is not found» (token accepted). The 12-12 System token stays active, unused (its value can't be read: Copy gives a 5-char mask). No live webhook registered yet: do it at go-live with the live token.
 
 Fixed during the run: the badge through `/_next/image` was refused by the origin lock (7b40a7d,
 `unoptimized`); sandbox rows were written livemode = TRUE (0a3f611).
