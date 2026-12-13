@@ -22,6 +22,7 @@ from backend.app.services.audit_service import write_audit_log
 from backend.app.services.case_service import get_user_id
 from backend.app.services.demo_service import demo_shared_with
 from backend.app.services import push_service
+from backend.app.services import quota_reset_notice_service
 from backend.app.services import question_service
 from backend.app.services.masking_service import (
     build_turn_codec,
@@ -993,6 +994,12 @@ async def send_message_stream(
             used=float(qe.used),
             limit=float(qe.limit),
         )
+        # «تجدّد رصيدك» (migration 249): out of points → push when they are
+        # back. Not for the parallel reserve (points left) or OCR. Never raises.
+        if qe.meter == "ord" and qe.reason == "limit":
+            await quota_reset_notice_service.remember_block(
+                supabase, user_id=user_id, period=qe.period, resets_at=qe.resets_at,
+            )
         yield _sse_event("quota_exceeded", qe.to_event_payload())
         return
     except quota.QuotaUnavailable as qu:

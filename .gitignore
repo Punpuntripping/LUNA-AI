@@ -187,6 +187,9 @@ agents/deep_search_v4/tests/*
 !backend/tests/test_subscription_renewal.py
 !backend/tests/test_deep_search_gate.py
 !backend/tests/test_wi_preview_lock.py
+# «تجدّد رصيدك» (249): one push per points block, never to a user who already
+# came back, never before every window has points again. Runs in CI.
+!backend/tests/test_quota_reset_notices.py
 # المشتركون الأوائل — the early-adopter promo suite is durable for the same
 # reason: it pins that a seat holder is precisely someone charged the promo
 # price, that cancelling forfeits it and a refund does not, and that a renewal

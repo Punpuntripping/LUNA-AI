@@ -48,6 +48,7 @@ from shared.observability import (
 from backend.app.services.account_purge_service import purge_expired_accounts
 from backend.app.services.analytics_service import purge_old_analytics_events
 from backend.app.services.attachment_cleanup import cleanup_old_pdf_attachments
+from backend.app.services.quota_reset_notice_service import run_due_notices
 from backend.app.services.receipt_service import run_smtp_probe_once
 from backend.app.services.summary_sweeper import sweep_missing_summaries
 from backend.app.services.upload_reconciler import reconcile_stuck_uploads
@@ -421,11 +422,34 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
     )
 
+    # 10. APScheduler — «تجدّد رصيدك» app push (migration 249). Every 5 min:
+    #     users whose points ran out and are back get one push. The tick is a
+    #     no-op (no DB read) unless QUOTA_RESET_PUSH_ENABLED and
+    #     EXPO_PUSH_ENABLED are both on.
+    async def _run_quota_reset_notices() -> None:
+        try:
+            stats = await run_due_notices(app.state.supabase)
+            if stats:
+                logger.info("Quota reset notices: %s", stats)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Quota reset notices failed: %s", e)
+
+    scheduler.add_job(
+        _run_quota_reset_notices,
+        trigger=CronTrigger(minute="*/5"),
+        id="quota_reset_notices",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=600,
+    )
+
     scheduler.start()
     app.state.scheduler = scheduler
     logger.info(
         "Scheduler started — PDF cleanup 03:00, upload reconciler 03:15, "
-        "summary sweep 03:30, account purge 03:45, analytics purge 04:00, X conversions retry 04:15 UTC%s, + one-shot "
+        "summary sweep 03:30, account purge 03:45, analytics purge 04:00, X conversions retry 04:15 UTC, "
+        "quota-reset notices every 5 min%s, + one-shot "
         "upload-reconciler, blog-job & account-purge catch-up on boot",
         ", subscription renewals every 15 min" if settings.SUBSCRIPTION_AUTO_RENEWAL_ENABLED else "",
     )

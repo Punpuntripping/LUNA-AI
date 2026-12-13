@@ -803,6 +803,40 @@ _ORD_WINDOWS: tuple[tuple[Period, str, str, str, int], ...] = (
     ("monthly", "points_monthly", "monthly_cost", "monthly_oldest", MONTH_WINDOW_S),
 )
 
+
+def spent_ord_window(st: dict[str, Any]) -> tuple[Period, datetime] | None:
+    """The ord window a user is stuck behind right now: among the limited
+    windows with ``used >= limit``, the one with the FURTHEST reset (ties keep
+    the shorter window) — check()'s binding rule. None = every limited window
+    still has points. Ignores extra usage and the parallel reserve: it answers
+    "is this user out of points", not "would this send pass"."""
+    spent = [
+        (period, _rolling_reset(st.get(oldest_key), window_s))
+        for period, limit_key, cost_key, oldest_key, window_s in _ORD_WINDOWS
+        if st.get(limit_key) is not None
+        and float(st.get(cost_key) or 0.0) * POINTS_PER_USD >= float(st[limit_key])
+    ]
+    return max(spent, key=lambda w: w[1]) if spent else None
+
+
+@dataclass(frozen=True)
+class OrdStanding:
+    """Where a user stands on points now (the «تجدّد رصيدك» push asks this)."""
+    locked: bool                     # no plan row / locked: never "back"
+    period: Period | None = None     # the binding spent window; None = points left
+    resets_at: datetime | None = None
+
+
+async def ord_standing(supabase: SupabaseClient, user_id: str) -> OrdStanding:
+    """One get_user_quota_state read → ``OrdStanding``. Raises on DB failure."""
+    st = await _quota_state(supabase, user_id)
+    if st is None or st.get("locked"):
+        return OrdStanding(locked=True)
+    spent = spent_ord_window(st)
+    if spent is None:
+        return OrdStanding(locked=False)
+    return OrdStanding(locked=False, period=spent[0], resets_at=spent[1])
+
 # Copy owner-approved 2026-10-30 (deep_search_plan_gate.md §7). This
 # is the ONE place the gate's Arabic lives on the backend. Latin digits only.
 #
@@ -1694,6 +1728,9 @@ __all__ = [
     "library_state",
     "check",
     "current_usage_report",
+    "OrdStanding",
+    "ord_standing",
+    "spent_ord_window",
     "settle_ord",
     "settle_ocr",
     "settle_web",

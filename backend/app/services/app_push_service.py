@@ -12,14 +12,18 @@ Two halves:
   filtering on ``user_id``. Registration works whatever EXPO_PUSH_ENABLED says:
   tokens are collected while the flag is off, and only SENDING is gated.
 
-* Sender: ``notify_turn_ready_app`` (async, never raises). Scheduled by
-  ``push_service.schedule_turn_ready`` as its own fire-and-forget task, iff
-  EXPO_PUSH_ENABLED.
+* Senders (async, never raise, no-op unless EXPO_PUSH_ENABLED):
+  ``notify_turn_ready_app`` — scheduled by ``push_service.schedule_turn_ready``
+  as its own fire-and-forget task; ``notify_quota_reset_app`` — «تجدّد رصيدك»,
+  sent by ``quota_reset_notice_service`` once a blocked user's points are back.
+  Both share one transport + bookkeeping path (``_send_to_user_apps``).
 
-PRIVACY (PDPL, وضع السرية) — the message is FIXED (``build_expo_message``):
+PRIVACY (PDPL, وضع السرية) — every message is FIXED (``build_expo_message``):
     {"to": <token>, "title": "ريحان", "body": "إجابتك جاهزة",
      "data": {"conversation_id": "<uuid>"}, "channelId": "turn-ready",
      "priority": "high", "sound": "default", "ttl": 21600}
+and ``build_quota_reset_message``: the same with body «تجدّد رصيدك — يمكنك
+متابعة العمل» and data {"kind": "quota_reset"} (no conversation, nothing else).
 It travels through Expo and then FCM / APNs, and it is rendered on a lock
 screen anyone can see: no question, no answer, no conversation title, ever.
 
@@ -64,7 +68,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import httpx
 from supabase import Client as SupabaseClient
@@ -93,6 +97,11 @@ EXPO_ANDROID_CHANNEL_ID = "turn-ready"  # created by the app at startup (mobile 
 _EXPO_HTTP_TIMEOUT_S = 10.0
 
 APP_VERSION_MAX_CHARS = 32
+
+# «تجدّد رصيدك» (owner request 2026-12-13): a blocked user's points are back.
+# Fixed text, like «إجابتك جاهزة» — says nothing about plan, usage or limits.
+PUSH_BODY_QUOTA_RESET_AR = "تجدّد رصيدك — يمكنك متابعة العمل"
+PUSH_KIND_QUOTA_RESET = "quota_reset"
 Platform = Literal["android", "ios"]
 
 # ExponentPushToken[...] (what getExpoPushTokenAsync returns) or the newer
@@ -254,6 +263,22 @@ def build_expo_message(token: str, conversation_id: str) -> dict[str, Any]:
     }
 
 
+def build_quota_reset_message(token: str) -> dict[str, Any]:
+    """«تجدّد رصيدك» — content-free by construction, no conversation. Rides the
+    app's only Android channel (``turn-ready``): a channel the app never created
+    would not be shown at all on Android 8+."""
+    return {
+        "to": token,
+        "title": PUSH_TITLE_AR,
+        "body": PUSH_BODY_QUOTA_RESET_AR,
+        "data": {"kind": PUSH_KIND_QUOTA_RESET},
+        "channelId": EXPO_ANDROID_CHANNEL_ID,
+        "priority": "high",
+        "sound": "default",
+        "ttl": _PUSH_TTL_S,
+    }
+
+
 # ============================================
 # Sender
 # ============================================
@@ -331,14 +356,14 @@ def _ticket_error_code(ticket: Any) -> str:
 async def _record_failure(
     supabase: SupabaseClient,
     row: dict,
-    conversation_id: str,
+    ctx: dict[str, Any],
     *,
     error: Optional[str],
     status: Optional[int] = None,
 ) -> None:
     failures = int(row.get("failure_count") or 0) + 1
     fields = dict(
-        channel=CHANNEL, conversation_id=conversation_id, platform=row.get("platform"),
+        channel=CHANNEL, **ctx, platform=row.get("platform"),
         error=error, status=status, failure_count=failures,
     )
     if failures >= MAX_FAILURES:
@@ -350,7 +375,7 @@ async def _record_failure(
 
 
 async def _apply_ticket(
-    supabase: SupabaseClient, row: dict, ticket: Any, conversation_id: str,
+    supabase: SupabaseClient, row: dict, ticket: Any, ctx: dict[str, Any],
 ) -> None:
     platform = row.get("platform")
     if isinstance(ticket, dict) and ticket.get("status") == "ok":
@@ -359,7 +384,7 @@ async def _apply_ticket(
             {"last_success_at": datetime.now(timezone.utc).isoformat(), "failure_count": 0},
         )
         _logfire.info(
-            "push.sent", channel=CHANNEL, conversation_id=conversation_id, platform=platform,
+            "push.sent", channel=CHANNEL, **ctx, platform=platform,
             ticket_id=_safe(ticket.get("id"), _SAFE_TICKET_ID_RE),
         )
         return
@@ -368,17 +393,17 @@ async def _apply_ticket(
     if code == "DeviceNotRegistered":
         await run_db(_delete_by_id, supabase, row["id"])
         _logfire.info(
-            "push.pruned", channel=CHANNEL, conversation_id=conversation_id,
+            "push.pruned", channel=CHANNEL, **ctx,
             platform=platform, error=code,
         )
         return
     if code in _CONFIG_TICKET_ERRORS:
         _logfire.warning(
-            "push.failed", channel=CHANNEL, conversation_id=conversation_id,
+            "push.failed", channel=CHANNEL, **ctx,
             platform=platform, error=code, reason="config_error",
         )
         return
-    await _record_failure(supabase, row, conversation_id, error=code)
+    await _record_failure(supabase, row, ctx, error=code)
 
 
 async def notify_turn_ready_app(
@@ -392,16 +417,55 @@ async def notify_turn_ready_app(
     No-op unless EXPO_PUSH_ENABLED. ``supabase`` defaults to the shared
     service-role client.
     """
+    conversation_id = str(conversation_id)
+    await _send_to_user_apps(
+        user_id,
+        lambda token: build_expo_message(token, conversation_id),
+        {"conversation_id": conversation_id},
+        supabase=supabase,
+        what="notify_turn_ready_app",
+    )
+
+
+async def notify_quota_reset_app(
+    user_id: str,
+    *,
+    supabase: Optional[SupabaseClient] = None,
+) -> int:
+    """Send «تجدّد رصيدك» to every registered app install of ``user_id``. Never raises.
+
+    Returns how many installs it was posted to: 0 when sending is off, the
+    user has no app install, or Expo refused the request.
+    """
+    return await _send_to_user_apps(
+        user_id,
+        build_quota_reset_message,
+        {"kind": PUSH_KIND_QUOTA_RESET},
+        supabase=supabase,
+        what="notify_quota_reset_app",
+    )
+
+
+async def _send_to_user_apps(
+    user_id: str,
+    make_message: Callable[[str], dict[str, Any]],
+    ctx: dict[str, Any],
+    *,
+    supabase: Optional[SupabaseClient],
+    what: str,
+) -> int:
+    """One fixed message per registered install of ``user_id``, then the
+    delivery bookkeeping (module doc). ``ctx`` = the Logfire fields that say
+    which push this is. Returns the number of tokens posted. Never raises."""
     try:
         if not expo_push_enabled():
             logger.debug("push(expo): EXPO_PUSH_ENABLED is off — skipping")
-            return
+            return 0
 
         if supabase is None:
             from shared.db.client import get_supabase_client
             supabase = get_supabase_client()
 
-        conversation_id = str(conversation_id)
         rows = await run_db(_list_user_app_tokens, supabase, user_id)
         # Defence in depth: a row written by any path other than the validated
         # route (a manual SQL insert, a future writer) is
@@ -413,36 +477,35 @@ async def notify_turn_ready_app(
             else:
                 _logfire.warning(
                     "push.skipped_invalid_token", channel=CHANNEL,
-                    conversation_id=conversation_id, platform=r.get("platform"),
+                    **ctx, platform=r.get("platform"),
                 )
         targets = targets[:EXPO_BATCH_LIMIT]
         if not targets:
-            return
+            return 0
 
-        result = await _post_batch(
-            [build_expo_message(r["token"], conversation_id) for r in targets]
-        )
+        result = await _post_batch([make_message(r["token"]) for r in targets])
 
         if result.kind == "rejected":
             _logfire.warning(
-                "push.failed", channel=CHANNEL, conversation_id=conversation_id,
+                "push.failed", channel=CHANNEL, **ctx,
                 status=result.status, error=result.error, tokens=len(targets),
                 reason="request_rejected",
             )
-            return
+            return 0
         if result.kind == "transient":
             jobs = [
-                _record_failure(supabase, r, conversation_id,
-                                error=result.error, status=result.status)
+                _record_failure(supabase, r, ctx, error=result.error, status=result.status)
                 for r in targets
             ]
         else:
             jobs = [
-                _apply_ticket(supabase, r, t, conversation_id)
+                _apply_ticket(supabase, r, t, ctx)
                 for r, t in zip(targets, result.tickets or [])
             ]
         for res in await asyncio.gather(*jobs, return_exceptions=True):
             if isinstance(res, BaseException):
                 logger.warning("push(expo): delivery bookkeeping failed: %s", type(res).__name__)
+        return len(targets)
     except Exception:  # noqa: BLE001
-        logger.warning("push(expo): notify_turn_ready_app failed", exc_info=True)
+        logger.warning("push(expo): %s failed", what, exc_info=True)
+        return 0

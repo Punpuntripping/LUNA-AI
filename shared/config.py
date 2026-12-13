@@ -425,6 +425,18 @@ class Settings(BaseSettings):
     EXPO_PUSH_ENABLED: bool = False
     EXPO_ACCESS_TOKEN: Optional[str] = None
 
+    # ── «تجدّد رصيدك» app push — owner request 2026-12-13 ─────────────────
+    # On: a send refused because the user's points ran out (5-hour session,
+    # weekly, or the free plan's 30-day window) is remembered in
+    # quota_reset_notices (migration 249); a 5-minute job pushes «تجدّد رصيدك»
+    # to the user's app installs once every window has points again — unless
+    # they already came back and sent something. App only (owner), and only
+    # while EXPO_PUSH_ENABLED is on too. Off: nothing recorded, nothing sent.
+    # *_USERS: comma-separated users.user_id; empty = everyone. Env var name ==
+    # field name (no validation_alias).
+    QUOTA_RESET_PUSH_ENABLED: bool = False
+    QUOTA_RESET_PUSH_USERS: Optional[str] = None
+
     # ── Native app (Expo iOS/Android) version gate — mobile/04 §U1/U2 ───────
     # Served by GET /api/v1/app/config and enforced by
     # backend/app/middleware/app_version.py (426 APP_UPDATE_REQUIRED, ONLY for
