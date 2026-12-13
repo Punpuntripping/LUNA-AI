@@ -56,6 +56,8 @@ from agents.utils.reply_guard import NO_INTERNALS_RULE
 from agents.utils.today import today_line
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
 from agents.utils.tracking import track_stage
+from agents.utils.search_first import ROUTER_RETRY as SEARCH_FIRST_RETRY
+from agents.utils.search_first import keeps_writing, render_router_block
 from agents.utils.welcome import WelcomeState, render_welcome_instruction
 from shared.observability import get_logfire
 from shared.workspace.preview_lock import LockPolicy
@@ -214,6 +216,11 @@ class RouterDeps:
     # Set by ``ask_attachment_agent`` on its first call: one agent run per user
     # message, so a second call this run runs nothing.
     attachment_agent_called: bool = False
+    # البحث أولاً (``agents/utils/search_first.py``): the user has no search
+    # report or draft yet, so a document request goes to deep_search first.
+    # Resolved once per turn in ``orchestrator._route``; False on the hand-back
+    # run, which may not dispatch at all.
+    search_first: bool = False
 
 
 @dataclass
@@ -567,6 +574,8 @@ router_agent = Agent(
 # The hand-back turn (``RouterDeps.planner_handback``): times a dispatch is sent
 # back before the validator answers with the plain question below instead.
 _HANDBACK_RETRIES = 2
+#: One retry for a new user's writing dispatch, then the validator reroutes it.
+_SEARCH_FIRST_RETRIES = 1
 
 # A model that answers in plain text instead of calling the output tool may wrap
 # the reply in the tool's name (seen 2026-11-16 on DeepSeek-V4.1-Flash:
@@ -633,6 +642,32 @@ def _validate_and_resolve_dispatch(
         # Never fail the turn over it: a plain question is still the right move.
         logger.warning("router kept dispatching on a hand-back turn; asking instead")
         return ChatResponse(message=HANDBACK_FALLBACK_AR)
+
+    # البحث أولاً: a user with no search yet does not reach the writer, except
+    # for a summary of a file. One retry, then reroute here — before the alias
+    # resolution below, so the moved target resolves as an attachment.
+    if (
+        getattr(ctx.deps, "search_first", False)
+        and isinstance(value, DispatchAgent)
+        and value.agent_family == "writing"
+        and not keeps_writing(value.subtype)
+    ):
+        if ctx.retry < _SEARCH_FIRST_RETRIES:
+            raise ModelRetry(SEARCH_FIRST_RETRY)
+        logger.warning("router kept routing writing for a new user; sending deep_search")
+        raw = (value.target_wi or "").strip()
+        if (
+            raw
+            and raw.lower() not in {"none", "null"}
+            and raw not in value.attached_wis
+            and len(value.attached_wis) < MAX_ATTACHED_ITEMS
+        ):
+            # The document they wanted edited is what the search reads.
+            value.attached_wis = [*value.attached_wis, raw]
+        value.agent_family = "deep_search"
+        value.target_wi = None
+        value.target_item_id = None
+        value.subtype = None
 
     if not (value.task_label or "").strip():
         raise ModelRetry(
@@ -786,6 +821,16 @@ def inject_welcome(ctx: RunContext[RouterDeps]) -> str:
     ``agents/utils/welcome.py``.
     """
     return render_welcome_instruction(ctx.deps.welcome)
+
+
+@router_agent.instructions
+def inject_search_first(ctx: RunContext[RouterDeps]) -> str:
+    """البحث أولاً — a user with no search yet: document requests go to deep_search.
+
+    Empty for everyone else, so their prompt is unchanged. See
+    ``agents/utils/search_first.py``.
+    """
+    return render_router_block(bool(getattr(ctx.deps, "search_first", False)))
 
 
 @router_agent.instructions
@@ -1043,6 +1088,7 @@ async def run_router(
     extended_view: "RouterExtendedView | None" = None,
     attachment_agent_on: bool = False,
     message_id: str | None = None,
+    search_first: bool = False,
 ) -> RouterRunResult:
     """Run the router agent to classify user intent and respond or dispatch.
 
@@ -1088,6 +1134,9 @@ async def run_router(
             ``ask_attachment_agent`` and the new «own documents» section, and
             does not unfold uploaded files. False keeps today's router.
         message_id: The current user message's id, for the attachment agent.
+        search_first: البحث أولاً — the user has no search report or draft
+            yet (``agents/utils/search_first.py``): a document request goes to
+            deep_search, never the writer. False keeps today's router.
 
     Returns:
         A ``RouterRunResult`` wrapping the structured output (ChatResponse if
@@ -1125,6 +1174,7 @@ async def run_router(
         extended_view=extended_view,
         attachment_agent_on=bool(attachment_agent_on),
         message_id=message_id,
+        search_first=bool(search_first),
     )
 
     # PII note: user_id intentionally NOT on this span. The monitor recovers
@@ -1149,6 +1199,7 @@ async def run_router(
             else ("available" if extended_view.available else extended_view.reason)
         ),
         attachment_agent=bool(attachment_agent_on),
+        search_first=bool(search_first),
     ) as span:
         try:
             result = await router_agent.run(

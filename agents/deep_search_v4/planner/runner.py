@@ -308,6 +308,7 @@ async def _run_unified_responder(
         ),
         welcome=getattr(deps, "welcome", None),
         welcome_instruction=getattr(deps, "welcome_instruction", None),
+        first_search_note=getattr(deps, "first_search_note", None),
         profession_group=load_profession_group(
             getattr(deps, "supabase", None), getattr(deps, "user_id", "")
         ),

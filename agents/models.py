@@ -322,6 +322,16 @@ class MajorAgentInput(BaseModel):
             "conversation."
         ),
     )
+    first_search_note: str | None = Field(
+        default=None,
+        description=(
+            "البحث أولاً: the rendered note telling the deep_search responder "
+            "that this is the user's first search and, when they asked for a "
+            "document, to end on the draft as the next step "
+            "(``agents.utils.search_first.render_responder_note``). None for "
+            "every user who has already had a search or a draft."
+        ),
+    )
     user_id: str
     conversation_id: str
     case_id: str | None = None

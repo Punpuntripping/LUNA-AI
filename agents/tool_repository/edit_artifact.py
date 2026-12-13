@@ -39,7 +39,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic_ai import Agent, RunContext
 
-from agents.tool_repository.handback_guard import hide_on_planner_handback
+from agents.tool_repository.handback_guard import hide_edit_on_handback_or_search_first
 
 from agents.utils.conversation_memory import render_conversation_memory
 
@@ -180,8 +180,9 @@ def register_edit_artifact(agent: Agent) -> None:
     which forwards them down the SSE stream (panel refresh).
     """
 
-    # Withheld on the router's talk-only hand-back turn (handback_guard.py).
-    @agent.tool(prepare=hide_on_planner_handback)
+    # Withheld on the router's talk-only hand-back turn, and from a user with no
+    # search yet (البحث أولاً) — handback_guard.py.
+    @agent.tool(prepare=hide_edit_on_handback_or_search_first)
     async def edit_artifact(
         ctx: RunContext[HasEditorContext],
         target_wi: str,

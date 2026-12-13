@@ -2031,6 +2031,14 @@ async def _resume_major_agent_inner(
             )
             resumed_query = ""
         resumed_query = resumed_query or user_reply
+        # البحث أولاً survives the pause: the same lookup as _route. A search
+        # report is only written when a search finishes, so a user who was new
+        # when the search paused is still new here.
+        from agents.utils.search_first import is_search_newcomer, render_responder_note
+
+        _resume_first_search = await asyncio.to_thread(
+            is_search_newcomer, supabase, user_id,
+        )
         major_input = MajorAgentInput(
             describe_query=resumed_query,
             task_label=resumed_task_label,
@@ -2041,6 +2049,7 @@ async def _resume_major_agent_inner(
             compaction_summary_md=_resume_compaction_summary,
             conversation_memory_md=_resume_conversation_memory,
             target_item_id=None,
+            first_search_note=render_responder_note(_resume_first_search),
             user_id=user_id,
             conversation_id=conversation_id,
             case_id=case_id,
@@ -3958,6 +3967,13 @@ async def _route(
     # clarifying question cannot re-greet the user mid-conversation.
     welcome = resolve_welcome(supabase, user_id, conversation_id)
 
+    # البحث أولاً (agents/utils/search_first.py): no search report or draft on
+    # the account yet → a document request goes to deep_search, not the writer.
+    # One indexed read; False on any error (today's routing).
+    from agents.utils.search_first import is_search_newcomer
+
+    search_first = await asyncio.to_thread(is_search_newcomer, supabase, user_id)
+
     # «بحث شامل» (extended_search.md D34): the router chooses it. What it is told —
     # available with the mapped files, or not with the reason. None (no read) while
     # the flag is off for this user. Built before the persist below: its angle
@@ -3999,6 +4015,7 @@ async def _route(
         extended_view=extended_view,
         attachment_agent_on=attachment_agent_enabled(user_id),
         message_id=user_message_id,
+        search_first=search_first,
     )
 
     # Drain any save_memo side effects FIRST so the pinned-memo chip appears
@@ -4114,6 +4131,7 @@ async def _route(
             # «بحث شامل» only when the router chose it (D34); the planning turn
             # re-checks eligibility and falls back to today's planner silently.
             extended_allowed=bool(getattr(result, "extended", False)),
+            search_first=search_first,
         ):
             yield ev
         return
@@ -4377,8 +4395,13 @@ async def _dispatch(
     allow_handback: bool = False,
     extended_allowed: bool = False,
     extended_off: bool = False,
+    search_first: bool = False,
 ) -> AsyncGenerator[dict, None]:
     """Invoke the appropriate specialist agent and stream results.
+
+    ``search_first`` (set by ``_route`` only): البحث أولاً — the user has no
+    search or draft yet (``agents/utils/search_first.py``). A deep_search reply
+    then carries the first-search note: end on the draft as the next step.
 
     ``extended_allowed``: a deep_search dispatch may go to «بحث شامل» (flag-gated
     inside ``_run_deep_search``). True only when the router chose it
@@ -4543,6 +4566,7 @@ async def _dispatch(
             # The rendered block travels, not the state: the specialists need
             # the words, and keeping the composition in welcome.py is what makes
             # the router's greeting and a specialist's greeting identical.
+            from agents.utils.search_first import render_responder_note
             from agents.utils.welcome import render_welcome_instruction
 
             major_input = MajorAgentInput(
@@ -4554,6 +4578,9 @@ async def _dispatch(
                 conversation_memory_md=conversation_memory_md,
                 target_item_id=target_item_id,
                 welcome_instruction=render_welcome_instruction(welcome) or None,
+                first_search_note=render_responder_note(
+                    search_first and agent_family == "deep_search"
+                ),
                 user_id=user_id,
                 conversation_id=conversation_id,
                 case_id=case_id,
@@ -5462,6 +5489,8 @@ async def _run_deep_search(
             # رسائل الترحيب — set only when this dispatch is a user's opening
             # turn, in which case the responder writes their first ever reply.
             welcome_instruction=input.welcome_instruction,
+            # البحث أولاً — the user's first search: end on the draft.
+            first_search_note=input.first_search_note,
             # Live progress sink (None outside _dispatch → hook stays dead).
             emit_sse=emit_sse,
             # Unified responder (plan unified_responder.md §4.3): the router's

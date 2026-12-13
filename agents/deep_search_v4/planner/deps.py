@@ -134,6 +134,11 @@ class PlannerDeps:
     # rebuilds deps and by then the conversation is no longer new.
     welcome_instruction: str | None = None
 
+    # البحث أولاً: the note for the responder on a user's first search
+    # (``agents.utils.search_first.render_responder_note``), or None. Rebuilt on
+    # the resume leg from the same lookup, so a pause does not lose it.
+    first_search_note: str | None = None
+
     # Unified responder (plan unified_responder.md §4.3 / D4): the router's
     # ``RouterContext`` for this turn, passed through VERBATIM from
     # ``MajorAgentInput.router_context`` (already encoded — never re-encode).
@@ -248,6 +253,7 @@ def build_planner_deps(
     analyzer_checked: bool = False,
     wi_alias_map: dict[int, str] | None = None,
     welcome_instruction: str | None = None,
+    first_search_note: str | None = None,
     router_context: Any | None = None,
     welcome: Any | None = None,
 ) -> PlannerDeps:
@@ -293,6 +299,7 @@ def build_planner_deps(
         analyzer_checked=analyzer_checked,
         wi_alias_map=dict(wi_alias_map) if wi_alias_map else {},
         welcome_instruction=welcome_instruction or None,
+        first_search_note=first_search_note or None,
         router_context=router_context,
         welcome=welcome,
     )

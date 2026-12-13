@@ -574,6 +574,13 @@ class Settings(BaseSettings):
     # helpers that are critical for it. Env var name == field name.
     HELPER_FRAME_ENABLED: bool = False
 
+    # ── البحث أولاً — agents/utils/search_first.py ──────────────────────────
+    # Until a user owns their first search report or draft, a request to draft,
+    # review or edit a legal document goes to deep_search instead of the writer
+    # (owner 2026-12-13). Kill switch only: False = today's routing for everyone.
+    # Env var name == field name.
+    SEARCH_FIRST_ENABLED: bool = True
+
     # ── Attachment segmentation — .claude/plans/attachment_segmentation.md ──
     # SEGMENTER: the segmenter helper runs on attachments over 5,000 chars and
     # stores pages + sections (migration 215 must be applied first). Nobody

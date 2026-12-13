@@ -24,4 +24,16 @@ async def hide_on_planner_handback(
     return tool_def
 
 
-__all__ = ["hide_on_planner_handback"]
+async def hide_edit_on_handback_or_search_first(
+    ctx: RunContext[Any], tool_def: ToolDefinition
+) -> ToolDefinition | None:
+    """``prepare`` hook for ``edit_artifact``: the hand-back rule above, plus
+    البحث أولاً — a user with no search yet (``deps.search_first``) has nothing
+    of ours to edit, so an edit asked for is their own pasted draft, and that
+    goes to deep_search first (``agents/utils/search_first.py``)."""
+    if getattr(ctx.deps, "search_first", False):
+        return None
+    return await hide_on_planner_handback(ctx, tool_def)
+
+
+__all__ = ["hide_edit_on_handback_or_search_first", "hide_on_planner_handback"]

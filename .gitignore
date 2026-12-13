@@ -102,6 +102,7 @@ agents/tests/*
 # question answered but left open — none of it raises; the user just sees wrong
 # questions
 !agents/tests/test_follow_up_questions_wiring.py
+!agents/tests/test_search_first.py
 !agents/helpers/tests/
 !agents/memory/attachment_segmenter/tests/
 # the angle map (relationship_map.md §4, 2026-11-21): masking round trip, section-id

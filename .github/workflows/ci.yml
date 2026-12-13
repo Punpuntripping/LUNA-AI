@@ -124,6 +124,7 @@ jobs:
             agents/memory/angle_mapper/tests/ \
             agents/memory/search_assessor/tests/ \
             agents/tests/test_follow_up_questions_wiring.py \
+            agents/tests/test_search_first.py \
             backend/tests/test_follow_up_questions.py \
             agents/memory/artifact_summarizer/tests/test_attachment_prompt_rules.py \
             agents/memory/ocr_extractor/tests/test_page_rows.py \

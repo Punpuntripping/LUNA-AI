@@ -446,6 +446,10 @@ class ResponderInput:
     #: (``PlannerDeps.welcome_instruction``, ``MajorAgentInput``). Wins over
     #: ``welcome`` when set; same bytes either way.
     welcome_instruction: str | None = None
+    #: البحث أولاً — the rendered first-search note
+    #: (``agents.utils.search_first.render_responder_note``): a user's first
+    #: search, possibly for a document they asked for. deep_search mode only.
+    first_search_note: str | None = None
     profession_group: str | None = None
     style_profile: str | None = None
     #: §6.1 rule 7 (no nag): the status of the follow-up question asked under

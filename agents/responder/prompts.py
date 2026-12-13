@@ -755,7 +755,8 @@ _CLOSING_INSTRUCTION: dict[ResponderMode, str] = {
 def build_turn_message(inp: ResponderInput) -> str:
     """The dynamic tail — the user message. Order fixed (§4.2):
 
-    welcome block → mode framing → artifact package → user profile →
+    welcome block → first-search note (deep_search only) → mode framing →
+    artifact package → user profile →
     profession flag → previous follow-up status (§6.1 rule 7) → closing
     instruction.
     """
@@ -767,6 +768,9 @@ def build_turn_message(inp: ResponderInput) -> str:
     ).strip()
     if welcome:
         sections.append(welcome)
+    first_search = (inp.first_search_note or "").strip() if inp.mode == "deep_search" else ""
+    if first_search:
+        sections.append(first_search)
     framing = render_mode_framing(inp)
     if framing:
         sections.append(framing)

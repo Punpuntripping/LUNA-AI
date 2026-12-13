@@ -1109,9 +1109,10 @@ def build_responder_instructions(deps) -> str:
     ``deps._decision.planner_brief`` (when non-empty) so the chat summary stays
     aligned with the framing the executors + aggregator already used.
 
-    Order: today's date → welcome block → conversation context
+    Order: today's date → welcome block → first-search note (البحث أولاً,
+    omitted when not set) → conversation context
     (:func:`render_responder_context`, omitted when empty) → mode framing →
-    planner_brief → digest. Same on the degraded path.
+    planner_brief → digest. Same on the degraded path, without the note.
 
     Registered as an ``@agent.instructions`` callback on ``planner_responder``.
     """
@@ -1131,6 +1132,11 @@ def build_responder_instructions(deps) -> str:
         welcome_block = f"{welcome_block}\n"
     context_block = render_responder_context(deps)
     today = f"{today_line()}\n\n"
+    # البحث أولاً — a user's first search, possibly for a document they asked
+    # for: end on the draft. Not on the degraded path: nothing to build on.
+    first_search_block = getattr(deps, "first_search_note", None) or ""
+    if first_search_block:
+        first_search_block = f"{first_search_block}\n"
 
     if agg is None:
         # Degraded path — phase 2 produced nothing. Keep the responder honest.
@@ -1169,7 +1175,7 @@ def build_responder_instructions(deps) -> str:
     )
 
     return f"""\
-{today}{welcome_block}{context_block}{framing}
+{today}{welcome_block}{first_search_block}{context_block}{framing}
 
 {planner_brief_block}## Search outcome (a digest for reference — do not copy it verbatim)
 
