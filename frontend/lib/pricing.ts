@@ -1164,7 +1164,7 @@ export const YEARLY_REFUND_POLICY_NOTE = `الدفعات السنوية: است�
 // deliberately carries no tax breakdown (backend/tests/test_receipts.py).
 
 /**
- * Shown ONLY at the refund action (PaymentHistoryDialog — owner decision
+ * Shown ONLY at the refund action (PaymentHistoryPanel — owner decision
  * 2026-08-04): out of context it reads as an anytime-refund promise.
  * «أول 24 ساعة من الاشتراك» anchors the window to the purchase, matching the
  * server's paid_at arithmetic. /terms carries the long-form version.

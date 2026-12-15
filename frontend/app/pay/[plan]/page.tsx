@@ -803,7 +803,7 @@ export default function PayPlanPage() {
       )}
 
       {/* Refund terms are deliberately NOT here (owner, 2026-08-04): shown
-          only at the refund action itself (PaymentHistoryDialog), where they
+          only at the refund action itself (PaymentHistoryPanel, the «سجل المدفوعات» tab), where they
           can't be misread as a general anytime-refund promise. */}
       <footer className="flex flex-col gap-2 border-t border-border pt-5">
         <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">

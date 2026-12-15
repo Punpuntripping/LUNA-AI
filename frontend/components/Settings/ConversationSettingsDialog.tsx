@@ -46,8 +46,8 @@ interface ConversationSettingsDialogProps {
 /**
  * إعدادات المحادثة — groups the per-conversation-behavior preferences in one
  * dialog: مستوى التفصيل (deep-search verbosity), وضع السرية (identifier
- * masking) and الإشعارات (web push, per device). Mirrors `UsageLimitsDialog` /
- * `RedeemCodeDialog` structure.
+ * masking) and الإشعارات (web push, per device). Mirrors `UsageLimitsDialog`
+ * structure.
  *
  * The masking switch is bound to `preferences-store.privacyMasking`
  * (optimistic PATCH via `setPrivacyMasking`). Turning masking OFF is gated

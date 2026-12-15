@@ -27,7 +27,7 @@ import { useConversationSettingsDialogStore } from "@/stores/conversation-settin
  * one of those branches is ever mounted — so this is exactly one instance of
  * each dialog at any viewport width. Do not mount either dialog anywhere else.
  *
- * The remaining settings dialogs (تفعيل برمز، إعدادات الحساب، سجل المدفوعات)
+ * The remaining settings dialogs (إعدادات الوكلاء، ترقية باقتك، إعدادات الحساب)
  * deliberately stay on local state inside `SidebarFooter`: nothing outside the
  * sidebar opens them, so they have no reason to pay for a store.
  */

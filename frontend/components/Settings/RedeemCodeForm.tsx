@@ -9,15 +9,16 @@ import type { RedeemCodeResponse } from "@/types";
 /**
  * The activation-code form itself — input, error, submit, success card.
  *
- * Extracted from `RedeemCodeDialog` when the two-week «تفعيل برمز» popup
- * (`components/promo`) became a second entry point: both need identical
+ * Shared by the two-week «تفعيل برمز» popup (`components/promo`) and the
+ * «عندك رمز تفعيل؟» field in «ترقية باقتك» (`SubscriptionDialog`, which
+ * replaced the old «تفعيل برمز» settings row): both need identical
  * normalization and identical error rendering, and the one thing that must
  * never drift between them is what a code does when you type it. Each caller
- * supplies its own Dialog shell, its own headline, and its own footer buttons.
+ * supplies its own shell, its own headline, and its own footer buttons.
  *
  * State lives here and dies with the component. Both callers render this
- * inside a Radix `DialogContent`, which unmounts on close, so a dismissed
- * dialog always reopens on a clean field with no stale error.
+ * inside Radix content that unmounts on close, so a dismissed dialog always
+ * reopens on a clean field with no stale error.
  */
 
 /** Normalize as the user types: uppercase, drop anything that isn't a base32
@@ -39,12 +40,17 @@ interface RedeemCodeFormProps {
   footer?: React.ReactNode;
   /** Rendered under the success card once a code has activated. */
   successFooter?: React.ReactNode;
+  /** Focus the field on mount — right in a dialog that is only this form,
+   *  wrong at the foot of «ترقية باقتك», where it would scroll past the plan
+   *  and raise the keyboard on a phone. */
+  autoFocus?: boolean;
 }
 
 export function RedeemCodeForm({
   onRedeemed,
   footer,
   successFooter,
+  autoFocus = true,
 }: RedeemCodeFormProps) {
   const [code, setCode] = useState("");
   const redeem = useRedeemCode();
@@ -98,7 +104,7 @@ export function RedeemCodeForm({
           if (e.key === "Enter") handleSubmit();
         }}
         placeholder="مثال: K7P2M"
-        autoFocus
+        autoFocus={autoFocus}
         dir="ltr"
         data-testid="redeem-code-input"
         className="w-full rounded-md border border-input bg-background px-3 py-2 text-center font-mono text-lg uppercase tracking-[0.3em] ring-offset-background outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-sm placeholder:tracking-normal placeholder:text-muted-foreground"

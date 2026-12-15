@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ShieldCheck, Sparkles, Zap } from "lucide-react";
+import { ShieldCheck, Sparkles, Zap } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -10,8 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { PlanPrice } from "@/components/pricing/PlanPrice";
-import { PlanCheckoutCta } from "@/components/pricing/PlanCheckoutCta";
+import { PlanCard } from "@/components/pricing/PlanCard";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
 import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import {
@@ -31,7 +30,6 @@ import { useEarlyAdopterStore } from "@/stores/early-adopter-store";
 import { useIntroOfferStore } from "@/stores/intro-offer-store";
 import { useFreeTrialStore } from "@/stores/free-trial-store";
 import { useClaimFreeTrial } from "@/hooks/use-claim-free-trial";
-import { IntroOfferSummary } from "@/components/promo/IntroOfferSummary";
 import { FreeTrialCard } from "@/components/promo/FreeTrialCard";
 import {
   FREE_TRIAL_COPY,
@@ -506,83 +504,22 @@ export function QuotaUpgradeDialog({
             const offer =
               offerOnCard && plan.id === INTRO_OFFER_PLAN_ID ? introOffer : null;
             return (
-              <div
+              <PlanCard
                 key={plan.id}
-                className={`relative flex flex-col rounded-2xl border bg-card p-5 ${
-                  plan.highlighted || offer
-                    ? "border-primary shadow-lg"
-                    : "border-border"
-                }`}
-                data-testid={offer ? "intro-offer-card" : undefined}
-              >
-                {(offer || plan.highlighted) && (
-                  <span className="absolute -top-3 right-5 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground">
-                    {offer
-                      ? INTRO_OFFER_COPY.headline(offer.profession_group)
-                      : "الأكثر شيوعاً"}
-                  </span>
-                )}
-
-                <h3 className="text-base font-bold text-foreground">
-                  {plan.nameAr}
-                </h3>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {plan.tagline}
-                </p>
-
-                {offer ? (
-                  // The offer's own block carries the schedule (price and months
-                  // from the server), the non-refundable first payment, the
-                  // cancel line, «المقاعد محدودة» and the promo-terms link.
-                  <IntroOfferSummary offer={offer} className="mt-4" />
-                ) : (
-                  <>
-                    <PlanPrice
-                      price={pricing.price}
-                      listPrice={pricing.listPrice}
-                      period={plan.period}
-                      className="mt-4"
-                    />
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {pricing.billingNote}
-                    </p>
-                    {pricing.isPromo && (
-                      <p className="mt-1.5 text-xs font-medium text-primary">
-                        {SEATS_LIMITED_NOTE}
-                      </p>
-                    )}
-                  </>
-                )}
-
-                <ul className="mt-5 flex flex-col gap-2.5">
-                  {plan.features.map((feature) => (
-                    <li
-                      key={feature}
-                      className="flex items-start gap-2 text-sm text-foreground"
-                    >
-                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-                      <span>{feature}</span>
-                    </li>
-                  ))}
-                </ul>
-
-                <div className="mt-auto pt-6">
-                  <PlanCheckoutCta
-                    planId={plan.id}
-                    highlighted={plan.highlighted || offer !== null}
-                    label={onPaidPlan ? "ترقية الآن" : "اشترك الآن"}
-                    onClick={
-                      offer
-                        ? () =>
-                            track("intro_offer_cta", {
-                              trigger: "quota",
-                              group: offer.profession_group,
-                            })
-                        : undefined
-                    }
-                  />
-                </div>
-              </div>
+                plan={plan}
+                pricing={pricing}
+                offer={offer}
+                ctaLabel={onPaidPlan ? "ترقية الآن" : "اشترك الآن"}
+                onCtaClick={
+                  offer
+                    ? () =>
+                        track("intro_offer_cta", {
+                          trigger: "quota",
+                          group: offer.profession_group,
+                        })
+                    : undefined
+                }
+              />
             );
           })}
         </div>

@@ -1,28 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   BookMarked,
-  Briefcase,
+  Bot,
   ChevronDown,
   CreditCard,
   Gauge,
   Info,
-  KeyRound,
   LogOut,
-  Receipt,
   Settings,
-  Smartphone,
   SlidersHorizontal,
-  Sparkles,
   User,
   UserCog,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/auth-store";
-import { useOnboardingStore } from "@/stores/onboarding-store";
-import { useEduStore } from "@/stores/edu-store";
-import { EDU_SYLLABUS } from "@/components/edu/edu-syllabus";
 import { useUsageDialogStore } from "@/stores/usage-dialog-store";
 import { useConversationSettingsDialogStore } from "@/stores/conversation-settings-dialog-store";
 import { LEGAL_ROUTES } from "@/lib/legal";
@@ -41,16 +34,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { RedeemCodeDialog } from "@/components/Settings/RedeemCodeDialog";
 import { AccountSettingsDialog } from "@/components/Settings/AccountSettingsDialog";
-import { PaymentHistoryDialog } from "@/components/Settings/PaymentHistoryDialog";
-import { InstallAppDialog } from "@/components/Settings/InstallAppDialog";
+import { AgentSettingsDialog } from "@/components/Settings/AgentSettingsDialog";
+import { SubscriptionDialog } from "@/components/Settings/SubscriptionDialog";
 import { AnnouncementsBell } from "@/components/announcements/AnnouncementsBell";
-import {
-  detectInstallPlatform,
-  isStandalone,
-  useDeferredInstallPrompt,
-} from "@/lib/install-app";
 
 /**
  * عن ريحان expandable — a mirror of the public header's «عن ريحان» dropdown
@@ -90,32 +77,12 @@ export function SidebarFooter() {
   const openConversationSettings = useConversationSettingsDialogStore(
     (s) => s.open,
   );
-  const [redeemOpen, setRedeemOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [lessonsOpen, setLessonsOpen] = useState(false);
-  const [installOpen, setInstallOpen] = useState(false);
-  // «ثبّت ريحان على جوالك» shows on phones (or wherever Chrome offers an
-  // install prompt) and disappears inside the installed app. Resolved after
-  // mount — UA and display-mode are client-only.
-  const [isPhone, setIsPhone] = useState(false);
-  const [installed, setInstalled] = useState(false);
-  const { canPrompt } = useDeferredInstallPrompt();
-  useEffect(() => {
-    setIsPhone(detectInstallPlatform() !== "other");
-    setInstalled(isStandalone());
-  }, []);
-  const showInstallRow = !installed && (isPhone || canPrompt);
-  // The settings popover is CONTROLLED so a lesson click can close the whole
-  // menu stack. Without it the flyout and its parent stay open on top of the
-  // lesson card the click just summoned.
+  // CONTROLLED so closing it can also fold «عن ريحان» back up (below).
   const [settingsOpen, setSettingsOpen] = useState(false);
-
-  const closeMenus = () => {
-    setLessonsOpen(false);
-    setSettingsOpen(false);
-  };
 
   const handleLogout = async () => {
     await logout();
@@ -148,10 +115,7 @@ export function SidebarFooter() {
               setSettingsOpen(open);
               // Reopen collapsed — a stale-expanded عن ريحان section can push
               // the popover taller than a short viewport and clip its top rows.
-              if (!open) {
-                setAboutOpen(false);
-                setLessonsOpen(false);
-              }
+              if (!open) setAboutOpen(false);
             }}
           >
             <Tooltip>
@@ -191,6 +155,20 @@ export function SidebarFooter() {
                   </span>
                   <span className="text-muted-foreground">›</span>
                 </Button>
+                {/* Empty for now (owner, 2026-12-15) — the row holds its place
+                    beside إعدادات المحادثة; the settings land later. */}
+                <Button
+                  variant="ghost"
+                  className="w-full justify-between gap-2 px-2 text-sm font-medium"
+                  onClick={() => setAgentsOpen(true)}
+                  data-testid="sidebar-settings-agents-trigger"
+                >
+                  <span className="flex items-center gap-2">
+                    <Bot className="h-4 w-4" />
+                    إعدادات الوكلاء
+                  </span>
+                  <span className="text-muted-foreground">›</span>
+                </Button>
                 <Button
                   variant="ghost"
                   className="w-full justify-between gap-2 px-2 text-sm font-medium"
@@ -203,15 +181,21 @@ export function SidebarFooter() {
                   </span>
                   <span className="text-muted-foreground">›</span>
                 </Button>
+                {/* ONE place to manage the subscription (owner, 2026-12-15).
+                    This row used to open the public /pricing page while the
+                    plan, cancel and stored card sat in إعدادات الحساب and the
+                    receipts in their own row; all of it is this dialog now —
+                    the 24h refund button included, in its «سجل المدفوعات» tab,
+                    so it stays findable without an email to support. */}
                 <Button
                   variant="ghost"
                   className="w-full justify-between gap-2 px-2 text-sm font-medium"
-                  onClick={() => setRedeemOpen(true)}
-                  data-testid="sidebar-settings-redeem-trigger"
+                  onClick={() => setSubscriptionOpen(true)}
+                  data-testid="sidebar-settings-subscription-trigger"
                 >
                   <span className="flex items-center gap-2">
-                    <KeyRound className="h-4 w-4" />
-                    تفعيل برمز
+                    <CreditCard className="h-4 w-4" />
+                    ترقية باقتك
                   </span>
                   <span className="text-muted-foreground">›</span>
                 </Button>
@@ -224,34 +208,6 @@ export function SidebarFooter() {
                   <span className="flex items-center gap-2">
                     <UserCog className="h-4 w-4" />
                     إعدادات الحساب
-                  </span>
-                  <span className="text-muted-foreground">›</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="w-full justify-between gap-2 px-2 text-sm font-medium"
-                  onClick={() => router.push("/pricing")}
-                  data-testid="sidebar-settings-pricing"
-                >
-                  <span className="flex items-center gap-2">
-                    <CreditCard className="h-4 w-4" />
-                    ترقية باقتك
-                  </span>
-                  <span className="text-muted-foreground">›</span>
-                </Button>
-                {/* سجل المدفوعات sits directly under ترقية باقتك — buy and
-                    receipts are the same errand, and the 24h refund button
-                    lives inside this dialog, so it must be findable without
-                    an email to support. */}
-                <Button
-                  variant="ghost"
-                  className="w-full justify-between gap-2 px-2 text-sm font-medium"
-                  onClick={() => setReceiptsOpen(true)}
-                  data-testid="sidebar-settings-receipts-trigger"
-                >
-                  <span className="flex items-center gap-2">
-                    <Receipt className="h-4 w-4" />
-                    سجل المدفوعات
                   </span>
                   <span className="text-muted-foreground">›</span>
                 </Button>
@@ -274,24 +230,13 @@ export function SidebarFooter() {
                   </span>
                   <span className="text-muted-foreground">›</span>
                 </Button>
-                {showInstallRow && (
-                  <Button
-                    variant="ghost"
-                    className="w-full justify-between gap-2 px-2 text-sm font-medium"
-                    onClick={() => setInstallOpen(true)}
-                    data-testid="sidebar-settings-install-app"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Smartphone className="h-4 w-4" />
-                      ثبّت ريحان على جوالك
-                    </span>
-                    <span className="text-muted-foreground">›</span>
-                  </Button>
-                )}
                 <Separator />
-                {/* Bottom group = 2 expandables mirroring the public header:
-                    عن ريحان (السياسات folded in) · اكتشف ريحان (the 8 lessons
-                    of «سلسلة تعلّم ريحان», folded in — 2026-08-16). */}
+                {/* Bottom group = «عن ريحان» alone, an expandable mirroring
+                    the public header (السياسات folded in). «اكتشف ريحان» (the
+                    lessons flyout, with «تغيير المهنة») and «ثبّت ريحان على
+                    جوالك» were removed in the 2026-12-15 regroup, as was
+                    «تفعيل برمز» (its field moved into ترقية باقتك). The lessons
+                    still drip in chat and live at /learn. */}
                 <div>
                   <Button
                     variant="ghost"
@@ -327,103 +272,6 @@ export function SidebarFooter() {
                     </div>
                   )}
                 </div>
-                {/* «اكتشف ريحان» — now the browse surface for «سلسلة تعلّم
-                    ريحان». The series drips these one per 4 turns; this is
-                    where a user reads one on demand instead of waiting, or
-                    re-reads one already delivered.
-
-                    Replaces the old row that opened the «اتعرف على ريحان»
-                    dialog. That dialog is NOT orphaned: it auto-opens after
-                    payment (edu_series §8 A2) and is still reachable as the
-                    first entry below, so the only manual re-entry survives.
-
-                    «جولة المخرجات» was deleted from this popover by owner
-                    request (2026-08-16). The tour itself still exists and still
-                    auto-runs once over the demo conversation — only its manual
-                    re-entry is gone. */}
-                {/* A FLYOUT, not an inline accordion: the lessons are their own
-                    list, and pushing 10 rows into a popover that already holds
-                    8 would make the settings menu scroll on any short viewport.
-
-                    `side="left"` is physical, and in this RTL layout the sidebar
-                    sits on the RIGHT — so left is away from it. `collisionPadding`
-                    lets Radix flip to the right when there is no room (a narrow
-                    viewport), which is also what keeps this usable on a phone. */}
-                <Popover open={lessonsOpen} onOpenChange={setLessonsOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      className="w-full justify-between gap-2 px-2 text-sm font-medium"
-                      aria-expanded={lessonsOpen}
-                      data-testid="sidebar-settings-lessons"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Sparkles className="h-4 w-4" />
-                        اكتشف ريحان
-                      </span>
-                      <span className="text-muted-foreground">›</span>
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent
-                    side="left"
-                    align="start"
-                    sideOffset={8}
-                    collisionPadding={8}
-                    className="max-h-[min(70dvh,28rem)] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto p-1.5"
-                    data-testid="sidebar-settings-lessons-panel"
-                  >
-                    <div className="flex flex-col gap-0.5" dir="rtl">
-                      {/* Was «جولة التعريف السريعة» until the 4-step tour was
-                          retired (2026-10-21). The same dialog now asks only
-                          the profession, with the stored answer pre-selected. */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          useOnboardingStore.getState().open();
-                          closeMenus();
-                        }}
-                        data-testid="sidebar-settings-profession-trigger"
-                        className="flex items-center gap-2 rounded-md px-2 py-1.5 text-start text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <Briefcase className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">تغيير المهنة</span>
-                      </button>
-                      <Separator className="my-1" />
-                      {EDU_SYLLABUS.map((lesson) => (
-                        <button
-                          key={lesson.id}
-                          type="button"
-                          onClick={() => {
-                            // Close the menu stack, then show. Order is
-                            // cosmetic only — `showLesson` deliberately does
-                            // NOT gate on an open modal, because this popover
-                            // is itself `role="dialog"` and would have blocked
-                            // its own lesson. See the note in edu-store.
-                            closeMenus();
-                            useEduStore.getState().showLesson(lesson.id);
-                          }}
-                          data-testid={`sidebar-settings-lesson-${lesson.id}`}
-                          className="flex items-center gap-2 rounded-md px-2 py-1.5 text-start text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          <lesson.icon className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">{lesson.title}</span>
-                        </button>
-                      ))}
-                      <Separator className="my-1" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          window.open("/learn", "_blank");
-                          closeMenus();
-                        }}
-                        data-testid="sidebar-settings-learn"
-                        className="rounded-md px-2 py-1.5 text-start text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        المزيد من الأدلة
-                      </button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
               </div>
             </PopoverContent>
           </Popover>
@@ -431,16 +279,15 @@ export function SidebarFooter() {
               they live in SidebarDialogs, outside the mobile Sheet, because
               edu lesson buttons must be able to open them with the drawer
               shut. The three below are sidebar-only and stay local. */}
-          <RedeemCodeDialog open={redeemOpen} onOpenChange={setRedeemOpen} />
+          <AgentSettingsDialog open={agentsOpen} onOpenChange={setAgentsOpen} />
+          <SubscriptionDialog
+            open={subscriptionOpen}
+            onOpenChange={setSubscriptionOpen}
+          />
           <AccountSettingsDialog
             open={accountOpen}
             onOpenChange={setAccountOpen}
           />
-          <PaymentHistoryDialog
-            open={receiptsOpen}
-            onOpenChange={setReceiptsOpen}
-          />
-          <InstallAppDialog open={installOpen} onOpenChange={setInstallOpen} />
           <ThemeToggle />
           <Tooltip>
             <TooltipTrigger asChild>

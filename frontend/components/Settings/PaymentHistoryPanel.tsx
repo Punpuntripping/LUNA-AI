@@ -3,13 +3,6 @@
 import { useMemo, useState } from "react";
 import { Loader2, Receipt } from "lucide-react";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -223,23 +216,19 @@ function PaymentRow({ item, onRefund, refundingId }: PaymentRowProps) {
   );
 }
 
-interface PaymentHistoryDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
 /**
  * سجل المدفوعات — the receipts list, and the surface that makes the 24-hour
  * refund promise real rather than a favour granted over email.
  *
- * Mirrors `UsageLimitsDialog`: fetched only while open, Arabic throughout,
- * RTL-scoped `DialogContent`.
+ * A tab of «ترقية باقتك» (`SubscriptionDialog`) since the settings menu was
+ * regrouped (2026-12-15): buying and receipts are the same errand. It was its
+ * own dialog before; only the shell changed. Rendered inside a Radix
+ * `TabsContent`, which unmounts when another tab (or the dialog) closes — so
+ * the list is fetched only while this tab shows, and a half-confirmed refund
+ * never survives a close.
  */
-export function PaymentHistoryDialog({
-  open,
-  onOpenChange,
-}: PaymentHistoryDialogProps) {
-  const { data, isLoading, isError } = usePaymentHistory(open);
+export function PaymentHistoryPanel() {
+  const { data, isLoading, isError } = usePaymentHistory(true);
   const refund = useRefundPayment();
 
   const [confirming, setConfirming] = useState<PaymentHistoryItem | null>(null);
@@ -249,15 +238,6 @@ export function PaymentHistoryDialog({
   // The yearly refund rule is stated only when a yearly row is actually
   // listed — refund copy stays at the refund action (owner 2026-08-04).
   const hasYearlyRow = payments.some((item) => item.billing_term === "yearly");
-
-  const handleOpenChange = (next: boolean) => {
-    if (!next) {
-      setConfirming(null);
-      setRefundError(null);
-      refund.reset();
-    }
-    onOpenChange(next);
-  };
 
   const confirmRefund = async () => {
     if (!confirming) return;
@@ -342,36 +322,25 @@ export function PaymentHistoryDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent
-          className="max-h-[85dvh] max-w-md overflow-y-auto"
-          presentation="mobileSheet"
-          dir="rtl"
-          lang="ar"
-          data-testid="payment-history-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle>سجل المدفوعات</DialogTitle>
-            <DialogDescription>
-              عمليات الدفع السابقة وحالتها، وطلب الاسترداد خلال المدة المسموحة.
-            </DialogDescription>
-          </DialogHeader>
+      <div className="flex flex-col gap-3" data-testid="payment-history-panel">
+        <p className="text-sm text-muted-foreground">
+          عمليات الدفع السابقة وحالتها، وطلب الاسترداد خلال المدة المسموحة.
+        </p>
 
-          {body}
+        {body}
 
-          <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-            {REFUND_POLICY_NOTE}
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          {REFUND_POLICY_NOTE}
+        </p>
+        {hasYearlyRow && (
+          <p
+            className="text-xs leading-relaxed text-muted-foreground"
+            data-testid="payment-yearly-refund-note"
+          >
+            {YEARLY_REFUND_POLICY_NOTE}
           </p>
-          {hasYearlyRow && (
-            <p
-              className="text-xs leading-relaxed text-muted-foreground"
-              data-testid="payment-yearly-refund-note"
-            >
-              {YEARLY_REFUND_POLICY_NOTE}
-            </p>
-          )}
-        </DialogContent>
-      </Dialog>
+        )}
+      </div>
 
       <AlertDialog
         open={confirming !== null}
