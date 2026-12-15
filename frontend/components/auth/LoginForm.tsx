@@ -19,6 +19,7 @@ import {
 // The "G" mark moved to the shared quick-signup module so the gate surfaces
 // and this form render the identical logo.
 import { GoogleIcon } from "@/components/auth/GoogleQuickSignup";
+import { AppleIcon } from "@/components/auth/AppleIcon";
 import { carryLanding } from "@/lib/library/carry";
 import { PasswordInput } from "@/components/ui/password-input";
 import { EmailOtpLogin } from "@/components/auth/EmailOtpLogin";
@@ -50,6 +51,38 @@ const registerSchema = loginSchema.extend({
 type LoginFormData = z.infer<typeof loginSchema>;
 type RegisterFormData = z.infer<typeof registerSchema>;
 
+// Both buttons run the same Supabase OAuth round trip through /auth/callback.
+type OAuthProvider = "google" | "apple";
+const OAUTH_NAME: Record<OAuthProvider, string> = {
+  google: "Google",
+  apple: "Apple",
+};
+const oauthErrorMessage = (provider: OAuthProvider) =>
+  `تعذّر تسجيل الدخول عبر ${OAUTH_NAME[provider]}. حاول مرة أخرى.`;
+
+// /auth/callback reports a provider failure as a bare `?error=oauth`, without
+// saying which provider. The button that started the round trip notes it here
+// so the message names the right one. A PKCE round trip has to finish in the
+// browser that started it anyway, so this tab's sessionStorage is the right
+// scope. Storage can throw (Safari private mode); Google is the fallback.
+const OAUTH_PROVIDER_KEY = "rayhan.oauth_provider";
+function rememberOAuthProvider(provider: OAuthProvider): void {
+  try {
+    sessionStorage.setItem(OAUTH_PROVIDER_KEY, provider);
+  } catch {
+    /* storage unavailable: the error message falls back to Google */
+  }
+}
+function recallOAuthProvider(): OAuthProvider {
+  try {
+    return sessionStorage.getItem(OAUTH_PROVIDER_KEY) === "apple"
+      ? "apple"
+      : "google";
+  } catch {
+    return "google";
+  }
+}
+
 // -----------------------------------------------
 // Component
 // -----------------------------------------------
@@ -60,7 +93,9 @@ export function LoginForm() {
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  // Which OAuth button is waiting on its redirect (null = neither).
+  const [oauthLoading, setOauthLoading] = useState<OAuthProvider | null>(null);
+  const isOAuthLoading = oauthLoading !== null;
   const [serverError, setServerError] = useState<string | null>(null);
   // Neutral, non-destructive message (e.g. an email link that could not be
   // exchanged here). Deliberately separate from serverError — it is not a
@@ -134,8 +169,9 @@ export function LoginForm() {
 
     // Surface OAuth failures redirected back from /auth/callback?error=oauth.
     if (params.get("error") === "oauth") {
-      track("login_failed", { method: "google", reason: "oauth_callback" });
-      setServerError("تعذّر تسجيل الدخول عبر Google. حاول مرة أخرى.");
+      const provider = recallOAuthProvider();
+      track("login_failed", { method: provider, reason: "oauth_callback" });
+      setServerError(oauthErrorMessage(provider));
       // Drop the error from the address bar but keep `next` — and the `u` that
       // scopes it, or a reload would silently un-scope the return-to and hand
       // it to whichever account retries.
@@ -331,18 +367,18 @@ export function LoginForm() {
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleOAuthSignIn = async (provider: OAuthProvider) => {
     setServerError(null);
     setWarning(null);
-    track("login_submitted", { method: "google", mode });
+    track("login_submitted", { method: provider, mode });
 
-    // In register mode the checkbox gates Google too (Google auto-creates the
-    // account on first sign-in). The always-visible fine print under the button
-    // covers the login-mode / first-time-Google path by action.
+    // In register mode the checkbox gates Google and Apple too (both create
+    // the account on first sign-in). The always-visible fine print under the
+    // buttons covers the login-mode / first-time path by action.
     if (mode === "register" && !agreedToTerms) {
       setErrors({ terms: "يجب الموافقة على الشروط وسياسة الخصوصية" });
       track("login_failed", {
-        method: "google",
+        method: provider,
         mode,
         reason: "validation",
         fields: "terms",
@@ -350,13 +386,14 @@ export function LoginForm() {
       return;
     }
 
-    // The page is about to navigate to Google; send now rather than trust the
-    // departure flush inside an in-app webview.
+    // The page is about to navigate to the provider; send now rather than
+    // trust the departure flush inside an in-app webview.
     flushAnalytics();
-    setIsGoogleLoading(true);
+    rememberOAuthProvider(provider);
+    setOauthLoading(provider);
 
     const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
+      provider,
       options: {
         // `next` rides through Google and back into /auth/callback, which
         // re-validates it before redirecting (§7.2 path B).
@@ -378,12 +415,12 @@ export function LoginForm() {
       },
     });
 
-    // On success the browser navigates away to Google — this only runs on
-    // failure (e.g. provider misconfigured), so re-enable the button.
+    // On success the browser navigates away to the provider — this only runs
+    // on failure (e.g. provider misconfigured), so re-enable the buttons.
     if (error) {
-      track("login_failed", { method: "google", mode, reason: "oauth_init" });
-      setServerError("تعذّر تسجيل الدخول عبر Google. حاول مرة أخرى.");
-      setIsGoogleLoading(false);
+      track("login_failed", { method: provider, mode, reason: "oauth_init" });
+      setServerError(oauthErrorMessage(provider));
+      setOauthLoading(null);
     }
   };
 
@@ -648,7 +685,7 @@ export function LoginForm() {
           type="submit"
           disabled={
             isSubmitting ||
-            isGoogleLoading ||
+            isOAuthLoading ||
             (mode === "register" && !agreedToTerms)
           }
           className="w-full flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -670,7 +707,7 @@ export function LoginForm() {
                 setWarning(null);
                 setNotice(null);
               }}
-              disabled={isSubmitting || isGoogleLoading}
+              disabled={isSubmitting || isOAuthLoading}
               className="min-h-11 px-2 text-sm font-medium text-primary hover:text-primary/80 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               data-testid="email-otp-link"
             >
@@ -689,11 +726,11 @@ export function LoginForm() {
         {/* Google sign-in */}
         <button
           type="button"
-          onClick={handleGoogleSignIn}
-          disabled={isSubmitting || isGoogleLoading}
+          onClick={() => handleOAuthSignIn("google")}
+          disabled={isSubmitting || isOAuthLoading}
           className="w-full flex items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2.5 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {isGoogleLoading ? (
+          {oauthLoading === "google" ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <GoogleIcon />
@@ -701,10 +738,27 @@ export function LoginForm() {
           المتابعة مع Google
         </button>
 
-        {/* Google consent fine-print — always visible (covers first-time
-            Google sign-in, which auto-creates an account, in both modes). */}
+        {/* Apple sign-in — same round trip and the same bordered style. */}
+        <button
+          type="button"
+          onClick={() => handleOAuthSignIn("apple")}
+          disabled={isSubmitting || isOAuthLoading}
+          className="w-full flex items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2.5 text-sm font-medium text-foreground hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          data-testid="apple-signin"
+        >
+          {oauthLoading === "apple" ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <AppleIcon />
+          )}
+          المتابعة مع Apple
+        </button>
+
+        {/* OAuth consent fine-print — always visible (covers a first-time
+            Google or Apple sign-in, which auto-creates an account, in both
+            modes). */}
         <p className="text-center text-xs leading-relaxed text-muted-foreground">
-          بالمتابعة عبر Google، فإنك توافق على{" "}
+          بالمتابعة عبر Google أو Apple، فإنك توافق على{" "}
           <Link
             href={LEGAL_ROUTES.terms}
             target="_blank"
