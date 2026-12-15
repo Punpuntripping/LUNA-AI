@@ -1755,16 +1755,29 @@ def test_offers_same_store_plan_and_downgrades_are_not_offered(env, db, monkeypa
     assert out["max"]["product_id"] == "rayhan_max_monthly"
 
 
-def test_offers_web_subscriber_sees_ends_web_plan(env, db, monkeypatch):
+@pytest.mark.parametrize("store", ["apple", "google"])
+@pytest.mark.parametrize("plan_id", ["basic", "pro", "max"])
+@pytest.mark.parametrize("renewal_cancelled", [False, True])
+def test_offers_web_subscriber_gets_nothing_to_buy(env, db, monkeypatch, store, plan_id, renewal_cancelled):
+    # A running web plan (renewing or cancelled-but-running, Basic included) is
+    # never replaced from the app: no offer, no ends_web_plan, no crossover.
+    db.tables["user_subscriptions"].append({
+        "user_id": USER, "plan_id": plan_id, "source": "payment",
+        "expires_at": _iso(_now() + timedelta(days=5)),
+        "renewal_cancelled_at": _iso(_now() - timedelta(days=1)) if renewal_cancelled else None})
+    out = offers(db, monkeypatch, store, ALL_APPLE_SUBS if store == "apple" else None)
+    assert out["enabled"] is True and out["managed_by"] == "moyasar" and out["current_plan"] == plan_id
+    assert out["pro"] is None and out["pro_plus"] is None and out["max"] is None
+    assert out["basic"] is None and out["prompt"] is None and out["ends_web_plan"] is False
+
+
+def test_offers_after_the_web_plan_ends_are_open(env, db, monkeypatch):
     db.tables["user_subscriptions"].append({
         "user_id": USER, "plan_id": "pro", "source": "payment",
-        "expires_at": _iso(_now() + timedelta(days=10)), "renewal_cancelled_at": None})
+        "expires_at": _iso(_now() - timedelta(days=1)), "renewal_cancelled_at": None})
     out = offers(db, monkeypatch, "apple", ALL_APPLE_SUBS)
-    assert out["managed_by"] == "moyasar" and out["ends_web_plan"] is True
-    # web Pro → the app's Pro is offered (to move billing to the store), with
-    # Apple's intro when the device is new to the group
-    assert out["pro"] == _intro("rayhan_pro_monthly")
-    assert out["pro_plus"] is not None and out["max"] is not None and out["basic"] is None
+    assert out["managed_by"] is None and out["ends_web_plan"] is False
+    assert out["pro"] is not None and out["pro_plus"] is not None and out["max"] is not None
 
 
 def test_offers_basic_ended_prompt(env, db, monkeypatch):

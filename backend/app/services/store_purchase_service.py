@@ -2066,8 +2066,11 @@ async def app_offers(supabase: SupabaseClient, user_id: str, *, store: str,
     if not enabled:
         return shape
     shape["enabled"] = True
-    if managed in APP_STORES and managed != store:
-        return shape                          # billed by the OTHER store: nothing here
+    if managed == "moyasar" or (managed in APP_STORES and managed != store):
+        # Billed by the web or by the OTHER store: nothing to buy here. A running
+        # web plan is never replaced from the app (owner 2026-12-15), so
+        # ends_web_plan stays false and the app shows only «اشتراكك مُدار من موقع ريحان».
+        return shape
 
     plans = await run_db(ps._fetch_plans, supabase, ["basic", "pro", "pro_plus", "max"])
     current_rank = ps._plan_rank(current_plan) if running else None
@@ -2098,5 +2101,4 @@ async def app_offers(supabase: SupabaseClient, user_id: str, *, store: str,
     if reason and any((shape.get(k) or {}).get("purchase") in ("intro", "developer_offer")
                       for k in OFFER_PLAN_IDS):
         shape["prompt"] = reason
-    shape["ends_web_plan"] = managed == "moyasar"
     return shape
