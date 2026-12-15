@@ -23,7 +23,7 @@ from .models import (
     ThreadCard,
 )
 
-PROMPT_VERSION = "assessor-v4.1"
+PROMPT_VERSION = "assessor-v4.2"
 
 #: The report / merged answer the model reads, at most (a report is ~10–16k).
 MAX_REPORT_CHARS = 40_000
@@ -88,7 +88,7 @@ Questions to the user whose answer would change the next search, a score, or whi
   - `ocr` — a doubtful reading of the file, e.g. «المبلغ في البند 4: 43,700 أم 48,700؟».
   - `fork` — the report found two paths; which one fits the user's case.
   - `priority` — which of the open threads matters most to the user now.
-  - `document` — the answer is a paper the user holds: a judgment, the contract or one of its clauses, session minutes, a statement of claim, a report. Name it in `document` (e.g. «صك الحكم بعدم الاختصاص») and write `text` as a short request to attach it. Never ask the user to type what a paper says, and never «هل لديك نسخة من…؟» — ask for the paper.
+  - `document` — the answer is a paper from the user's OWN matter: their contract or one of its clauses, a notice or a receipt, a judgment or session minutes in their own case, a statement of claim, a report, or an administrative decision issued to them (their dismissal or closure decision). Name it in `document` (e.g. «صك الحكم بعدم الاختصاص») and write `text` as a short request to attach it. Never ask the user to type what a paper says, and never «هل لديك نسخة من…؟» or «… إن كان لديك» — ask for the paper.
 - `priority` (a number, separate from the `priority` kind) — what the answer would change:
   - 3 ({PRIORITY_AR[3]}) — the outcome of the request: whether the claim stands, which rule or which body applies, or a deadline that may be running.
   - 2 ({PRIORITY_AR[2]}) — one thread's score, or where the next search should aim.
@@ -105,6 +105,7 @@ Rules:
 - A paper already listed in `<file_summaries>` is never asked for again.
 - **Ask for what changes the law's answer, not the memo's details.** No question whose answer only fills a drafted memo — case or ID numbers, claim amounts, names, filing dates — unless the rule the report applies turns on it (a deadline, a threshold, a competent body).
 - Never ask the user about the law — the search does that.
+- **Never ask the user for an official or public text**: a law, a regulation or its executive regulation, a building code (SBC) or a standard, a circular, a general ministerial or royal decision, a judicial principle, or a judgment in another case. Finding those is our job, even when our sources lack them, so no question of any kind asks for one. A gap in `<gaps>` about what our sources cover is never a question to the user.
 - Never repeat a question listed in `<open_questions>`, and never ask again what an answered one (أُجيب) settled.
 - **Close what is now answered.** `closed_questions` lists the ids (Q1, Q2 …) of `<open_questions>` marked مفتوح or معلّق whose answer the request, the report or `<memory>` now gives. Only ids listed there; an empty list is a valid answer.
 - Every point you send to `user` should have a question, unless one is already open.

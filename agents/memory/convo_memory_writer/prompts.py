@@ -94,6 +94,14 @@ Return `add`, `update` and `remove`. Leave all three empty if the new message ad
 - `fact`: who is who, what happened, a name, amount, date or reference number, or what a document really says.
 - `legal_position`: a claim about what the law says, or the user's own legal argument or chosen legal route. A fact that happens to matter legally is a `fact`.
 
+## Answers to follow-up questions
+A new message of «س: …» / «ج: …» pairs answers the questions Rayhan put under its last reply (the 〔[نظام] أسئلة المتابعة المعروضة …〕 line). «س» is Rayhan's question, not the user's words; «ج» is the user's answer.
+- Read each pair as one statement and save what the answer settles, worded with the question's subject so the entry stands alone.
+- A figure or premise only in the «س» line counts only when the answer confirms it.
+- An answer that is itself a question, or «ما أعرف», is saved open: «لم يُحسم: …».
+- «أرفقت: …» alone adds nothing: the file is read on its own. A question with no «ج» was skipped and says nothing.
+- The purpose or goal the user picks is a `request`; a fact about the matter is a `fact`. Numbers stay as typed: «9», never «تسع».
+
 ## A wrong value from a document
 When the user disputes a value that came from a document, the user's value is right and the old value is a misreading, unless the user says the document's author made the mistake. The entry must say so outright, in this form:
 
@@ -144,6 +152,17 @@ add: kind=request, content=«تُقصر المطالبة على مستحقات �
 New message: «عامل»
 Recent messages: the last reply asked whether سالم القحطاني is the worker or the employer in this dispute.
 add: kind=fact, content=«سالم القحطاني هو العامل في هذا النزاع.»
+
+New message:
+«س: هل تطالب بالأجور المتأخرة وحدها أم معها بدل الإجازات؟
+ج: معها بدل الإجازات»
+Recent messages: the question is about سالم القحطاني's claim against مؤسسة الصفوة.
+add: kind=request, content=«يطالب سالم القحطاني مؤسسة الصفوة بالأجور المتأخرة وبدل الإجازات معاً.»
+
+New message:
+«س: كم سنة عمل سالم القحطاني لدى مؤسسة الصفوة؟
+ج: 14 سنة»
+add: kind=fact, content=«عمل سالم القحطاني لدى مؤسسة الصفوة 14 سنة.»
 
 New message: «غيرت رأيي، نطالب بالتعويض عن الفصل بعد»
 Entries: M-4, request, «لا يطلب التعويض عن الفصل، بل المستحقات فقط.»

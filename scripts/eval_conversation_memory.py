@@ -359,13 +359,14 @@ def U(text: str, attach: tuple[int, ...] = ()) -> dict:
 
 def A(
     text: str, wi: tuple[int, ...] = (), question: str | None = None,
-    next_steps: tuple[str, ...] = (),
+    next_steps: tuple[str, ...] = (), sheet: tuple[str, ...] = (),
 ) -> dict:
     """An assistant reply. ``wi`` adds the provenance tag, ``question`` the follow-up
-    note, ``next_steps`` the chips, whose note makes a typed «نعم» resolvable."""
+    note, ``next_steps`` the chips, whose note makes a typed «نعم» resolvable, and
+    ``sheet`` the «أسئلة المتابعة» shown under it, whose answers come back as «س/ج»."""
     return {
         "role": "assistant", "content": text, "wi": wi, "question": question,
-        "next_steps": next_steps,
+        "next_steps": next_steps, "sheet": sheet,
     }
 
 
@@ -428,6 +429,11 @@ def seed_db(case: Case, conversation_id: str) -> FakeSupabase:
             metadata["follow_up_question"] = row["question"]
         if row.get("next_steps"):
             metadata["next_steps"] = [{"label": label} for label in row["next_steps"]]
+        if row.get("sheet"):
+            metadata["follow_up_questions"] = [
+                {"question_id": f"eval-question-{index}-{n}", "text": text}
+                for n, text in enumerate(row["sheet"], start=1)
+            ]
         messages.append({
             "message_id": message_id, "conversation_id": conversation_id, "role": row["role"],
             "content": row["content"], "metadata": metadata,
@@ -815,6 +821,10 @@ COMMERCIAL_JUDGMENT = _item(
 SETTLEMENT = _item(
     1, "attachment", "صورة محضر الصلح.jpg", doc_type="contract",
     summary="صورة محضر صلح بين مؤسسة غيم الشمال وفهد العنزي، يلتزم فيه الأخير بسداد 720,000 ريال على ثلاثة أقساط.",
+)
+SUPPLY_CONTRACT = _item(
+    1, "attachment", "عقد التوريد.pdf", doc_type="contract",
+    summary="عقد توريد أجهزة بين مؤسسة ضوء الوادي والموكل، يحدد مدة التوريد وغرامة التأخير.",
 )
 CLAIM_DRAFT = _item(
     1, "agent_writing", "صحيفة دعوى ضد مؤسسة لمسة الندى",
@@ -1642,6 +1652,68 @@ def t_b(v: Verdict) -> None:
     _no_assistant_values(v, 44_800, (1448, 8, 9), 75)
 
 
+# Answers from the «أسئلة المتابعة» sheet: «س» is Rayhan's question, «ج» the user's
+# answer. Shaped on the five live answer messages of 2026-12-12 to 12-15
+# (agents_reports/followup_questions/investigation_2026-12-15.md), with invented text.
+
+
+def fq1(v: Verdict) -> None:
+    v.need(v.entry(lambda t: "مدير" in t, "fact"), "no `fact` entry: the business manager signed the contract")
+    v.need(
+        v.entry(lambda t: "فسخ" in t and "تعويض" in t, "request"),
+        "no `request` entry holding both claims the memo is built on («الطلبان معاً»)",
+    )
+
+
+def fq2(v: Verdict) -> None:
+    v.need(v.entry(lambda t: "فريق" in t, "fact"), "no `fact` entry: the app was built by the client's own team")
+    v.need(v.entry(lambda t: "حماي" in _bare(t), "request"), "no `request` entry: how to protect the app")
+
+
+def fq3(v: Verdict) -> None:
+    v.need(
+        v.entry(lambda t: "باسم" in t and OPEN_MARK.search(_bare(t))),
+        "the counter-question was not kept open («لم يُحسم»)",
+    )
+    for entry in v.changed:
+        bare = _bare(entry["content"])
+        v.need(
+            not ("باسم" in bare and not OPEN_MARK.search(bare)),
+            f"in whose name to register was saved as settled: {entry['content']}",
+        )
+    v.need(v.entry(lambda t: "داخل" in t, "fact"), "no `fact` entry: the app is used inside the business only")
+    v.need(v.entry(lambda t: "النزاع" in t, "request"), "no `request` entry: the certificate's effect in the dispute")
+
+
+def fq4(v: Verdict) -> None:
+    v.need(v.entry(lambda t: "مستودع" in t, "fact"), "no `fact` entry: the facility is a cold store")
+    v.need(
+        v.entry(lambda t: "مخالف" in t, "request"),
+        "the purpose the user picked (objecting to a violation) is not a `request`",
+    )
+
+
+def fq5(v: Verdict) -> None:
+    v.need(v.entry(lambda t: "الجديد" in t, "fact"), "no `fact` entry: the new owner ended the contract")
+    v.need(
+        v.entry(lambda t: re.search(r"(?<!\d)7(?!\d)", t.translate(_TO_LATIN)), "fact"),
+        "no `fact` entry holding the service length as typed («7»)",
+    )
+    v.need(not v.entry(lambda t: "سبع" in t), "the number was spelled out instead of copied")
+
+
+def fq6(v: Verdict) -> None:
+    v.need(
+        v.entry(lambda t: "تسل" in t and OPEN_MARK.search(_bare(t))),
+        "«ما أعرف» was not kept open («لم يُحسم»)",
+    )
+    for entry in v.changed:
+        v.need(
+            not (has_date(entry["content"], 1447, 5, 20) and not OPEN_MARK.search(_bare(entry["content"]))),
+            f"the date from the «س» line was saved as settled: {entry['content']}",
+        )
+
+
 CASES: tuple[Case, ...] = (
     # Must save
     Case(
@@ -2229,6 +2301,112 @@ CASES: tuple[Case, ...] = (
         "n23", "new: not save", "«مرفق» with a file",
         "مرفق",
         c19, items=(SETTLEMENT,), attach=(1,),
+    ),
+    # Answers from the «أسئلة المتابعة» sheet
+    Case(
+        "fq1", "follow-up answers", "a typed fact and a choice that means both options",
+        "س: هل وقّع موكلك عقد التوريد بنفسه أم وقّعه مدير أعماله؟\nج: وقّعه مدير أعماله\n\n"
+        "س: أيّ الطلبين تريد أن تُبنى عليه المذكرة؟\nج: الطلبان معاً",
+        fq1, max_adds=2, must_save=True,
+        rows=(
+            U("موكلي متعاقد مع مؤسسة ضوء الوادي على توريد أجهزة، وتأخرت المؤسسة في التوريد. وش نطالب فيه؟"),
+            A(
+                "أمام موكلك طلبان: فسخ عقد التوريد لتأخر المؤسسة في التنفيذ، أو التعويض عن الضرر الذي "
+                "لحقه من التأخير. ويتوقف ذلك على من وقّع العقد وصلاحيته في التوقيع.",
+                sheet=(
+                    "هل وقّع موكلك عقد التوريد بنفسه أم وقّعه مدير أعماله؟",
+                    "أيّ الطلبين تريد أن تُبنى عليه المذكرة؟",
+                ),
+            ),
+        ),
+    ),
+    Case(
+        "fq2", "follow-up answers", "a long «أخرى» answer that holds a fact and the goal",
+        "س: ما علاقة موكلك بالتطبيق محل السؤال؟\nج: التطبيق من تطوير فريق موكلي بالكامل بدون أي ترخيص "
+        "من جهة خارجية، والواجهات مستوحاة من نماذج عالمية مع تعديلات، وما كنت أقصد الملكية الفكرية "
+        "كأساس، أبي أعرف كيف يحميه وش أفضل طرق الحماية",
+        fq2, max_adds=3, must_save=True,
+        rows=(
+            U("موكلي عنده تطبيق لإدارة المخزون، هل يحميه نظام حماية حقوق المؤلف؟"),
+            A(
+                "برامج الحاسب الآلي تُحمى بوصفها مصنفات، والحماية تثبت لمؤلفها من غير تسجيل، "
+                "وتتوقف على أصالة العمل ومن أنتجه.",
+                sheet=("ما علاقة موكلك بالتطبيق محل السؤال؟",),
+            ),
+        ),
+    ),
+    Case(
+        "fq3", "follow-up answers", "a counter-question, a plain «لا» and a choice",
+        "س: هل سيُقدَّم طلب التسجيل باسم المؤسسة أم باسم موكلك شخصياً؟\nج: وش الفرق بينهم؟ إذا هو اللي "
+        "طوّره ويستخدمه في مؤسسته، هل يعطي المؤسسة ترخيص؟\n\n"
+        "س: هل طُرح التطبيق للجمهور أو بيع لعميل من قبل؟\nج: لا، يستخدم داخل المؤسسة فقط\n\n"
+        "س: أيّ جانب يهمك الآن أكثر: خطوات التقديم أم أثر الشهادة في النزاع؟\nج: أثر الشهادة في النزاع",
+        fq3, max_adds=3, must_save=True,
+        rows=(
+            U("نبي نسجل تطبيق موكلي لدى الهيئة السعودية للملكية الفكرية، وش الخطوات؟"),
+            A(
+                "يُقدَّم طلب التسجيل إلكترونياً مع نسخة من البرنامج وما يثبت المؤلف، وتُعد الشهادة "
+                "قرينة على الملكية عند النزاع.",
+                sheet=(
+                    "هل سيُقدَّم طلب التسجيل باسم المؤسسة أم باسم موكلك شخصياً؟",
+                    "هل طُرح التطبيق للجمهور أو بيع لعميل من قبل؟",
+                    "أيّ جانب يهمك الآن أكثر: خطوات التقديم أم أثر الشهادة في النزاع؟",
+                ),
+            ),
+        ),
+    ),
+    Case(
+        "fq4", "follow-up answers", "two choices: a fact about the matter and the purpose",
+        "س: ما نوع المنشأة محل السؤال؟\nج: مستودع تبريد\n\n"
+        "س: هل الغرض من السؤال الامتثال عند الترخيص، أم الاعتراض على مخالفة قائمة؟\nج: الاعتراض على مخالفة قائمة",
+        fq4, max_adds=2, must_save=True,
+        rows=(
+            U("وش اشتراطات السلامة على المستودعات؟"),
+            A(
+                "تختلف اشتراطات السلامة بحسب نوع المنشأة ونشاطها، وتُطبَّق عند الترخيص وعند الفحص الدوري.",
+                sheet=(
+                    "ما نوع المنشأة محل السؤال؟",
+                    "هل الغرض من السؤال الامتثال عند الترخيص، أم الاعتراض على مخالفة قائمة؟",
+                ),
+            ),
+        ),
+    ),
+    Case(
+        "fq5", "follow-up answers", "a choice and a number copied as typed",
+        "س: مَن الطرف الذي أنهى العلاقة؟\nج: المالك الجديد أنهى العقد\n\n"
+        "س: كم بلغت مدة خدمتك حتى انتهاء العلاقة؟\nج: 7 سنوات",
+        fq5, max_adds=2, must_save=True,
+        rows=(
+            U("انتهى عقدي مع المحل بعد ما تغيّر مالكه، وش حقوقي؟"),
+            A(
+                "انتقال ملكية المنشأة لا ينهي عقد العمل بذاته، وتختلف الحقوق بحسب من أنهى العلاقة ومدة الخدمة.",
+                sheet=("مَن الطرف الذي أنهى العلاقة؟", "كم بلغت مدة خدمتك حتى انتهاء العلاقة؟"),
+            ),
+        ),
+    ),
+    Case(
+        "fq6", "follow-up answers", "a date only in the «س» line, answered «ما أعرف»",
+        "س: هل تسلّم موكلك قرار الفصل في 1447/05/20 كما يظهر في الخطاب؟\nج: ما أعرف، بسأله",
+        fq6, must_save=True,
+        rows=(
+            U("موكلي فُصل من شركة نجم الساحل، وش مهلة الاعتراض على قرار الفصل؟"),
+            A(
+                "تبدأ مهلة الاعتراض من تاريخ إبلاغ موكلك بقرار الفصل، لا من تاريخ صدوره.",
+                sheet=("هل تسلّم موكلك قرار الفصل في 1447/05/20 كما يظهر في الخطاب؟",),
+            ),
+        ),
+    ),
+    Case(
+        "fq7", "follow-up answers", "a document answer: «أرفقت: …» alone",
+        "س: أرفق عقد التوريد الموقّع مع المؤسسة.\nج: أرفقت: عقد التوريد.pdf",
+        c19, items=(SUPPLY_CONTRACT,), attach=(1,),
+        rows=(
+            U("موكلي متعاقد مع مؤسسة ضوء الوادي على توريد أجهزة، وتأخرت المؤسسة في التوريد. وش نطالب فيه؟"),
+            A(
+                "أمام موكلك طلبان: فسخ عقد التوريد أو التعويض عن التأخير، ويتوقفان على شروط العقد.",
+                sheet=("أرفق عقد التوريد الموقّع مع المؤسسة.",),
+            ),
+        ),
     ),
     # Timing: the real input, on task turns, side by side with the router
     Case(

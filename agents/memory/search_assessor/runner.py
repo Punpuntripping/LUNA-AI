@@ -187,6 +187,89 @@ async def _context(inp: AssessorInput, supabase: Any) -> tuple[AssessorInput, li
     return inp, cards
 
 
+# --------------------------------------------------------------------------- library check
+
+#: Words that may stand around a law's title when a question asks for the text itself:
+#: «نص المادة 77 من …», «الباب السادس من …» (folded: ة → ه, أ → ا). Any other word
+#: makes the paper the user's own: «وثيقة التأمين الصحي», «قرار الفصل الصادر وفق …».
+_TEXT_OF_WORDS = frozenset(
+    "و من في نص نصوص النص نسخه صوره كامل كامله الكامل الماده ماده المادتان المادتين المواد مواد "
+    "البند الفقره الباب الفصل القسم الجزء رقم".split()
+)
+
+
+def _library_titles(supabase: Any) -> Any:
+    """The library's title index (cached per process). Sync."""
+    from agents.completion_search.lookups import load_title_index
+
+    return load_title_index(supabase)
+
+
+def library_title_id(document: str, titles: Any) -> Optional[str]:
+    """The regulation id when ``document`` names a library title as a whole and asks for
+    nothing but its text, else ``None``. Pure: the completion search's citation scan, no
+    model. A title inside the name of the user's own paper does not count."""
+    from agents.tool_repository.citation_scan import KIND_NAMED, _ord_class, fold, scan_citations
+
+    scan = scan_citations(document or "", None, titles)
+    laws = [
+        law for law in scan.laws
+        if law.kind == KIND_NAMED and law.in_library and not law.open_end and not law.exec_of
+    ]
+    if not laws:
+        return None
+    spans = sorted(
+        [(law.char_start, law.char_end) for law in scan.laws]
+        + [(m.char_start, m.char_end) for m in scan.mentions]
+    )
+    rest: list[str] = []
+    pos = 0
+    for start, end in spans:
+        if start > pos:
+            rest.append(document[pos:start])
+        pos = max(pos, end)
+    rest.append(document[pos:])
+    for word in fold(" ".join(rest)).split():
+        word = word.strip("()[]{}«»\"'،,.:؛;-–—/\\")
+        if word and word not in _TEXT_OF_WORDS and not word.isdigit() and _ord_class(word) is None:
+            return None
+    ids = titles.ids(laws[0].key)
+    return ids[0] if ids else None
+
+
+async def _drop_documents_in_library(inp: AssessorInput, out: AssessorOutput, supabase: Any) -> AssessorOutput:
+    """A `document` question asking for a text our library holds is dropped (the prompt
+    already forbids asking for official texts; this is the safety net). No match keeps
+    the question as it is. Never raises: a failed lookup keeps every question."""
+    if not any(q.kind == "document" and q.document.strip() for q in out.questions):
+        return out
+
+    def found() -> list[Optional[str]]:
+        titles = _library_titles(supabase)
+        return [
+            library_title_id(_decode(q.document), titles) if q.kind == "document" and q.document.strip() else None
+            for q in out.questions
+        ]
+
+    try:
+        reg_ids = await asyncio.to_thread(found)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("search_assessor: library check failed, questions kept (%s)", type(exc).__name__)
+        return out
+    kept: list[FollowUpQuestion] = []
+    for q, reg_id in zip(out.questions, reg_ids):
+        if reg_id:
+            _logfire.info(
+                "search_assessor.document_in_library",
+                item_id=inp.item_id, conversation_id=inp.conversation_id, reg_id=reg_id,
+            )
+            continue
+        kept.append(q)
+    if len(kept) == len(out.questions):
+        return out
+    return out.model_copy(update={"questions": kept})
+
+
 # --------------------------------------------------------------------------- run
 
 
@@ -345,6 +428,7 @@ async def _run(
             raw = await _assess(inp, timeout_s)
         out = clean(inp, raw)
         model_ms = int((time.perf_counter() - started) * 1000)
+        out = await _drop_documents_in_library(inp, out, supabase)
         if item_id_ready is not None:
             item_id = await item_id_ready()
             if not item_id:

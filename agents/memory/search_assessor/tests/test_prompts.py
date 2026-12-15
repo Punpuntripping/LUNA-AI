@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from agents.memory.search_assessor.prompts import (
     MAX_REPORT_CHARS,
+    PROMPT_VERSION,
     SYSTEM_PROMPT,
     build_user_message,
     render_thread,
@@ -105,10 +106,27 @@ def test_system_prompt_holds_the_scale_and_the_owner_rules() -> None:
     assert "ALWAYS carry 2–3 choices" in SYSTEM_PROMPT                  # the sheet shows at most 3
     assert "not the memo's details" in SYSTEM_PROMPT
     # assessor-v4 (plan §15): document questions, choices with a line, closing answered ones
-    assert "`document` — the answer is a paper the user holds" in SYSTEM_PROMPT
+    assert "`document` — the answer is a paper from the user's OWN matter: their contract" in SYSTEM_PROMPT
     assert "never «هل لديك نسخة من…؟»" in SYSTEM_PROMPT
     assert "never add it yourself" in SYSTEM_PROMPT                     # «أخرى» comes from the client
     assert "Close what is now answered." in SYSTEM_PROMPT
+
+
+def test_assessor_v42_never_asks_for_an_official_text() -> None:
+    """Owner, 2026-12-15: «أرفق نص الباب السادس من كود ترشيد الطاقة SBC-601 … إن كان لديك»."""
+    assert PROMPT_VERSION == "assessor-v4.2"
+    assert "**Never ask the user for an official or public text**" in SYSTEM_PROMPT
+    for kind in ("executive regulation", "building code (SBC)", "a circular", "a judicial principle",
+                 "a judgment in another case", "general ministerial or royal decision"):
+        assert kind in SYSTEM_PROMPT
+    assert "A gap in `<gaps>` about what our sources cover is never a question to the user." in SYSTEM_PROMPT
+    assert "«… إن كان لديك»" in SYSTEM_PROMPT                            # the hedge, beside «هل لديك نسخة»
+    # the user's own administrative decision stays a paper they may be asked for
+    assert "an administrative decision issued to them (their dismissal or closure decision)" in SYSTEM_PROMPT
+    # a missing official text must not become a follow-up search (owner): the rule
+    # says nothing of closes_with or search_hint
+    rule = next(line for line in SYSTEM_PROMPT.splitlines() if "Never ask the user for an official" in line)
+    assert "closes_with" not in rule and "search_hint" not in rule and "exact_text" not in rule
 
 
 def test_no_open_questions_means_nothing_to_close() -> None:

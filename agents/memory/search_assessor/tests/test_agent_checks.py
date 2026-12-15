@@ -1,7 +1,7 @@
 """What the model is asked to fix (``problems``) and what code fixes (``clean``)."""
 from __future__ import annotations
 
-from agents.memory.search_assessor.agent import clean, problems
+from agents.memory.search_assessor.agent import WHY_OPEN_MAX, clean, problems
 
 from .helpers import asked, card, merge_input, output, point, question, search_input, thread
 
@@ -163,6 +163,17 @@ def test_clean_gives_fact_and_document_no_choices() -> None:
     assert out.questions[1].document == "صك الحكم"
     assert out.questions[2].document == ""                   # only document questions name a paper
     assert [o.label for o in out.questions[2].options] == ["أ", "ب"]
+
+
+def test_clean_caps_why_open() -> None:
+    """A stored row once held a 12,798-character why_open: a model repetition loop."""
+    loop = "لم يرد في الطلب ولا في الذاكرة " * 500
+    out = clean(search_input(_cards(1)), output(questions=[
+        question("متى بُلّغت بالقرار؟", why_open=loop),
+        question("من الخصم؟", why_open="  لم يرد في الطلب.  "),
+    ]))
+    assert len(out.questions[0].why_open) <= WHY_OPEN_MAX and out.questions[0].why_open.endswith("…")
+    assert out.questions[1].why_open == "لم يرد في الطلب."
 
 
 def test_choice_labels_are_unique() -> None:

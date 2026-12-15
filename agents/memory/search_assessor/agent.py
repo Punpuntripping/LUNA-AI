@@ -12,9 +12,9 @@ Two layers of checks:
 - :func:`clean` — what code fixes without asking, always, on the final output: drop
   unknown / repeated / out-of-range threads, clear a stray ``search_hint`` or
   ``asked_by``, drop a bad ``thread`` on a question, cap ``options`` (none on
-  fact / document), drop questions repeating each other or an open one, sort by
-  ``priority`` (highest first), drop تكميلي (D26), trim to the mode's ceiling, keep
-  only known ``closed_questions`` ids.
+  fact / document) and the length of each text, drop questions repeating each
+  other or an open one, sort by ``priority`` (highest first), drop تكميلي (D26),
+  trim to the mode's ceiling, keep only known ``closed_questions`` ids.
 
 After the last retry the output is accepted and :func:`clean` does the rest — one
 stubborn field never costs the whole assessment.
@@ -154,6 +154,8 @@ LABEL_MAX = 120
 DESCRIPTION_MAX = 300
 QUESTION_MAX = 500
 DOCUMENT_MAX = 200
+#: Not shown to the user, but stored: a model loop once wrote 12,798 characters here.
+WHY_OPEN_MAX = 500
 
 
 def _clip(text: str, limit: int) -> str:
@@ -218,7 +220,7 @@ def clean(inp: AssessorInput, out: AssessorOutput) -> AssessorOutput:
         asked_by = [s for s in q.asked_by if s in labels] if inp.mode == "merge" else []
         questions.append(q.model_copy(update={
             "thread": thread, "options": options, "document": document, "asked_by": asked_by,
-            "text": _clip(q.text, QUESTION_MAX),
+            "text": _clip(q.text, QUESTION_MAX), "why_open": _clip(q.why_open, WHY_OPEN_MAX),
         }))
     # Highest priority first (stable: the model's order within a level), so the
     # ceiling drops the least important ones; تكميلي is never kept (D26).

@@ -11,6 +11,7 @@ from agents.memory.search_assessor import runner, store
 from agents.memory.search_assessor.models import AssessorResult
 from agents.memory.search_assessor.prompts import PROMPT_VERSION
 from agents.memory.search_assessor.store import ASSESSMENTS_TABLE, QUESTIONS_TABLE, THREADS_TABLE
+from agents.tool_repository.citation_scan import TitleIndex
 
 from .helpers import CONV, MAP_A, MAP_B, USER, card, output, question, thread
 
@@ -216,3 +217,93 @@ async def test_a_later_search_closes_what_it_answered(env, monkeypatch) -> None:
     rows = {r["question_id"]: r for r in db.tables[QUESTIONS_TABLE]}
     assert (rows["a"]["status"], rows["a"]["closed_by"]) == ("closed", "search:r1")
     assert rows["b"]["status"] == "answered"
+
+
+# --------------------------------------------------------------------------- the library check
+
+_TITLES = TitleIndex([
+    ("reg-labor", "نظام العمل"),
+    ("reg-health", "التأمين الصحي"),
+    ("reg-labor-exec", "اللائحة التنفيذية لنظام العمل"),
+])
+
+
+@pytest.mark.parametrize(("document", "reg_id"), [
+    ("نظام العمل", "reg-labor"),
+    ("نص المادة 77 من نظام العمل", "reg-labor"),
+    ("المادتان 74 و75 من نظام العمل", "reg-labor"),
+    ("الباب السادس من نظام العمل", "reg-labor"),
+    ("اللائحة التنفيذية لنظام العمل", "reg-labor-exec"),
+    # not in the library: kept (the prompt is what stops these)
+    ("نص الباب السادس من كود ترشيد الطاقة SBC-601", None),
+    ("اللائحة التنفيذية لنظام المرافعات الشرعية", None),
+    # a library title inside the name of the user's own paper
+    ("وثيقة التأمين الصحي", None),
+    ("قرار الفصل الصادر وفق المادة 80 من نظام العمل", None),
+    ("نظام العمل والعمال", None),
+    ("عقد العمل الموقّع مع الشركة", None),
+    ("صك الحكم بعدم الاختصاص", None),
+])
+def test_library_title_id_is_a_whole_title_match(document, reg_id) -> None:
+    assert runner.library_title_id(document, _TITLES) == reg_id
+
+
+def _documents() -> list:
+    return [
+        question("أرفق نص المادة 77 من نظام العمل.", kind="document", document="نص المادة 77 من نظام العمل", thread="T1"),
+        question("أرفق عقد العمل الموقّع.", kind="document", document="عقد العمل الموقّع مع الشركة", thread="T1"),
+        question("متى وصلكم الإشعار؟", thread="T1"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_document_question_for_a_library_text_is_dropped(env, monkeypatch) -> None:
+    db = FakeSupabase()
+    monkeypatch.setattr(runner, "_library_titles", lambda _sb: _TITLES)
+    logged: list[tuple[str, dict]] = []
+    monkeypatch.setattr(runner._logfire, "info", lambda name, **kw: logged.append((name, kw)))
+    env["outputs"]["r1"] = output(questions=_documents())
+    result = await _schedule(db, "r1")
+    assert result.ok
+    kept = ["أرفق عقد العمل الموقّع.", "متى وصلكم الإشعار؟"]
+    assert [q.text for q in result.output.questions] == kept
+    assert [q["text"] for q in db.tables[ASSESSMENTS_TABLE][0]["questions"]] == kept
+    assert [q["text"] for q in db.tables[QUESTIONS_TABLE]] == kept
+    assert ("search_assessor.document_in_library",
+            {"item_id": "r1", "conversation_id": CONV, "reg_id": "reg-labor"}) in logged
+
+
+@pytest.mark.asyncio
+async def test_no_library_match_keeps_every_question(env, monkeypatch) -> None:
+    db = FakeSupabase()
+    monkeypatch.setattr(runner, "_library_titles", lambda _sb: TitleIndex([("reg-x", "نظام المرور")]))
+    env["outputs"]["r1"] = output(questions=_documents())
+    result = await _schedule(db, "r1")
+    assert result.ok and len(result.output.questions) == 3
+    assert len(db.tables[QUESTIONS_TABLE]) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_library_lookup_keeps_the_questions(env, monkeypatch) -> None:
+    db = FakeSupabase()
+
+    def broken(_sb):
+        raise RuntimeError("library down")
+
+    monkeypatch.setattr(runner, "_library_titles", broken)
+    env["outputs"]["r1"] = output(questions=_documents())
+    result = await _schedule(db, "r1")
+    assert result.ok and result.error == ""
+    assert [q.document for q in result.output.questions[:2]] == ["نص المادة 77 من نظام العمل", "عقد العمل الموقّع مع الشركة"]
+    assert len(db.tables[QUESTIONS_TABLE]) == 3
+
+
+@pytest.mark.asyncio
+async def test_no_document_question_reads_no_library(env, monkeypatch) -> None:
+    def must_not_load(_sb):
+        raise AssertionError("the title index was read with no document question")
+
+    monkeypatch.setattr(runner, "_library_titles", must_not_load)
+    env["outputs"]["r1"] = output(questions=[question("متى وصلكم الإشعار؟", thread="T1")])
+    result = await _schedule(FakeSupabase(), "r1")
+    assert result.ok and len(result.output.questions) == 1
