@@ -12,7 +12,13 @@ import logging
 from collections import Counter
 from typing import Any
 
-from .carry import carried_before_map, inject_carried, select_carried, settle_exhausted
+from .carry import (
+    carried_before_map,
+    inject_carried,
+    refresh_draft_status,
+    select_carried,
+    settle_exhausted,
+)
 from .chain import report_ref, resolve_chain
 from .grade import cited_by_report, display_order, grade_chain
 from .load import load_chain_data, load_report_rows
@@ -35,6 +41,7 @@ from .recall import (
     recalled_sources,
     recalled_text,
     render_cited_refs,
+    with_draft_line,
 )
 from .render import CASE_DOMAINS, expander_body, split_sides, strip_refs
 
@@ -78,6 +85,9 @@ def _build(
         ceiling=max(0, CEILING - len(recalled_src)), carried_before=carried_before,
     )
     carried = recalled_src + [c for c in carried if c.ref_id not in recalled_ids]
+    # Drafts (owner 2026-12-15): a stored URA's ``reg_status`` is "" for a draft,
+    # so its status is read again; the aggregator then gets ``<status>``.
+    drafts = refresh_draft_status(supabase, [c.result for c in carried])
 
     # وضع السرية: titles, report bodies and sub-query texts are stored REAL and
     # all of them reach an LLM. Encoded here at assembly; the new fakes are
@@ -105,8 +115,11 @@ def _build(
                 "cites": [s.ref_id for s in recalled_src if s.ref_id in cited],
             })
     held = [r for r in recalled if r.ref_id in recalled_ids]
-    # D26: the expanders read each recalled source in full.
-    held_texts = [(r, encode_active(recalled_text(r))) for r in held]
+    # D26: the expanders read each recalled source in full — a draft with its line.
+    held_texts = [
+        (r, encode_active(with_draft_line(recalled_text(r), drafts.get(r.ref_id, ""))))
+        for r in held
+    ]
     codec = active_codec()
     if codec is not None:
         persist_new_mappings(supabase, user_id, codec)

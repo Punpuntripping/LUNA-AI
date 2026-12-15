@@ -35,6 +35,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from agents.deep_search_v4.ura.schema import URAResult
+from shared.library.reg_status import draft_line, read_status_classes
 
 from .chain import Chain
 from .grade import ARTICLES, kept_from_runs, row_members, source_keys, ura_rows
@@ -44,6 +45,61 @@ from .models import CEILING, CarriedSource, GradedSubQuery, ReportRef
 logger = logging.getLogger(__name__)
 
 _URA_RESULT: TypeAdapter = TypeAdapter(URAResult)
+
+#: Chunk ids per ``in_`` read (one row each, under PostgREST's 1,000-row cap).
+_CHUNK_BATCH = 200
+
+
+def _chunk_regulations(supabase: Any, chunk_ids: Iterable[str]) -> dict[str, str]:
+    """``{chunks_v2.id: regulation_id}``, batched. Fail-soft per batch."""
+    ids = sorted({c for c in chunk_ids if c})
+    out: dict[str, str] = {}
+    for start in range(0, len(ids), _CHUNK_BATCH):
+        batch = ids[start:start + _CHUNK_BATCH]
+        try:
+            rows = (
+                supabase.table("chunks_v2").select("id, regulation_id").in_("id", batch).execute().data
+            ) or []
+            for row in rows:
+                if row.get("id") and row.get("regulation_id"):
+                    out[str(row["id"])] = str(row["regulation_id"])
+        except Exception as exc:  # noqa: BLE001 — an unread status is no line
+            logger.warning("supplementary: chunk regulations not read (%d ids): %s", len(batch), exc)
+    return out
+
+
+def refresh_draft_status(supabase: Any, results: Iterable[Any]) -> dict[str, str]:
+    """Mark every carried / recalled regulation chunk whose law is a draft.
+
+    A URA stored before 2026-12-15 holds ``reg_status = ""`` for a draft (the line
+    was repeal-only), so the stored value is not trusted: the status is read again
+    — chunk → regulation, then the regulations' ``status_class``, one batched read
+    each. A result whose ``reg_status`` is empty gets the draft line (→ the
+    aggregator's ``<status>``); a stored repeal line is left as it is. Returns
+    ``{ref_id: draft line}`` for every draft, for the expanders' recalled texts.
+    Never raises: a failed read leaves the results as they were.
+    """
+    regs = [
+        r for r in results or ()
+        if getattr(r, "domain", "") == "regulations" and str(getattr(r, "ref_id", "")).startswith("reg:")
+    ]
+    if not (regs and supabase is not None):
+        return {}
+    try:
+        reg_of = _chunk_regulations(supabase, (str(r.ref_id)[4:] for r in regs))
+        classes = read_status_classes(supabase, reg_of.values())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("supplementary: draft status not read: %s", exc)
+        return {}
+    out: dict[str, str] = {}
+    for r in regs:
+        line = draft_line(classes.get(reg_of.get(str(r.ref_id)[4:], "")))
+        if not line:
+            continue
+        out[str(r.ref_id)] = line
+        if not getattr(r, "reg_status", ""):
+            r.reg_status = line
+    return out
 
 
 def rebuild_result(row: Mapping[str, Any]) -> Any | None:
@@ -293,6 +349,7 @@ __all__ = [
     "carry_candidates",
     "inject_carried",
     "rebuild_result",
+    "refresh_draft_status",
     "select_carried",
     "settle_exhausted",
 ]

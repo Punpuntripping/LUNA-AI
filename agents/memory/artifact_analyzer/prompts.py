@@ -74,8 +74,10 @@ answer that point.
 A new fact that changes which law applies, or which remedy is open, is not answered by \
 text written for the other case. Do not call that sufficient.
 
-When reports conflict, the newest one wins. If a source is marked **حالة النظام**, it is \
-repealed: quote it only if the matter is governed by that law.
+When reports conflict, the newest one wins. If a source's **حالة النظام** reads «ملغي …», it is \
+repealed: quote it only if the matter is governed by that law. If it reads «مسودة …», it is a \
+draft published for public consultation, not a law in force: never present it as applicable \
+law, and if you quote it, say plainly that it is a draft that was published for consultation.
 
 ## Quotes
 - Copy the words exactly. Never reword, shorten, join or complete a passage.

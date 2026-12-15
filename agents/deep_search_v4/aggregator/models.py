@@ -103,6 +103,18 @@ class Reference(BaseModel):
         default="",
         description="Regulation landing URL (reg domain)",
     )
+    # IN-PROCESS ONLY (``exclude=True``): never serialized, so the client
+    # payload, persisted message metadata and frozen blog references are
+    # unchanged. Read off the live object by the writer's reference lines
+    # (``writer_planner.walkers._render_refs_md``) and the extended merger.
+    status_note: str = Field(
+        default="",
+        exclude=True,
+        description=(
+            "Parent regulation's status for a writing model — the repeal line, "
+            "else the draft line, else empty (shared.library.reg_status)"
+        ),
+    )
     doc_type: str = Field(
         default="",
         description=(

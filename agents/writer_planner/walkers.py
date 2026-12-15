@@ -24,6 +24,7 @@ from agents.writer.models import AnalyzedItem
 from backend.app.services.references_service import fetch_item_references
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
+from shared.library.reg_status import STATUS_HEADING_AR, is_draft_line
 from shared.workspace.file_refs import has_file_tags, labelled_report_text
 from shared.workspace.merge_family import load_family_lines
 
@@ -120,7 +121,12 @@ def _render_refs_md(references: list["Reference"]) -> str:
     Format::
 
         [n] {title} — {snippet}
-        [m] {title} — {snippet}
+        [m] {title} (حالة النظام: {draft label}) — {snippet}
+
+    The ``(حالة النظام: …)`` tag appears ONLY when the parent regulation is a
+    consultation draft (``Reference.status_note``, in-process only, holds a
+    draft label); every other line is byte-identical to before. The writer
+    prompt's rule on it lives in ``agents/writer/prompts.py``.
 
     Renders every reference passed in (the caller already filters to the
     WI's ``used`` references — see :func:`_fetch_used_refs_for_items`).
@@ -131,6 +137,9 @@ def _render_refs_md(references: list["Reference"]) -> str:
     for ref in sorted(references, key=lambda r: int(getattr(r, "n", 0) or 0)):
         n = int(getattr(ref, "n", 0) or 0)
         title = (getattr(ref, "title", "") or "").strip()
+        note = (getattr(ref, "status_note", "") or "").strip()
+        if is_draft_line(note):
+            title = f"{title} ({STATUS_HEADING_AR}: {note})"
         snippet = (getattr(ref, "snippet", "") or "").strip()
         if snippet:
             parts.append(f"[{n}] {title} — {snippet}")

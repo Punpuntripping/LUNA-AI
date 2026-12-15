@@ -59,6 +59,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic_ai import Agent, RunContext
 
+from shared.library.reg_status import draft_md_line, read_status_classes
 from shared.library.supersession import riyadh_today
 # Arabic-Indic → ASCII digits. Already existed for the PDPL masking codec and
 # was imported by neither resolver, which is why «٨١» missed (eval §4.3). Pure
@@ -1217,6 +1218,17 @@ class FetchArticleResult:
     article_number: str = ""
     content: str = ""
     companions: tuple["FetchArticleResult", ...] = ()
+    #: «**حالة النظام:** مسودة …» when the resolved regulation is a draft, else
+    #: "". Printed under the header of ``text`` and of the statute package —
+    #: never folded into ``content`` (the verbatim article body).
+    draft_md: str = ""
+
+
+def _draft_md(supabase, regulation_id: str) -> str:
+    """The draft line for ONE regulation; "" for anything else, a miss or an error."""
+    if not regulation_id:
+        return ""
+    return draft_md_line(read_status_classes(supabase, [regulation_id]).get(regulation_id))
 
 
 def fetch_article_result(
@@ -1272,6 +1284,10 @@ def fetch_article_result(
     # "medium" state to hedge (see resolve_regulation_id's third-state note).
     body = content.strip()
     header = f"## نص المادة {num} من {reg_name}"
+    # A consultation draft says so right under the header (owner 2026-12-15).
+    draft = _draft_md(supabase, resolved.reg_id)
+    if draft:
+        header = f"{header}\n\n{draft}"
     # The header names the RESOLVED title, not the one that was asked for. That
     # is the receipt for the orthography fold: a planner that asked for
     # «الإيجار» and reads «الايجار» back can see which row it actually got.
@@ -1279,7 +1295,7 @@ def fetch_article_result(
         text=f"{header}\n\n{_cap_for_planner(body)}",
         status="ok", confidence="high",
         reg_id=resolved.reg_id, reg_name=reg_name,
-        article_number=num, content=body,
+        article_number=num, content=body, draft_md=draft,
     )
 
 
@@ -1363,7 +1379,7 @@ def fetch_article_text(supabase, regulation_title: str, article_number: str) -> 
 
 
 def accumulate_fetched_article(deps, *, reg_name: str, article_number: str,
-                               content: str, confidence: str) -> None:
+                               content: str, confidence: str, draft_md: str = "") -> None:
     """Record a successful fetch on the turn's accumulator for the package flush.
 
     Best-effort: appends ``{regulation, article_number, content, confidence}`` to
@@ -1374,12 +1390,15 @@ def accumulate_fetched_article(deps, *, reg_name: str, article_number: str,
     """
     bucket = getattr(deps, "_fetched_articles", None)
     if isinstance(bucket, list) and content:
-        bucket.append({
+        entry = {
             "regulation": reg_name,
             "article_number": str(article_number),
             "content": content,
             "confidence": confidence,
-        })
+        }
+        if draft_md:
+            entry["draft_md"] = draft_md
+        bucket.append(entry)
 
 
 def _package_title(articles: list[dict]) -> str:
@@ -1392,10 +1411,12 @@ def _package_title(articles: list[dict]) -> str:
 
 def build_statute_package_md(articles: list[dict]) -> str:
     """Render the package body: the marker + one ``## نص المادة …`` section per
-    article (verbatim content). Pure — unit-testable without a DB."""
+    article (verbatim content), a draft's ``حالة النظام`` line under its heading.
+    Pure — unit-testable without a DB."""
     sections = "\n\n".join(
         f"## نص المادة {a['article_number']} من {a['regulation']}\n\n"
-        f"{(a.get('content') or '').strip()}"
+        + (f"{a['draft_md']}\n\n" if a.get("draft_md") else "")
+        + f"{(a.get('content') or '').strip()}"
         for a in articles
     )
     return f"{_STATUTE_PACKAGE_MARKER}\n\n{sections}"
@@ -1605,6 +1626,7 @@ def register_fetch_article(agent: Agent) -> None:
                     article_number=item.article_number,
                     content=item.content,
                     confidence=item.confidence,
+                    draft_md=item.draft_md,
                 )
 
         logger.info(

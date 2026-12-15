@@ -12,6 +12,8 @@ from typing import Any
 
 from pydantic_ai import Agent, RunContext
 
+from shared.library.reg_status import STATUS_HEADING_AR, is_draft_line
+
 from .deps import AnalyzerDeps
 from .models import SourceRow
 
@@ -88,7 +90,9 @@ def register_open_sources(agent: Agent[AnalyzerDeps, Any]) -> None:
                 blocks.append(f"### [{source.label}] (تعذّر فتح هذا المصدر)")
                 continue
             deps.opened[source.label] = text
-            blocks.append(f"### [{source.label}] {source.name}\n{text}")
+            # A draft says so next to its text, not only in <sources>.
+            status = f"**{STATUS_HEADING_AR}**: {source.status}\n" if is_draft_line(source.status) else ""
+            blocks.append(f"### [{source.label}] {source.name}\n{status}{text}")
         if unknown:
             blocks.append("Unknown labels: " + ", ".join(unknown))
         return "\n\n".join(blocks) or "No labels given."

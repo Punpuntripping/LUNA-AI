@@ -152,11 +152,35 @@ def source_text_of(deps: Any, prompt: Any = None) -> str | None:
     return text or None
 
 
-def _record(pin: Any) -> dict:
+def _record(pin: Any, status: str = "") -> dict:
+    """``status`` is the regulation's draft line («مسودة طرحت للاستطلاع العام — …»), or
+    "" — rendered under the text's heading in the ``statute_articles`` block."""
     return {
         "key": pin.key, "short_id": short_id(pin.key), "source_type": pin.source_type,
         "title": pin.title, "text": pin.text, "confidence": pin.confidence, "note": getattr(pin, "note", "") or "",
+        "status": status,
     }
+
+
+def _draft_statuses(supabase: Any, pins: Iterable[Any]) -> dict[str, str]:
+    """``{regulation id: draft line}`` for the pinned texts whose regulation is a draft.
+
+    One batched status read, keyed by each text's own ``regulation_id`` (a law in
+    transition can pin texts of two rows). Fail-soft: ``{}`` — no line — on any error.
+    """
+    if supabase is None:
+        return {}
+    ids = {str(getattr(p, "regulation_id", "") or "") for p in pins} - {""}
+    if not ids:
+        return {}
+    from shared.library.reg_status import draft_line, read_status_classes
+
+    try:
+        classes = read_status_classes(supabase, ids)
+    except Exception:  # noqa: BLE001 — an unread status is no line
+        logger.warning("completion_search: draft status read failed", exc_info=True)
+        return {}
+    return {rid: line for rid, cls in classes.items() if (line := draft_line(cls))}
 
 
 def _announce(deps: Any, event: Mapping[str, Any] | None) -> None:
@@ -178,8 +202,9 @@ async def _pin(deps: Any, pins: list[Any], *, caller: str, decode: Callable[[str
     if not pins:
         return
     turn = _slot(deps, "_turn_pins")
+    statuses = await asyncio.to_thread(_draft_statuses, getattr(deps, "supabase", None), pins)
     for pin in pins:
-        turn.setdefault(pin.key, _record(pin))
+        turn.setdefault(pin.key, _record(pin, statuses.get(str(getattr(pin, "regulation_id", "") or ""), "")))
     user_id = str(getattr(deps, "user_id", "") or "")
     conversation_id = str(getattr(deps, "conversation_id", "") or "")
     if not (user_id and conversation_id):
@@ -197,7 +222,7 @@ async def _pin(deps: Any, pins: list[Any], *, caller: str, decode: Callable[[str
             ]
         write = await asyncio.to_thread(
             add_agent_pins, deps.supabase, user_id=user_id, conversation_id=conversation_id,
-            pins=stored, by=caller,
+            pins=stored, by=caller, statuses=statuses,
         )
         if write is not None:
             _announce(deps, write.event())
@@ -247,11 +272,14 @@ async def collect_turn_pins(deps: Any, messages: Iterable[Any] | None = None, *,
         try:
             user_id = str(getattr(deps, "user_id", "") or "")
             conversation_id = str(getattr(deps, "conversation_id", "") or "")
+            from shared.workspace.pinned_texts import fill_draft_status
+
             entries = await asyncio.to_thread(_card_entries, deps.supabase, user_id, conversation_id)
+            entries = [e for e in entries if short_id(e.get("key") or "") in wanted]
+            # A card entry written before 2026-12-15 has no draft line: read it again.
+            entries = await asyncio.to_thread(fill_draft_status, deps.supabase, entries)
             for entry in entries:
                 sid = short_id(entry.get("key") or "")
-                if sid not in wanted:
-                    continue
                 source_type = str(entry.get("source_type") or "")
                 text = str(entry.get("body_md") or "")
                 if source_type not in _FULL_ON_CARD:
@@ -260,6 +288,7 @@ async def collect_turn_pins(deps: Any, messages: Iterable[Any] | None = None, *,
                     "key": entry.get("key"), "short_id": sid, "source_type": source_type,
                     "title": str(entry.get("title") or ""), "text": text,
                     "confidence": str(entry.get("confidence") or "high"), "note": "",
+                    "status": str(entry.get("status") or ""),
                 }
                 masking = _masking()
                 if masking and source_type == "case":      # the agents after the planner read encoded text
@@ -286,11 +315,19 @@ async def _reopen(deps: Any, library: Any, source_type: str, entry: Mapping[str,
 
 
 def render_pins_block(pins: Iterable[Mapping[str, Any]]) -> str:
-    """The ``statute_articles`` block body: every pinned text of the turn, in full."""
+    """The ``statute_articles`` block body: every pinned text of the turn, in full.
+
+    A text whose regulation is a draft carries a ``**حالة النظام:** مسودة …`` line
+    right under its heading (``_record``'s ``status``); every other section is
+    byte-identical to before."""
+    from shared.workspace.pinned_texts import status_md
+
     def heading(p: Mapping[str, Any]) -> str:
         title = str(p.get("title") or "")
         # The heading the search agents' prompts name for an article: «## نص المادة … من …».
-        return f"## نص {title}" if p.get("source_type") == "article" else f"## {title}"
+        head = f"## نص {title}" if p.get("source_type") == "article" else f"## {title}"
+        status = status_md(p)
+        return f"{head}\n\n{status}" if status else head
 
     sections = "\n\n".join(
         f"{heading(p)}\n\n{str(p.get('text') or '').strip()}" for p in pins if p.get("text")

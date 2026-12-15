@@ -67,6 +67,10 @@ language or a bilingual document — in that case follow the user's request.
 - Use the numeric citation `(n)` inside `body_md` only when a matching reference
   actually exists inside a `<refs>` belonging to one of the `<source>`/`<reference>`
   items in the writing package. This is what the lawyer reads directly.
+- A reference or text marked «حالة النظام: مسودة …» is a draft published for
+  public consultation, not a law in force: never present it as applicable law,
+  and if you rely on it say plainly in the same sentence that it is a draft that
+  was published for consultation («وفق مسودة النظام المطروحة للاستطلاع (4)…»).
 - The `(n)` numeric citations in `body_md` stay as-is — this is what the lawyer
   sees. In the structured `citations_used` field, however, write for each citation
   a pair `{wi: "WI-N", n: K}` linking the number to its source (because the same

@@ -196,7 +196,8 @@ class SourceRow:
     name: str
     #: The reranker-style block the model reads.
     block: str
-    #: «ملغي — لم يعد سارياً» when the parent law is repealed, else "".
+    #: «ملغي — لم يعد سارياً» when the parent law is repealed, the draft line
+    #: («مسودة طرحت للاستطلاع العام — …») when it is a draft, else "".
     status: str = ""
     #: Text kept in the search result, used when the source table cannot be read.
     stored_text: str = ""

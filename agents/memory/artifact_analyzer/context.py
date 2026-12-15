@@ -30,6 +30,7 @@ from agents.utils.reading_corrections import entries_of, render_block
 from backend.app.services.masking_service import encode_active
 from shared.workspace.file_refs import labelled_report_text
 from shared.workspace.merge_family import families_from_rows
+from shared.library.reg_status import draft_line, read_status_classes
 from shared.library.supersession import (
     aggregator_status,
     load_supersessions,
@@ -562,6 +563,14 @@ def load_sources(
         if row.get("domain") == "regulations"
     ]
     chunks = _load_chunks(supabase, chunk_ids)
+    # A search stored before 2026-12-15 holds reg_status "" for a draft: read the
+    # status of those regulations again (one batched read).
+    unflagged = {
+        str(chunks.get(_ref_tail(ref_id), {}).get("regulation_id") or "")
+        for ref_id, row in ordered.items()
+        if row.get("domain") == "regulations" and not row.get("reg_status")
+    } - {""}
+    status_classes = read_status_classes(supabase, unflagged) if unflagged else {}
 
     built: list[tuple[SourceRow, Mapping[str, Any], Mapping[str, Any]]] = []
     for i, (ref_id, row) in enumerate(ordered.items(), start=1):
@@ -574,7 +583,8 @@ def load_sources(
             open_key=_open_key(domain, row, ref_rows.get(ref_id, {}), ref_id),
             name=_source_name(domain, row, chunk),
             block="",
-            status=str(row.get("reg_status") or ""),
+            status=str(row.get("reg_status") or "")
+            or draft_line(status_classes.get(str(chunk.get("regulation_id") or ""))),
             stored_text=_stored_text(domain, row),
             regulation_id=str(chunk.get("regulation_id") or ""),
             cited_in=cited.get(ref_id, []),

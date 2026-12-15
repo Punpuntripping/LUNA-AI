@@ -71,6 +71,13 @@ def _sha(text: str) -> str:
 # ground every quote — تأصيل, quote exactly). +1,339 characters in every mode
 # prompt, nothing else. Old → new: case 20106 → 21445, reg 22792 → 24131,
 # full 20921 → 22260.
+#
+# Re-captured 2026-12-15, deliberately, for consultation drafts (owner: every
+# path that still brings a draft carries a warning): the repeal bullet in
+# _SHARED_ROLE_AR now keys on «ملغي …» inside `<status>`, and a new bullet says a
+# `<status>` (or a «حالة النظام» line in `<context_blocks>`) reading «مسودة …» is a
+# draft published for consultation. +406 characters in every mode prompt, nothing
+# else. Old → new: case 21445 → 21851, reg 24131 → 24537, full 22260 → 22666.
 # ---------------------------------------------------------------------------
 
 # (constant, expected length in characters, expected sha256 of the UTF-8 bytes)
@@ -78,20 +85,20 @@ PRE_REFACTOR: list[tuple[str, str, int, str]] = [
     (
         "PROMPT_MODE_CASE",
         PROMPT_MODE_CASE,
-        21445,
-        "d5359da3bb441481862141b384bf086f82fefdddf8940e3411d75b785a616b47",
+        21851,
+        "d480b44c07e488b8b720db7e9cafb34df448419ec18b8f8f2e4aefc3cdbfd4ad",
     ),
     (
         "PROMPT_MODE_REG",
         PROMPT_MODE_REG,
-        24131,
-        "9d881332fe1fb3fe7112ba333e07be2e79fea04a09f0bf20b19ca3bb9970abb2",
+        24537,
+        "e0ec0b8daedfdd16a77cb8c39322c752356c20ba03942f64a02d9b918d252f7f",
     ),
     (
         "PROMPT_MODE_FULL",
         PROMPT_MODE_FULL,
-        22260,
-        "6745f67744b902c5aa23a7b6e22d537d8c1db15401f40949dbef44b82a92e88a",
+        22666,
+        "dfff3c7b77d6ad5b5629767968e4de46a16ffe54cb51a84747fd3e326bb04eea",
     ),
 ]
 

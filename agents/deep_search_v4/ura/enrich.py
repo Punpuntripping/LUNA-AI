@@ -704,8 +704,10 @@ async def _enrich_regulations(
         res.landing_url = reg.get("landing_url") or ""
         res.pdf_url = reg.get("pdf_url") or ""
         res.doc_type = _doc_type_label(reg.get("doc_type_raw"))
-        # Repeal. "" for every regulation the corpus does not record as
-        # repealed -- including the ``reg == {}`` case, where the chunk could
+        # Repeal, else the consultation-draft line (owner 2026-12-15; the
+        # reranker builds its own repeal-only line and never reads this).
+        # "" for every regulation the corpus records as neither
+        # -- including the ``reg == {}`` case, where the chunk could
         # not be fetched at all (such a result carries no content and is
         # dropped by the empty-content filter below). A DB miss must never
         # surface as a claim about a law's validity, in either direction:

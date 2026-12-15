@@ -114,6 +114,8 @@ from agents.deep_search_v4.ura.schema import (
     cap_circular_content,
 )
 
+from shared.library.reg_status import status_note
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -187,6 +189,9 @@ class ArticleRefShell:
     regulation_title: str = ""
     landing_url: str = ""
     doc_type: str = ""
+    #: Parent regulation's repeal / draft line (``reg_status.status_note``),
+    #: carried to the in-process ``Reference.status_note`` for the writer.
+    status_note: str = ""
     appears_in_sub_queries: list[int] = field(default_factory=list)
 
 
@@ -207,6 +212,8 @@ class RegulationDocRefShell:
     to ``summary``. Uncapped — it IS the abstract, never the statute."""
     landing_url: str = ""
     doc_type: str = ""
+    #: The regulation's repeal / draft line (``reg_status.status_note``).
+    status_note: str = ""
     appears_in_sub_queries: list[int] = field(default_factory=list)
 
 
@@ -654,6 +661,7 @@ def _reference_from_article_shell(n: int, shell: ArticleRefShell) -> Reference:
         domain="articles",
         landing_url=shell.landing_url,
         doc_type=shell.doc_type,
+        status_note=shell.status_note,
     )
 
 
@@ -674,6 +682,7 @@ def _reference_from_regdoc_shell(n: int, shell: RegulationDocRefShell) -> Refere
         domain="regulation_docs",
         landing_url=shell.landing_url,
         doc_type=shell.doc_type,
+        status_note=shell.status_note,
     )
 
 
@@ -1162,6 +1171,7 @@ async def _build_article_shells(
                 regulation_title=reg_title,
                 landing_url=(reg.get("landing_url") or "").strip(),
                 doc_type=(reg.get("doc_type_raw") or "").strip(),
+                status_note=status_note(reg.get("status_class"), reg.get("status_raw")),
             )
 
     return shells_by_n
@@ -1208,6 +1218,7 @@ async def _build_regdoc_shells(
                 content=summary,
                 landing_url=(reg.get("landing_url") or "").strip(),
                 doc_type=(reg.get("doc_type_raw") or "").strip(),
+                status_note=status_note(reg.get("status_class"), reg.get("status_raw")),
             )
 
     return shells_by_n
@@ -1332,7 +1343,7 @@ def _fetch_regulations_by_id(
                 supabase.table("regulations_v2")
                 .select(
                     "id, title, clean_title, llm_summary, summary, "
-                    "landing_url, doc_type_raw"
+                    "landing_url, doc_type_raw, status_class, status_raw"
                 )
                 .in_("id", batch)
                 .execute()

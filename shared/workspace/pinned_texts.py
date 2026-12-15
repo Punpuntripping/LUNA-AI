@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
+from shared.library.reg_status import STATUS_HEADING_AR, draft_line, read_status_classes
+
 logger = logging.getLogger(__name__)
 
 KIND = "pinned_texts"
@@ -87,9 +89,14 @@ def make_entry(
     confidence: str = "high",
     ids: Mapping[str, Any] | None = None,
     cited_in: Sequence[Mapping[str, Any]] = (),
+    status: str = "",
 ) -> dict:
-    """One card entry. ``key`` is the text's identity: the same text is one entry."""
-    return {
+    """One card entry. ``key`` is the text's identity: the same text is one entry.
+
+    ``status`` is the parent regulation's draft line («مسودة طرحت للاستطلاع العام —
+    …», ``shared.library.reg_status.draft_line``); the key is left out when empty,
+    so an in-force entry keeps its exact shape."""
+    entry = {
         "key": key,
         "source_type": source_type,
         "title": " ".join(str(title or "").split()),
@@ -99,11 +106,14 @@ def make_entry(
         "ids": {k: str(v) for k, v in (ids or {}).items() if v},
         "cited_in": [dict(c) for c in cited_in],
     }
+    if status:
+        entry["status"] = status
+    return entry
 
 
-def entry_from_pin(pin: Any, *, by: str) -> dict:
+def entry_from_pin(pin: Any, *, by: str, status: str = "") -> dict:
     """An entry for a text an agent asked the helper for. ``pin`` is a
-    ``completion_search.models.Pin`` (read by attribute)."""
+    ``completion_search.models.Pin`` (read by attribute); ``status`` its draft line."""
     ids = {
         name: getattr(pin, name, "")
         for name in ("regulation_id", "article_id", "article_number", "circular_id", "service_id",
@@ -114,7 +124,7 @@ def entry_from_pin(pin: Any, *, by: str) -> dict:
         key=str(pin.key), source_type=str(pin.source_type), title=str(pin.title), text=str(pin.text),
         source_title=str(getattr(pin, "source_title", "") or ""),
         confidence=str(getattr(pin, "confidence", "high") or "high"), ids=ids,
-        cited_in=[{"id": f"agent:{by}", "by": by, "label": label}],
+        cited_in=[{"id": f"agent:{by}", "by": by, "label": label}], status=status,
     )
 
 
@@ -188,17 +198,52 @@ def merge_entries(existing: Sequence[Mapping[str, Any]], new: Sequence[Mapping[s
             "confidence": entry.get("confidence") if better else current.get("confidence"),
             "cited_in": cited,
         }
+        if entry.get("status"):
+            updated["status"] = entry["status"]
         if updated != current:
             changed = True
         merged[index[key]] = updated
     return merged, changed
 
 
+def status_md(entry: Mapping[str, Any]) -> str:
+    """``**حالة النظام:** …`` for an entry whose regulation is a draft, else ``""``."""
+    status = str(entry.get("status") or "").strip()
+    return f"**{STATUS_HEADING_AR}:** {status}" if status else ""
+
+
+def fill_draft_status(supabase: Any, entries: Sequence[Mapping[str, Any]]) -> list[dict]:
+    """``entries`` with ``status`` set on every one whose regulation is a draft.
+
+    For entries written before the field existed: one batched status read for the
+    regulation ids that have no ``status`` yet. Fail-soft — an unread status is no
+    line (``reg_status.read_status_classes``)."""
+    out = [dict(e) for e in entries if isinstance(e, Mapping)]
+    want = {
+        str((e.get("ids") or {}).get("regulation_id") or "")
+        for e in out if "status" not in e
+    } - {""}
+    if not want:
+        return out
+    classes = read_status_classes(supabase, want)
+    for e in out:
+        if "status" in e:
+            continue
+        line = draft_line(classes.get(str((e.get("ids") or {}).get("regulation_id") or "")))
+        if line:
+            e["status"] = line
+    return out
+
+
 def render_card(entries: Sequence[Mapping[str, Any]]) -> str:
     """The card's markdown: each text once, its «ورد في» lines under it."""
     blocks = [HEADER_AR]
     for entry in entries:
-        lines = [f"## {entry.get('title', '')}", "", str(entry.get("body_md") or "").strip()]
+        lines = [f"## {entry.get('title', '')}", ""]
+        status = status_md(entry)
+        if status:
+            lines += [status, ""]
+        lines.append(str(entry.get("body_md") or "").strip())
         cited = [str(c.get("label") or "").strip() for c in entry.get("cited_in") or []]
         cited = [c for c in dict.fromkeys(cited) if c]
         if cited:
@@ -343,12 +388,18 @@ def upsert_card(
 
 
 def add_agent_pins(
-    supabase: Any, *, user_id: str, conversation_id: str, pins: Iterable[Any], by: str, case_id: Any = None
+    supabase: Any, *, user_id: str, conversation_id: str, pins: Iterable[Any], by: str, case_id: Any = None,
+    statuses: Mapping[str, str] | None = None,
 ) -> CardWrite | None:
-    """Put the texts an agent pinned on the conversation's card."""
+    """Put the texts an agent pinned on the conversation's card. ``statuses`` maps a
+    regulation id to its draft line (``completion_search_tool._draft_statuses``)."""
+    statuses = statuses or {}
     return upsert_card(
         supabase, user_id=user_id, conversation_id=conversation_id, case_id=case_id,
-        entries=[entry_from_pin(pin, by=by) for pin in pins],
+        entries=[
+            entry_from_pin(pin, by=by, status=statuses.get(str(getattr(pin, "regulation_id", "") or ""), ""))
+            for pin in pins
+        ],
     )
 
 

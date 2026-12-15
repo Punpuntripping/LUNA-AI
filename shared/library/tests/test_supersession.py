@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from shared.library import supersession as sup
-from shared.library.reg_status import REPEALED_LABEL_AR, status_line
+from shared.library.reg_status import REPEALED_LABEL_AR, status_line, status_note
 from shared.library.supersession import (
     AFTER,
     PERIOD_1,
@@ -317,9 +317,13 @@ def test_lam_ya3ud_sariyan_is_never_shown_for_a_row_with_a_pair(kind, today):
 def test_a_no_pair_regulation_is_unchanged(supersessions, today, status_class, status_raw):
     row = {"id": "unrelated", "title": "نظام المراعي", "status_class": status_class, "status_raw": status_raw}
     today_line = status_line(status_class, status_raw)
+    # The reranker stays repeal-only (owner 2026-11-18): a draft gets no line there.
     assert reranker_status(supersessions, row, "any_chunk", "النظام القديم", today) == today_line
     assert reranker_name(supersessions, row, "any_chunk", "سؤال", today) == "نظام المراعي"
-    assert aggregator_status(supersessions, row, today) == AggregatorStatus(status=today_line)
+    # The aggregator gets the repeal line, else the draft line (owner 2026-12-15).
+    assert aggregator_status(supersessions, row, today) == AggregatorStatus(
+        status=status_note(status_class, status_raw)
+    )
     assert supersessions.for_regulation("unrelated") == ()
     assert supersessions.transition_note("unrelated") == ""
 

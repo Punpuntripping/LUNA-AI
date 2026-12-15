@@ -308,6 +308,16 @@ def recalled_text(ref: RecallRef) -> str:
     return text
 
 
+def with_draft_line(text: str, line: str) -> str:
+    """``text`` under a ``**حالة النظام:** …`` line when its regulation is a draft
+    (``carry.refresh_draft_status``); ``text`` unchanged otherwise, or when empty."""
+    if not (text and line):
+        return text
+    from shared.library.reg_status import STATUS_HEADING_AR
+
+    return f"**{STATUS_HEADING_AR}:** {line}\n\n{text}"
+
+
 __all__ = [
     "MAX_REFS_PER_REPORT",
     "RecallRef",
@@ -319,4 +329,5 @@ __all__ = [
     "ref_key",
     "ref_title",
     "render_cited_refs",
+    "with_draft_line",
 ]

@@ -363,7 +363,7 @@ async def _add_pinned_texts(package: WriterPackage, deps: WriterPlannerDeps, res
         return
     try:
         from agents.tool_repository.completion_search_tool import collect_turn_pins, render_pins_block
-        from shared.workspace.pinned_texts import KIND, TITLE_AR, render_card
+        from shared.workspace.pinned_texts import KIND, TITLE_AR, fill_draft_status, render_card
 
         pins = await collect_turn_pins(deps, result.all_messages())
         body = render_pins_block(pins)
@@ -387,6 +387,8 @@ async def _add_pinned_texts(package: WriterPackage, deps: WriterPlannerDeps, res
                 if isinstance(e, dict) and str(e.get("key") or "") not in pinned
             ]
             if others:
+                # An entry pinned before 2026-12-15 carries no draft line: read it again.
+                others = fill_draft_status(deps.supabase, others)
                 body = f"{body}\n\n{render_card(others)}"
             picked.body_md = body
             picked.word_count_before = picked.word_count_after = len(body.split())

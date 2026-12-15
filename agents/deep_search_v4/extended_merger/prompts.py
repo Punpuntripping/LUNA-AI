@@ -32,7 +32,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from agents.utils.today import today_line
-from shared.library.reg_status import REPEALED_LABEL_AR
+from shared.library.reg_status import is_draft_line
 
 from .models import ANGLE_STATES, KIND_AR, MODE_AR, STRENGTH_AR
 
@@ -344,7 +344,9 @@ def _render_reference(n: int, ref: "Reference") -> list[str]:
     source = (getattr(ref, "regulation_title", "") or "").strip()
     case_number = (getattr(ref, "case_number", "") or "").strip()
     year = _ruling_year(ref)
-    status_note = (getattr(ref, "status_note", "") or "").strip()  # in-process only; absent on older Reference
+    # In-process only (``Reference.status_note``, set from the URA's
+    # ``reg_status``): the repeal line, else the draft line, else "".
+    status_note = (getattr(ref, "status_note", "") or "").strip()
 
     out = [f'  <reference n="{n}" type="{_attr(getattr(ref, "source_type", ""))}">']
     out.append(f"    <title>{_esc(title)}</title>")
@@ -355,7 +357,9 @@ def _render_reference(n: int, ref: "Reference") -> list[str]:
     if year:
         out.append(f"    <year>{_esc(year)}</year>")
     if status_note:
-        tag = "status" if status_note.startswith(REPEALED_LABEL_AR) else "draft"
+        # Every repeal shape («ملغي — لم يعد سارياً …», «ملغي — حلّ محله …») is
+        # <status>; only a draft label is <draft>.
+        tag = "draft" if is_draft_line(status_note) else "status"
         out.append(f"    <{tag}>{_esc(status_note)}</{tag}>")
     out.append("  </reference>")
     return out

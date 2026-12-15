@@ -40,6 +40,7 @@ from typing import Any, Iterable, Mapping
 
 from shared.library.reg_status import (
     REPEALED_STATUS_CLASS,
+    draft_line,
     is_repealed,
     status_line,
 )
@@ -599,7 +600,8 @@ def aggregator_status(
     """The ``<status>``, ``<version>`` and ``<transitions>`` data for a reference.
 
     A row in a live transition gets no ``<status>``, so the static repeal rule
-    in the aggregator prompt never fires for it. No pair gives today's line.
+    in the aggregator prompt never fires for it. No pair gives today's line:
+    the repeal line, else the draft line (``reg_status.draft_line``).
     """
     key = _row_key(reg_row)
     old_pair = supersessions.old_side(key)
@@ -616,8 +618,11 @@ def aggregator_status(
         )
     if old_pair is not None and old_pair.new_title:
         return AggregatorStatus(status=f"ملغي — حلّ محله {old_pair.new_title}")
+    # Repeal, else the draft line (a draft is never in a pair). The reranker
+    # reads ``reranker_status``, which stays repeal-only.
+    status_class = reg_row.get("status_class")
     return AggregatorStatus(
-        status=status_line(reg_row.get("status_class"), reg_row.get("status_raw"))
+        status=status_line(status_class, reg_row.get("status_raw")) or draft_line(status_class)
     )
 
 

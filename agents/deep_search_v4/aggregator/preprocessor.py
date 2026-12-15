@@ -502,6 +502,7 @@ def _reference_from_ura(n: int, r: URAResultBase) -> Reference:
             domain="regulations",
             landing_url=view.landing_url or "",
             doc_type=view.doc_type or "",
+            status_note=view.status_note or "",
             cross_refs=list(view.cross_refs or []),
         )
 

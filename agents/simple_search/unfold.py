@@ -85,6 +85,7 @@ from agents.simple_search.models import (
     UnfoldSection,
 )
 from agents.tool_repository.regulation_versions import opened_section
+from shared.library.reg_status import draft_md_line
 from shared.library.supersession import riyadh_today
 
 logger = logging.getLogger(__name__)
@@ -919,6 +920,7 @@ def render_chunk(
     *,
     regulation_name: str = "",
     version_section: Sequence[str] = (),
+    draft_md: str = "",
 ) -> UnfoldResult:
     """Render ONE ``chunks_v2`` row: the reranker's framing + the REAL body (§4 L1).
 
@@ -929,6 +931,11 @@ def render_chunk(
 
     ``version_section`` is ``regulation_versions.opened_section``, empty for any
     regulation outside a supersession pair.
+
+    ``draft_md`` is ``reg_status.draft_md_line`` of the parent regulation —
+    «**حالة النظام:** مسودة …» for a draft, "" otherwise. The reranker framing
+    above it carries a repeal but never a draft (owner 2026-11-18), so the draft
+    line is added here, next to the text.
 
     > The single biggest gap in the existing helpers: ``CHUNK_SELECT``
     > (``unfold_reranker.py:79-82``) omits ``content`` on purpose — deep_search's
@@ -952,6 +959,8 @@ def render_chunk(
         lines.append(f"### {title}")
         if regulation_name:
             lines.append(f"**النظام:** {regulation_name}")
+    if draft_md:
+        lines.append(draft_md)
     lines.append("")
     lines += version_section
     lines.append("**النص الكامل للمقطع:**")
@@ -1006,6 +1015,10 @@ def render_regulation_doc(
     doc_type = (reg_row.get("doc_type_raw") or "").strip()
     if doc_type and doc_type != "غير محدد":
         lines.append(f"**نوع الوثيقة:** {doc_type}")
+    # A draft says so before any of its text (owner 2026-12-15); "" otherwise.
+    draft_md = draft_md_line(reg_row.get("status_class"))
+    if draft_md:
+        lines.append(draft_md)
     landing = (reg_row.get("landing_url") or "").strip()
     if landing:
         lines.append(f"**الرابط:** {landing}")
@@ -1118,8 +1131,12 @@ def render_article(
     regulation_url: str = "",
     from_owns_fallback: bool = False,
     version_section: Sequence[str] = (),
+    draft_md: str = "",
 ) -> UnfoldResult:
     """Render ONE ``articles_v2`` row as the full article body (§4 L3).
+
+    ``draft_md`` — the parent regulation's ``reg_status.draft_md_line``, printed
+    right under the header; "" for anything that is not a draft.
 
     In deep_search a fetched article is text only, never a citation
     (``fetch_article_tool.md`` §7). Here it becomes a first-class reference —
@@ -1139,6 +1156,8 @@ def render_article(
         header += f" من {regulation_name}"
 
     lines: list[str] = [header, ""]
+    if draft_md:
+        lines += [draft_md, ""]
     if regulation_url:
         lines += [f"**الرابط:** {regulation_url}", ""]
     lines += version_section
@@ -1668,7 +1687,7 @@ CHUNK_METADATA_SELECT = "id, chunk_ref, regulation_id, position, corpus, word_co
 
 REGULATION_SELECT = (
     "id, clean_title, title, doc_type_raw, landing_url, pdf_url, "
-    "scope, intro, summary, llm_summary"
+    "scope, intro, summary, llm_summary, status_class"
 )
 
 ARTICLE_SELECT = "id, regulation_id, article_number, content, chunk_parent_id"
@@ -1938,8 +1957,15 @@ async def unfold_chunk(supabase, resolved: ResolvedObject) -> UnfoldResult:
     except Exception as exc:  # noqa: BLE001 — framing is decoration, body is not
         logger.warning("simple_search unfold: chunk framing failed: %s", exc)
 
+    # The draft line (the framing carries a repeal, never a draft). "" on a miss.
+    reg_row = await asyncio.to_thread(
+        _fetch_row, supabase, "regulations_v2", "id", str(chunk.get("regulation_id") or ""),
+        "status_class",
+    )
+
     return render_chunk(
-        chunk, framing, regulation_name=resolved.subtitle, version_section=version_section
+        chunk, framing, regulation_name=resolved.subtitle, version_section=version_section,
+        draft_md=draft_md_line(reg_row.get("status_class")),
     )
 
 
@@ -2090,6 +2116,7 @@ async def unfold_article(supabase, resolved: ResolvedObject) -> UnfoldResult:
         regulation_url=(reg_row.get("landing_url") or "").strip(),
         from_owns_fallback=fallback,
         version_section=version_section,
+        draft_md=draft_md_line(reg_row.get("status_class")),
     )
 
 

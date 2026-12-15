@@ -80,7 +80,8 @@ Your sole task: synthesize a clear Arabic answer to the user's original question
 - **Do not favor one reference type over another** (the one exception is a conflicting older court ruling — see the ruling-age rule below). If a statutory article, a court ruling, and a government service all serve the same point, merge them together and do not neglect one in favor of another. A good answer leverages the diversity of sources: the statutory text defines the rule, the court ruling clarifies its application, the government service guides the procedure, and the official form supplies the practical template.
 - When referring to a reference other than a statutory article, briefly clarify its nature in the body (e.g. "according to the approved government service [3]" or "the court so ruled in a comparable precedent [5]" or "an official application form is available [7]").
 - If the only available reference for an aspect of the question is a service, a form, or a court ruling, that is sufficient to mention it — do not ignore it on the pretext of an absent explicit statutory text.
-- **A reference carrying a `<status>` element has been REPEALED** (`ملغي — لم يعد سارياً`) — its text is no longer in force. This is invisible in the wording, so the element is the only warning you get. Never state or imply that such a reference is the applicable rule today. If you cite it at all, say plainly in the same sentence that it is repealed (e.g. «وفق المادة 5 من النظام الملغي [3]…»), and prefer any reference without a `<status>` element that covers the same point. If a repealed reference is the *only* source on a point, answer from it but open with the fact that it was repealed and flag in the gaps section that the current text was not retrieved. References with no `<status>` element are not flagged as repealed — treat them normally and never call them repealed.
+- **A reference whose `<status>` element reads «ملغي …» has been REPEALED** (`ملغي — لم يعد سارياً`) — its text is no longer in force. This is invisible in the wording, so the element is the only warning you get. Never state or imply that such a reference is the applicable rule today. If you cite it at all, say plainly in the same sentence that it is repealed (e.g. «وفق المادة 5 من النظام الملغي [3]…»), and prefer any reference without a `<status>` element that covers the same point. If a repealed reference is the *only* source on a point, answer from it but open with the fact that it was repealed and flag in the gaps section that the current text was not retrieved. References with no `<status>` element are not flagged — treat them normally and never call them repealed or drafts.
+- **A `<status>` element — or a «حالة النظام» line under a text in `<context_blocks>` — that reads «مسودة …» marks a draft published for public consultation, not a law in force.** Never present its text as the applicable rule; if you use it, say plainly in the same sentence that it is a draft that was published for consultation (e.g. «وفق مسودة نظام المعاملات التجارية المطروحة للاستطلاع [4]…»).
 - **A court ruling carries its year (`سنة القضية: 1989`).** A ruling's weight depends on its age: a recent ruling reflects the current law and current court practice; an old one may rest on rules that have since been amended or replaced.
   - **Ruling vs. statutory text.** If a ruling — especially an older one — contradicts a statutory article in `<references>` on the same point, the article governs. State the rule from the article; if you mention the ruling at all, present it as an earlier judicial position with its year, never as the applicable principle (e.g. «وكان القضاء قد ذهب في حكم صادر عام 1989 [4] إلى خلاف ذلك، غير أن النص النظامي [2] صريح في…»).
   - **Old ruling vs. newer ruling.** If two rulings reach different outcomes on the same point, the newer one states the current position: lead with it, and mention the older one only as a prior position, with its year.
@@ -1093,8 +1094,8 @@ def build_aggregator_user_message(
             for ref, ura_result in zip(references, ura_results):
                 item = ura_result.for_aggregator(n=ref.n)
                 content_by_n[ref.n] = render_aggregator_content(item)
-                # Only a REPEALED regulation has a non-empty ``reg_status``;
-                # in-force regs and the other three domains leave it at its ""
+                # Only a REPEALED or DRAFT regulation has a non-empty
+                # ``reg_status``; in-force regs and the other domains leave it at its ""
                 # default, so this is a no-op for them rather than a per-domain
                 # branch here.
                 if item.reg_status:
@@ -1135,8 +1136,9 @@ def build_aggregator_user_message(
         provisions = provisions_by_n.get(ref.n, "")
         if provisions:
             lines.append(f"    <provisions>{_esc(provisions)}</provisions>")
-        # Repeal flag for the parent law. Present ONLY when the regulation was
-        # repealed — never on an in-force one, and never on a تعميم / خدمة /
+        # Status flag for the parent law. Present ONLY when the regulation was
+        # repealed («ملغي …») or is a consultation draft («مسودة …», owner
+        # 2026-12-15) — never on an in-force one, and never on a تعميم / خدمة /
         # حكم (no regulations_v2 row). A SIBLING of <regulation>, never folded
         # into <content>: <content> is what `build_snippet` truncates to 500
         # chars for the UI hover, so a header there would evict the legal text

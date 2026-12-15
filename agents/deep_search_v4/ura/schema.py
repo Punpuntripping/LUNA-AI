@@ -210,8 +210,9 @@ class AggregatorItem(BaseModel):
     # regulations
     reg_title: str = ""
     reg_scope: str = ""
-    # Repeal line for the parent law («ملغي — لم يعد سارياً»; "" when not
-    # repealed) — rendered into the prompt as a ``<status>`` sibling of
+    # Status line for the parent law: the repeal line («ملغي — لم يعد سارياً»),
+    # else the draft line («مسودة طرحت للاستطلاع العام — …»), else "" — rendered
+    # into the prompt as a ``<status>`` sibling of
     # ``<regulation>``, NOT folded into ``<content>``: ``build_snippet`` takes
     # the first 500 chars of the rendered CONTENT for the UI hover, so a header
     # prepended there would evict the actual legal text from every regulation
@@ -281,6 +282,10 @@ class ReferenceView(BaseModel):
     # card's type chip. "" when the corpus has no determined type; the UI then
     # falls back to its generic نظام label.
     doc_type: str = ""
+    # The parent regulation's ``reg_status`` (repeal, else draft, else ""),
+    # carried to ``Reference.status_note`` — in-process only, for the writer's
+    # reference lines and the extended merger's ``<status>`` / ``<draft>``.
+    status_note: str = ""
     cross_refs: list[CrossRef] = Field(default_factory=list)
     corpus: str = ""  # "appendix" -> (ملحق) tag; "" for the main statutory body
     # compliance
@@ -354,9 +359,13 @@ class RegURAResult(URAResultBase):
     domain: Literal["regulations"] = "regulations"
     reg_title: str = ""
     reg_scope: str = ""
-    # REPEAL only: «ملغي — لم يعد سارياً» when ``regulations_v2.status_class``
-    # is 'cancelled', "" otherwise (``shared.library.reg_status.status_line``).
-    # Filled by ``ura/enrich.py``. UNLIKE ``doc_type`` this IS projected into
+    # The repeal line («ملغي — لم يعد سارياً») when ``regulations_v2.status_class``
+    # is 'cancelled', else the draft line («مسودة طرحت للاستطلاع العام — …») for
+    # consultation_ended / under_consultation / in_progress, else ""
+    # (``shared.library.supersession.aggregator_status``). Filled by
+    # ``ura/enrich.py``; the reranker never reads it (it builds its own,
+    # repeal-only line). A URA stored before 2026-12-15 holds "" for a draft:
+    # ``supplementary`` re-reads the status of what it carries. UNLIKE ``doc_type`` this IS projected into
     # ``for_aggregator()``: a repealed text presented as current law is the
     # single worst failure this pipeline can produce, and that is worth the
     # prompt-surface change (and the one-time cache miss) it costs.
@@ -494,6 +503,7 @@ class RegURAResult(URAResultBase):
             reg_title=self.reg_title,
             landing_url=self.landing_url,
             doc_type=self.doc_type,
+            status_note=self.reg_status,
             cross_refs=gate_cross_refs_for_reference(
                 self.cross_refs[:MAX_CROSS_REFS_REF]
             ),
