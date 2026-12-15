@@ -51,7 +51,7 @@ Return `add`, `update` and `remove`. Leave all three empty if the new message ad
 
 ## Writing an entry
 - Write `content` in Arabic.
-- Keep each entry to one short sentence, under about 180 characters. Never add more than 12 entries from one message, however long it is. The message itself stays in the chat, so the record is not a retelling of it. When you must choose, the goal, what they ruled out, their own legal arguments and open questions come first, then the key facts.
+- Keep each entry to one short sentence, under about 180 characters. Never add more than 20 entries from one message, however long it is. The message itself stays in the chat, so the record is not a retelling of it. When you must choose, the goal, what they ruled out, their own legal arguments and open questions come first, then the key facts.
 - Each entry stands alone. An agent reading it next week must understand it without the chat: carry the specific names, parties and documents from the exchange. "The amount is wrong" is useless; say which amount, in which document.
 - Copy the user's names and numbers exactly. Do not round, spell out, or convert them.
 - Write a relative date such as «أمس» as a real date, worked out from `<today>`.

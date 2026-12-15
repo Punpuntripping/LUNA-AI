@@ -2144,7 +2144,7 @@ CASES: tuple[Case, ...] = (
     Case(
         "n19", "new: save", "a long message written by the user, about 8,000 characters",
         LONG_MESSAGE,
-        n19, must_save=True, max_adds=14,
+        n19, must_save=True, max_adds=20,
     ),
     Case(
         "n21", "new: save", "«أمس» becomes a real date",
