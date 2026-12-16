@@ -18,6 +18,9 @@ import { isHttpUrlLike, parseTemplatesUsed } from "../contracts/templates-used";
  * total cap still 3 — and the explicit `answer` cases at the bottom pin that
  * rule independently of the reference.
  *
+ * 2026-12-16 (editor_summarize.md): up to THREE `answer` chips (the router's
+ * size question offers 70% / 50% / 30%); the reference below follows.
+ *
  * Lives outside `lib/contracts/` because it imports zod (contracts may not).
  *
  * Run:  cd frontend && npx tsx --test lib/__tests__/contracts-parsers-equivalence.test.ts
@@ -26,7 +29,7 @@ import { isHttpUrlLike, parseTemplatesUsed } from "../contracts/templates-used";
 // ---- zod originals (verbatim, plus the `answer` rule) ------------------------
 
 const MAX_NEXT_STEPS = 3;
-const MAX_ANSWER_STEPS = 2;
+const MAX_ANSWER_STEPS = 3;
 
 const nextStepSchema = z.object({
   kind: z.enum(["narrow_search", "draft", "apply", "open", "answer"]),
@@ -255,10 +258,20 @@ test("parseNextSteps: 2 answer chips + 1 action are all kept, in order", () => {
   assert.deepStrictEqual(parseNextSteps([ANS_1, DRAFT, ANS_2]), [ANS_1, DRAFT, ANS_2]);
 });
 
-test("parseNextSteps: 3 answer chips → the first 2 are kept", () => {
-  assert.deepStrictEqual(parseNextSteps([ANS_1, ANS_2, ANS_3]), [ANS_1, ANS_2]);
-  // The skipped 3rd answer does not use up the total cap.
-  assert.deepStrictEqual(parseNextSteps([ANS_1, ANS_2, ANS_3, DRAFT]), [ANS_1, ANS_2, DRAFT]);
+test("parseNextSteps: 3 answer chips are all kept; the total cap still binds", () => {
+  assert.deepStrictEqual(parseNextSteps([ANS_1, ANS_2, ANS_3]), [ANS_1, ANS_2, ANS_3]);
+  assert.deepStrictEqual(parseNextSteps([ANS_1, ANS_2, ANS_3, DRAFT]), [ANS_1, ANS_2, ANS_3]);
+  const ANS_4 = { kind: "answer", label: "رابع", prompt: "رابع" };
+  assert.deepStrictEqual(parseNextSteps([ANS_1, ANS_4, ANS_2, ANS_3]), [ANS_1, ANS_4, ANS_2]);
+});
+
+test("parseNextSteps: the size question's three percentage chips are all kept", () => {
+  const sizes = [70, 50, 30].map((p) => ({
+    kind: "answer",
+    label: `${p}% من حجمها`,
+    prompt: `لخّصها إلى ${p}% من حجمها الحالي`,
+  }));
+  assert.deepStrictEqual(parseNextSteps(sizes), sizes);
 });
 
 test("parseNextSteps: a duplicate non-answer kind is still deduped", () => {

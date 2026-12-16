@@ -142,7 +142,11 @@ jobs:
             agents/deep_search_v4/extended_merger/tests/ \
             agents/attachment_agent/tests/ \
             shared/attachments/tests/ \
-            agents/router/tests/test_attachment_agent_router.py
+            agents/router/tests/test_attachment_agent_router.py \
+            agents/artifact_editor/tests/test_length.py \
+            agents/artifact_editor/tests/test_summarize.py \
+            agents/tool_repository/tests/test_summarize_artifact_tool.py \
+            agents/tests/test_router_reply_chips.py
 
   frontend:
     name: Frontend

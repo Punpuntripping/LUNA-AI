@@ -16,10 +16,13 @@ import type { NextStep, NextStepKind } from "./messages";
 
 /**
  * D3: at most three chips. Action kinds are one-per-kind; ``answer`` chips
- * (unified_responder plan §6.3) are exempt from that dedup but capped at two.
+ * (unified_responder plan §6.3) are exempt from that dedup. 2026-12-16
+ * (editor_summarize.md): up to three ``answer`` chips, for the router's size
+ * question (70% / 50% / 30%) — model-written answer chips stay capped at two
+ * by the backend validator.
  */
 const MAX_NEXT_STEPS = 3;
-const MAX_ANSWER_STEPS = 2;
+const MAX_ANSWER_STEPS = 3;
 
 const NEXT_STEP_KINDS: readonly string[] = ["narrow_search", "draft", "apply", "open", "answer"];
 
@@ -57,7 +60,7 @@ function parseNextStep(item: unknown): NextStep | null {
 /**
  * Validate + normalise a raw `next_steps` value. Invalid items (incl. unknown
  * kinds) are skipped; duplicate action kinds keep the first occurrence;
- * `answer` items are exempt from that dedup but only the first two are kept;
+ * `answer` items are exempt from that dedup (up to three);
  * the list is capped at 3 overall. Anything that is not an array yields `[]`.
  */
 export function parseNextSteps(raw: unknown): NextStep[] {

@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from pydantic_ai import Agent, RunContext, TextOutput
 from pydantic_ai.usage import UsageLimits
 
+from agents.artifact_editor.tools import register_count_length
 from agents.tool_repository.edit_supabase_md import register_edit_supabase_md
 from agents.utils.agent_models import get_agent_model
 from agents.utils.today import today_line
@@ -81,6 +82,10 @@ class EditorDeps:
     # The rendered <conversation_memory> block, already encoded and escaped.
     # Context only: see inject_artifact. None when the conversation has none.
     conversation_memory_md: str | None = None
+    # The document as this run last wrote it (encoded space) — set by
+    # ``edit_supabase_md`` after each successful write so ``count_length``
+    # measures the edited text, not the injected original.
+    current_md: str | None = None
 
     def tracking_input_full(self) -> dict[str, Any]:
         """The verbose span payload: the reflective dump minus the memory.
@@ -88,7 +93,7 @@ class EditorDeps:
         Without this method ``tracking._full_snapshot`` dumps every field. Memory
         text reaches Logfire on LLM spans only, as every prompt does.
         """
-        hidden = {"supabase", "conversation_memory_md"}
+        hidden = {"supabase", "conversation_memory_md", "current_md"}
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in hidden}
 
 
@@ -108,12 +113,13 @@ class EditorResult(BaseModel):
 
 # ── Usage limits ──────────────────────────────────────────────────────────────
 
-# One edit_supabase_md call (+ a possible retry round) and the final output.
-# output_tokens generous because batch new_text can be sizable on renumbering
-# deletions.
+# One edit_supabase_md call (+ a possible retry round) and the final output,
+# plus room for count_length before and after the edit when the request names
+# a length (editor_summarize.md D1). output_tokens generous because batch
+# new_text can be sizable on renumbering deletions.
 EDITOR_LIMITS = UsageLimits(
-    request_limit=4,
-    tool_calls_limit=5,
+    request_limit=6,
+    tool_calls_limit=8,
     output_tokens_limit=OUTPUT_TOKENS_CAP,
 )
 
@@ -170,6 +176,13 @@ remain.
 The batch is all-or-nothing, so no intermediate state occurs (a deleted clause \
 with old numbering).
 
+## Lengths — count, never estimate
+When the request names a length («أقل من ٥٠٠٠ حرف»، «في حدود ٣٠٠ كلمة») or \
+asks how long the document is, use the `count_length` tool: it counts exactly \
+(«حرف» = characters with spaces, as the user copies the text). Count before \
+editing to know how much to cut, and after editing to confirm; state the \
+counted numbers in `change_summary`, never a guess.
+
 ## Edit limits
 Do not rewrite the document. Do not add content beyond the request. Preserve \
 the existing formatting (the headings, the numbering, the line breaks, the \
@@ -221,6 +234,8 @@ editor_agent = Agent(
 # The only tool: anchored batch replace with uniqueness check + optimistic
 # concurrency + prev_content_md snapshot. Deps contract: ``.supabase``.
 register_edit_supabase_md(editor_agent)
+# Exact word / character counts (editor_summarize.md D1).
+register_count_length(editor_agent)
 
 
 # ── Dynamic instructions ──────────────────────────────────────────────────────
@@ -309,6 +324,26 @@ def _fetch_item(
     return row
 
 
+def kind_refusal(kind: str | None) -> str | None:
+    """The Arabic refusal for a kind the editor may not touch, else None.
+
+    Shared by the surgical editor and the summarizer (same kinds, same words).
+    """
+    kind = (kind or "").strip()
+    if kind in ALLOWED_KINDS:
+        return None
+    if kind == "agent_search":
+        return (
+            "هذا العنصر تقرير بحث (agent_search) يُعاد توليده بالبحث ولا "
+            "يُحرَّر جراحياً — الأرجح أن الطلب يخص مستنداً مكتوباً آخر أو "
+            "يحتاج إعادة بحث. لم يتغيّر شيء."
+        )
+    return (
+        f"نوع العنصر ({kind or 'غير معروف'}) لا يدعم التحرير الجراحي — "
+        "يُسمح فقط بالمستندات المكتوبة والملاحظات. لم يتغيّر شيء."
+    )
+
+
 async def run_artifact_editor(
     supabase,
     *,
@@ -354,19 +389,8 @@ async def run_artifact_editor(
             ),
         )
 
-    kind = (row.get("kind") or "").strip()
-    if kind not in ALLOWED_KINDS:
-        if kind == "agent_search":
-            reason = (
-                "هذا العنصر تقرير بحث (agent_search) يُعاد توليده بالبحث ولا "
-                "يُحرَّر جراحياً — الأرجح أن الطلب يخص مستنداً مكتوباً آخر أو "
-                "يحتاج إعادة بحث. لم يتغيّر شيء."
-            )
-        else:
-            reason = (
-                f"نوع العنصر ({kind or 'غير معروف'}) لا يدعم التحرير الجراحي — "
-                "يُسمح فقط بالمستندات المكتوبة والملاحظات. لم يتغيّر شيء."
-            )
+    reason = kind_refusal(row.get("kind"))
+    if reason:
         return EditorResult(status="failed", change_summary=reason)
 
     # وضع السرية: the editor sees the artifact injected whole and emits verbatim
@@ -446,5 +470,6 @@ __all__ = [
     "EDITOR_LIMITS",
     "ALLOWED_KINDS",
     "editor_agent",
+    "kind_refusal",
     "run_artifact_editor",
 ]

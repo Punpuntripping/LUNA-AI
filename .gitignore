@@ -427,6 +427,16 @@ agents/tool_repository/tests/*
 # number, a law tied to the wrong mention or a heading taken for a citation all read like a
 # right answer, so its rules stay guarded.
 !agents/tool_repository/tests/test_citation_scan.py
+# editor summary mode (.claude/plans/editor_summarize.md): «لخصها» / «اختصرها إلى ٥٠٠٠ حرف»
+# make a NEW shorter copy, the original never written, lengths counted by code. A wrong
+# count or a summary saved over the original reads like success, so these stay guarded.
+!agents/tool_repository/tests/test_summarize_artifact_tool.py
+!agents/tests/test_router_reply_chips.py
+!agents/artifact_editor/tests/
+agents/artifact_editor/tests/*
+!agents/artifact_editor/tests/__init__.py
+!agents/artifact_editor/tests/test_length.py
+!agents/artifact_editor/tests/test_summarize.py
 # … and the helper itself: the three-attempt limit, confidence decided by code, no search
 # fee, no similarity call, no legal text typed by the model, a ruling opened with no unlock.
 !agents/completion_search/tests/

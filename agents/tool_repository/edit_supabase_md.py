@@ -497,6 +497,12 @@ def register_edit_supabase_md(agent: Agent) -> None:
                 f"Re-read its current content and reissue the edit."
             )
 
+        # The editor's count_length measures the edited text from here on
+        # (encoded space — what the editor sees). Deps without the field
+        # (other callers) are left alone.
+        if hasattr(ctx.deps, "current_md"):
+            ctx.deps.current_md = new_enc_content
+
         return f"Edited {item_id} ({summary}):\n{diff}"
 
 

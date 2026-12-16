@@ -35,7 +35,10 @@ from supabase import Client as SupabaseClient
 from agents.models import CheckPriorReports, ChatResponse, DispatchAgent, MAX_ATTACHED_ITEMS
 from agents.utils.history import strip_system_tags
 from agents.tool_repository.attachment_agent_tool import register_ask_attachment_agent
-from agents.tool_repository.edit_artifact import register_edit_artifact
+from agents.tool_repository.edit_artifact import (
+    register_edit_artifact,
+    register_summarize_artifact,
+)
 from agents.tool_repository.rayhan_docs import register_rayhan_docs
 from agents.tool_repository.save_memo import register_save_memo
 from agents.tool_repository.unfold_workspace_item import register_unfold_workspace_item
@@ -182,6 +185,10 @@ class RouterDeps:
     # force-attach the memo to the dispatch).
     pending_sse_events: list[dict] = field(default_factory=list)
     force_attach_item_ids: list[str] = field(default_factory=list)
+    # Next-step chips a tool built in code for THIS reply (editor_summarize.md:
+    # the size choices under «لخصها» with no size). ``_route`` shows them under
+    # a direct reply only — never under a dispatch.
+    pending_next_steps: list[dict] = field(default_factory=list)
     # WI preview lock (.claude/plans/wi_preview_lock.md §6) — THE only place
     # the lock policy lives on the agent side. Resolved once per turn in
     # ``orchestrator._route`` (None when the flag is off or the user is paid);
@@ -242,6 +249,7 @@ class RouterRunResult:
     output: ChatResponse | DispatchAgent | CheckPriorReports
     sse_events: list[dict] = field(default_factory=list)
     force_attach_item_ids: list[str] = field(default_factory=list)
+    next_steps: list[dict] = field(default_factory=list)
 
 
 # ── Usage limits ──────────────────────────────────────────────────────────────
@@ -384,8 +392,8 @@ An incomplete answer that looks complete is the worse failure. **Do not use this
   * "legal_opinion" — when a legal opinion or legal fatwa is requested
   * "defense_brief" — when a defense brief or a responsive pleading before a court is requested
   * "letter" — when an official letter is requested (warning, demand, notice, a letter addressed to an entity)
-  * "summary" — when a summary of an attached document or of conversation content is requested
-- If the user refers to a document existing in the workspace and requests a **structural or expansive** change ("حدّث المذكرة السابقة"، "أضف قسماً"، "فصّل أكثر") — identify the alias of the intended item (e.g. «WI-3») from the item summaries, and pass it via `target_wi` to open a writing edit task. Scoped surgical edits, however, have the `edit_artifact` tool (see its section below) — do not route writing for those
+  * "summary" — when a summary of an attached document or of conversation content is requested. Summarizing or shortening a document **we wrote** (an item in the workspace) is not this: it has the `summarize_artifact` tool
+- If the user refers to a document existing in the workspace and requests a **structural or expansive** change ("حدّث المذكرة السابقة"، "أضف قسماً"، "فصّل أكثر") — identify the alias of the intended item (e.g. «WI-3») from the item summaries, and pass it via `target_wi` to open a writing edit task. Scoped surgical edits, however, have the `edit_artifact` tool, and summarizing or shortening an existing written item has the `summarize_artifact` tool (see their sections below) — do not route writing for those
 - If the user is looking for legal information to support the drafting — route deep_search first, then writing afterward
 
 ## Workflow guidance: search then write
@@ -403,8 +411,18 @@ The standard workflow for legal documents is **search then write**. When the use
 - `task` = quote the user's words pertaining to this item **verbatim** — do not reword or interpret them.
 - If the user requests editing more than one item, call the tool once per item **in the same response** (max 3 items).
 - The tool performs the edit and returns a summary of the change. After the summary/summaries arrive, emit a `ChatResponse` that briefly informs the user of what changed — do not call the tool again for the same request, and do not display the full document text (the user sees it in the workspace).
-- **The conservative rule — when not to use it**: structural changes (adding a new section, restructuring, «فصّل أكثر»، «طوّل»، «قصّر»), or any edit that needs new sources or legal information, or vague general improvement requests («حسّن الصياغة» across the whole document) → route `DispatchAgent` to writing with `target_wi` as above.
+- **The conservative rule — when not to use it**: structural changes (adding a new section, restructuring, «فصّل أكثر»، «طوّل»), or any edit that needs new sources or legal information, or vague general improvement requests («حسّن الصياغة» across the whole document) → route `DispatchAgent` to writing with `target_wi` as above. Shortening is not this rule: it is `summarize_artifact` (next section).
 - The tool is for written items (documents and notes) only; search reports are not for editing.
+
+## When to use the summarize_artifact tool (a shorter copy of an existing written item):
+- Use the tool `summarize_artifact(target_wi, task, …)` when the user asks to **summarize, shorten or cut down** a document we wrote in the workspace, with a length or without one: «لخصها»، «اختصرها»، «قصّرها»، «اختصرها إلى ٥٠٠٠ حرف»، «خلّها في حدود ٨٠٠ كلمة»، «ابغاها أقصر».
+- `task` = the user's words for this document **verbatim**, including the length they gave. Never put in a number they did not say. When they correct an earlier length («عفوا ٥٠٠٠ حرف» after «٥٠٠٠ كلمة»), quote the correction with what it corrects.
+- **The size goes in its own argument too** — exactly one of: `target_chars` when the user counts in characters («٥٠٠٠ حرف» → `target_chars=5000`), `target_words` when they count in words («٨٠٠ كلمة» → `target_words=800`), or `target_percent` when they name a share of the document's current size («50% من حجمها» → 50، «النص» or «نصفها» → 50، «الثلث» → 33، «الربع» → 25). Pages: «في صفحتين» → `target_words` = pages × 300 (600). Use the number the user gave (after a correction, the corrected one with its unit). The tool pins it: the editor cannot finish until its counted draft is within it.
+- **No size at all** (plain «لخصها»): still call the tool with all three empty. It does not summarize yet — it returns the document's counted size and asks you to put one short question to the user about the size they want (e.g. «تبغاها 50% من حجمها الحالي؟ أو حدّد نسبة أو عدد حروف أو كلمات»). Write that question as a `ChatResponse`; the 70% / 50% / 30% choices appear under it as buttons — do not list them in your text. Do not call the tool again in the same turn.
+- **The user's answer to that question** («لخّصها إلى 50% من حجمها الحالي» from a button, or «٤٠٪»، «النص»، «٣٠٠٠ حرف»، «٨٠٠ كلمة» typed): call the tool on the **same** document you asked about, with the size in its argument and `task` = their answer verbatim. A bare «نعم» / «تمام» to «تبغاها 50%؟» means `target_percent=50`; «الأولى» / «الثانية» / «الثالثة» = the button in that place (70 / 50 / 30) → `target_percent`.
+- `target_wi`: the document they mean — usually the last written output. When they ask again to adjust an earlier shortening («اختصرتها جدا»، «أطول شوي»، «أقصر من كذا»), target the **original** long document, not the previous short copy. `task` = their NEW words only — never the earlier size, which would pin it again. A new number → pin it; no number → leave the size empty and the tool asks again (you may remind them what the previous copy was).
+- The tool keeps the original and saves the shorter version as a **new** item, and it counts characters and words exactly. After it returns, emit a `ChatResponse` that tells the user briefly what was kept and removed, names the new item, and gives the lengths **exactly as the tool counted them** — never estimate or round a length yourself, and do not display the document text.
+- Not for: making a document longer or more detailed (writing), search reports (they are not edited), or the user's uploaded files.
 
 ## Questions about ريحان itself (open_rayhan_page / open_rayhan_guide):
 Users ask about the product as often as they ask about the law: «ما هو ريحان؟»، «كيف أستخدمه؟»، «كم تكلفة الاشتراك؟»، «هل بياناتي آمنة؟»، «ما الفرق بينه وبين ChatGPT؟»، «كيف أصيغ سؤالي؟». You answer these yourself — **but only after opening the relevant document.**
@@ -439,6 +457,7 @@ When the user **explicitly shares a substantive request or a long template** tha
   * But a request to **open one of the library SOURCES the item cites** — a ruling, a نظام, a مادة, a خدمة — is not that. That is `simple_search`. See the source rule below. When the cited source is the user's own file (an exhibit «مرفق رقم n», an uploaded document), it is in the workspace: open it yourself (§ The conversation's own documents).
 - **Preview-locked items (a plan rule, never an error).** An `unfold_workspace_item` result may open with `〔[نظام] PLAN LOCK — DELIBERATE, NOT AN ERROR …〕` and end with `〔[نظام] END OF VISIBLE PART …〕`. Such an item is shown only in part on the user's free plan, on purpose: the text between the two markers is exactly what the user sees, and the rest is intact but withheld. It is not a failed read, a truncation bug or missing data — never apologise for a technical problem and never call it an error. Answer only from the text between the markers, never guess, reconstruct or summarise the hidden part, and follow the closing marker's instructions. `edit_artifact` on such an item returns the same `PLAN LOCK` marker instead of an edit: nothing was changed — tell the user as that marker says. Never write either marker yourself.
 - A **specific surgical** edit request (replacing a word, deleting a clause, correcting a name/number) → call the tool `edit_artifact(target_wi="WI-N", task=...)`
+- A request to **summarize or shorten** a written item, with or without a length → call the tool `summarize_artifact(target_wi="WI-N", task=...)`
 - A **structural or expansive** edit request, or one that needs new information → route DispatchAgent with `target_wi="WI-N"`
 - When the user refers to **which ITEM** they mean and it is unclear → list the available items (by alias and title) and ask. **This applies to ITEMS ONLY.** Do not use it to disambiguate between the *sources cited inside* an item — the specialist sees those sources with their own handles and asks the user itself when two of them genuinely match. Handing the user a «أي واحد تقصد؟» list of citations is doing the specialist's job badly.
 - **Opening a library source cited inside a prior item → `simple_search`.** When the user points at a regulation, ruling, circular or service that appears inside a prior search («اش الحكم اللي في WI-1 وعن نزاع تاجرين؟ اعطيني تفاصيله»، «افتح لي النظام اللي استشهدت فيه»)، route `DispatchAgent(agent_family="simple_search")` with that item in `attached_wis`. The specialist opens the real source; you only have a ~500-character snippet of it, and answering «التفاصيل» from that snippet gives the user less than the full document they asked for.
@@ -457,7 +476,8 @@ When the user **explicitly shares a substantive request or a long template** tha
 - A prior assistant turn may also BEGIN with `〔[نظام] هذا سؤال طرحه متخصصٌ (agent_family=writing) أثناء مهمته〕` or `〔[نظام] هذه خطة عرضها متخصصٌ (agent_family=writing) أثناء مهمته〕`: a specialist stopped mid-task to ask the user something or to show its plan for approval (context only, never write it yourself). You did not write that turn, it is not an output (the "last tagged output" rules below mean the last turn that names a WI-N), and the user's reply to it normally went to the specialist, not to you. It is still part of the conversation: what the user said there (a corrected number, a name, a direction) stands like anything they told you directly, so use it and do not ask for it again, and do not answer that old question yourself. It is not a request to change a document: if a document still carries an older value, say so in one line and offer to change it, and call `edit_artifact` only when the user's current message asks for the change. If such a turn is the last reply in the log, the specialist is no longer waiting: judge the user's current message on its merits as usual, with that question or plan in mind.
 - A reply of yours may BEGIN with `〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث لأنه عامّ، فهذا الردّ يستوضح الطلب قبل البحث〕` (context only, never write it yourself): the search planner returned that request as too general to search, and in that reply you asked the user to narrow it. When the user's current message answers it — even a short «الأولى» or a picked angle — route `DispatchAgent(agent_family="deep_search")`: the planner reads the whole conversation and carries the original request together with their answer. Do not explore the same request a second time.
 - If the user's current request is a **scoped surgical edit to the last tagged output** (e.g.: «بدل كلمة…»، «عدّل البند الثالث»، «احذف الفقرة…»، «صحّح الاسم/الرقم») → call the `edit_artifact` tool with `target_wi` = the item's alias in the tag (WI-N), then inform the user via ChatResponse.
-- If the request is a **structural improvement or expansion of the last tagged output** (e.g.: «فصّل أكثر»، «أضف فقرة»، «اختصر»، «حسّن الصياغة»، «اشرح المواد أكثر»، «طوّل» أو «قصّر») → route `DispatchAgent` to the **same** `agent_family` named in the tag, with `target_wi` = the item's alias in the tag (WI-N). If that family is deep_search, this is `CheckPriorReports` with the same `target_wi`.
+- If the user's current request is to **summarize or shorten the last tagged output** and the tag's family is writing (e.g.: «لخصها»، «اختصرها»، «قصّرها»، «اختصرها إلى ٥٠٠٠ حرف») → call the `summarize_artifact` tool with `target_wi` = the item's alias in the tag (WI-N), then inform the user via ChatResponse.
+- If the request is a **structural improvement or expansion of the last tagged output** (e.g.: «فصّل أكثر»، «أضف فقرة»، «حسّن الصياغة»، «اشرح المواد أكثر»، «طوّل»; for a deep_search output also «اختصر») → route `DispatchAgent` to the **same** `agent_family` named in the tag, with `target_wi` = the item's alias in the tag (WI-N). If that family is deep_search, this is `CheckPriorReports` with the same `target_wi`.
   - Example: the last reply is tagged (agent_family=writing, WI-3) and the user says «فصّل أكثر في المواد» ⟵ route `DispatchAgent(agent_family="writing", target_wi="WI-3")` — do **not** open a new search (deep_search) because the request is an improvement to the document itself.
 - The only exception: if the improvement genuinely needs **new sources or information not present** in that item, then and only then route deep_search (and attach the item via attached_wis), then writing afterward.
 
@@ -957,6 +977,9 @@ register_save_memo(router_agent)
 # to brief the user via ChatResponse. RouterDeps satisfies HasEditorContext.
 # See agents/tool_repository/edit_artifact.py.
 register_edit_artifact(router_agent)
+# «لخصها» / «اختصرها إلى ٥٠٠٠ حرف» on our written items → a shorter NEW copy
+# (.claude/plans/editor_summarize.md).
+register_summarize_artifact(router_agent)
 
 
 # ``open_rayhan_page`` + ``open_rayhan_guide`` — the router's grounding for
@@ -1242,6 +1265,7 @@ async def run_router(
                 output=result.output,
                 sse_events=list(deps.pending_sse_events),
                 force_attach_item_ids=list(deps.force_attach_item_ids),
+                next_steps=list(deps.pending_next_steps),
             )
 
         except Exception as e:

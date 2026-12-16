@@ -4180,6 +4180,15 @@ async def _route(
             yield {"type": "token", "text": token}
             await asyncio.sleep(0.03)
 
+        # Chips a router tool built in code for this reply (editor_summarize.md:
+        # the size choices for «لخصها» with no size). After the last token,
+        # before ``done`` — same slot as a specialist's chips.
+        chips_event = _next_steps_event(
+            _coerce_next_steps(getattr(router_result, "next_steps", None))
+        )
+        if chips_event:
+            yield chips_event
+
         # The reply reached the user — stamp the first-ever welcome as spent.
         mark_welcomed(supabase, user_id, welcome)
 

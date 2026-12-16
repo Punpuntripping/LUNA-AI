@@ -168,6 +168,61 @@ _PAID_ONLY_EDIT = (
 )
 
 
+# ── Shared gate (edit_artifact + summarize_artifact) ──────────────────────────
+
+
+async def _resolve_and_gate(ctx: RunContext, target_wi: str, tool: str) -> tuple[str | None, str | None]:
+    """``(item_id, None)`` when the tool may run, else ``(None, refusal)``.
+
+    The same checks, in the same order, for both editor tools: the alias must be
+    this conversation's, a preview-locked item is not read whole, and the editor
+    belongs to the paid plans. Every refusal is a plain string (router-tool
+    house rule — see the module docstring).
+    """
+    item_id = _resolve_wi_alias(target_wi, ctx.deps.wi_alias_map or {})
+    if not item_id:
+        # Plain string, NOT ModelRetry — router-tool house rule (see module
+        # docstring). The router fixes the alias on its next turn.
+        return None, (
+            f"العنصر {target_wi} غير موجود في هذه المحادثة. "
+            f"استخدم رمزاً من الملخصات (WI-1, WI-2, ...) وأعد استدعاء الأداة."
+        )
+
+    lock_policy = getattr(ctx.deps, "wi_lock_policy", None)
+    if lock_policy is not None and await asyncio.to_thread(
+        _is_preview_locked,
+        ctx.deps.supabase,
+        item_id,
+        str(getattr(ctx.deps, "user_id", "") or ""),
+        lock_policy,
+    ):
+        logger.info("%s: %s is preview-locked — refused", tool, target_wi)
+        return None, _LOCKED_EDIT.format(wi=target_wi)
+
+    from shared.quota import paid_feature_access
+
+    access = await paid_feature_access(
+        ctx.deps.supabase, str(getattr(ctx.deps, "user_id", "") or "")
+    )
+    if not access.allowed:
+        logger.info("%s: paid-only gate refused %s", tool, target_wi)
+        sink = getattr(ctx.deps, "pending_sse_events", None)
+        if isinstance(sink, list) and not any(
+            e.get("type") == "paid_feature_gated" for e in sink
+        ):
+            sink.append({"type": "paid_feature_gated", **access.event_payload("writer")})
+        return None, _PAID_ONLY_EDIT.format(wi=target_wi)
+
+    return item_id, None
+
+
+def _memory_arg(ctx: RunContext) -> dict:
+    """The conversation memory kwarg, passed only when there is one: a
+    conversation with no memory makes the same call as before."""
+    memory_md = render_conversation_memory(getattr(ctx.deps, "conversation_memory", None))
+    return {"conversation_memory_md": memory_md} if memory_md else {}
+
+
 # ── Pydantic AI tool ──────────────────────────────────────────────────────────
 
 
@@ -211,51 +266,16 @@ def register_edit_artifact(agent: Agent) -> None:
             المستخدم، أو شرح لعدم التغيير / سبب الفشل، أو تنبيه بأن رمز
             العنصر غير صالح (استخدم رمزاً من الملخصات وأعد الاستدعاء).
         """
-        item_id = _resolve_wi_alias(target_wi, ctx.deps.wi_alias_map or {})
-        if not item_id:
-            # Plain string, NOT ModelRetry — router-tool house rule (see module
-            # docstring). The router fixes the alias on its next turn.
-            return (
-                f"العنصر {target_wi} غير موجود في هذه المحادثة. "
-                f"استخدم رمزاً من الملخصات (WI-1, WI-2, ...) وأعد استدعاء الأداة."
-            )
-
-        lock_policy = getattr(ctx.deps, "wi_lock_policy", None)
-        if lock_policy is not None and await asyncio.to_thread(
-            _is_preview_locked,
-            ctx.deps.supabase,
-            item_id,
-            str(getattr(ctx.deps, "user_id", "") or ""),
-            lock_policy,
-        ):
-            logger.info("edit_artifact: %s is preview-locked — edit refused", target_wi)
-            return _LOCKED_EDIT.format(wi=target_wi)
-
-        from shared.quota import paid_feature_access
-
-        access = await paid_feature_access(
-            ctx.deps.supabase, str(getattr(ctx.deps, "user_id", "") or "")
-        )
-        if not access.allowed:
-            logger.info("edit_artifact: paid-only gate refused %s", target_wi)
-            sink = getattr(ctx.deps, "pending_sse_events", None)
-            if isinstance(sink, list) and not any(
-                e.get("type") == "paid_feature_gated" for e in sink
-            ):
-                sink.append({"type": "paid_feature_gated", **access.event_payload("writer")})
-            return _PAID_ONLY_EDIT.format(wi=target_wi)
+        item_id, refusal = await _resolve_and_gate(ctx, target_wi, "edit_artifact")
+        if refusal:
+            return refusal
 
         # Lazy import: keeps this module import-light (the editor package pulls
         # the model registry + tracking) and lets tests monkeypatch
         # ``agents.artifact_editor.run_artifact_editor``.
         from agents.artifact_editor import run_artifact_editor
 
-        # Passed only when there is one: a conversation with no memory makes the
-        # same call as before.
-        memory_md = render_conversation_memory(
-            getattr(ctx.deps, "conversation_memory", None)
-        )
-        memory_arg = {"conversation_memory_md": memory_md} if memory_md else {}
+        memory_arg = _memory_arg(ctx)
 
         # Ownership is re-checked inside the editor (user_id + conversation_id
         # filters on the fetch AND the write) — the alias map above is the
@@ -287,7 +307,157 @@ def register_edit_artifact(agent: Agent) -> None:
         return result.change_summary
 
 
+def register_summarize_artifact(agent: Agent) -> None:
+    """Register ``summarize_artifact`` (editor_summarize.md D2/D3).
+
+    Runs the editor's summary mode on one written item and saves the result as
+    a NEW item; the original is untouched. Side effects mirror ``save_memo``:
+    the new alias + a summary card go into the deps (so the router can name the
+    new WI-N), and a ``workspace_item_created`` event goes to
+    ``pending_sse_events`` (card + ``messages.artifact_ids``).
+    """
+
+    @agent.tool(prepare=hide_edit_on_handback_or_search_first)
+    async def summarize_artifact(
+        ctx: RunContext[HasEditorContext],
+        target_wi: str,
+        task: str,
+        target_chars: int | None = None,
+        target_words: int | None = None,
+        target_percent: int | None = None,
+    ) -> str:
+        """لخّص مستنداً مكتوباً من مساحة العمل أو اختصره في نسخة جديدة مختصرة.
+
+        استخدمها حين يطلب المستخدم تلخيص مستند كتبناه أو اختصاره أو تقصيره،
+        بطول محدد أو بدونه: «لخصها»، «اختصرها»، «قصّرها»، «اختصرها إلى ٥٠٠٠
+        حرف»، «خلّها في حدود ٨٠٠ كلمة». المحرّر يعدّ الحروف والكلمات بدقة،
+        ويحفظ النتيجة عنصراً جديداً ويبقى الأصل كما هو. ليست لتطويل مستند أو
+        تفصيله (تلك للكتابة)، ولا لتقارير البحث، ولا لملفات المستخدم المرفوعة.
+        إن لم يحدّد المستخدم حجماً فلا تختصر الأداة شيئاً بعد: تُعيد سؤالاً عن
+        الحجم تطرحه عليه، وتظهر تحته أزرار 70% و50% و30%.
+
+        Args:
+            target_wi: رمز المستند المراد اختصاره من الملخصات (مثل «WI-3»).
+            task: اقتبس كلمات المستخدم المتعلقة بهذا المستند **حرفياً**، ومعها
+                الطول الذي طلبه إن ذكره — لا تُعد صياغتها ولا تقدّر رقماً لم يقله.
+            target_chars: عدد الحروف الذي حدده المستخدم إن طلب الطول بالحروف
+                («٥٠٠٠ حرف» → 5000). يُثبَّت داخل الأداة فلا يُنهي المحرّر قبل
+                أن يبلغه. اتركه فارغاً إن لم يذكر المستخدم رقماً بالحروف.
+            target_words: عدد الكلمات الذي حدده المستخدم إن طلب الطول بالكلمات
+                («٨٠٠ كلمة» → 800). مرّر أحد الحقلين فقط، وإذا صحّح المستخدم
+                طلباً سابقاً («عفوا ٥٠٠٠ حرف») فمرّر الرقم المصحَّح بوحدته.
+            target_percent: النسبة من حجم المستند الحالي التي اختارها المستخدم
+                («50% من حجمها» → 50، «النص» → 50، «الثلث» → 33، «الربع» → 25).
+                الكود يحوّلها إلى عدد حروف. لا تمرّرها مع target_chars أو
+                target_words.
+
+        Returns:
+            رمز النسخة الجديدة وملخص عربي لما بقي وما حُذف وطولها قبل وبعد
+            (أرقام محسوبة) لتُبلغ بها المستخدم، أو سبب عدم الاختصار.
+        """
+        item_id, refusal = await _resolve_and_gate(ctx, target_wi, "summarize_artifact")
+        if refusal:
+            return refusal
+
+        from agents.artifact_editor.summarize import (
+            resolve_size, run_artifact_summarizer, size_question,
+        )
+
+        user_message = getattr(ctx.deps, "user_message", "") or ""
+        if resolve_size(
+            task=task, target_chars=target_chars,
+            target_words=target_words, target_percent=target_percent,
+        ) == (None, None, None):
+            # No size anywhere (owner 2026-12-16): ask, with code-built choices.
+            text, chips = await asyncio.to_thread(
+                size_question,
+                ctx.deps.supabase,
+                item_id=item_id,
+                user_id=str(getattr(ctx.deps, "user_id", "") or ""),
+                conversation_id=(getattr(ctx.deps, "conversation_id", None) or None),
+            )
+            sink = getattr(ctx.deps, "pending_next_steps", None)
+            if chips and isinstance(sink, list):
+                sink[:] = chips
+            return text
+
+        outcome = await run_artifact_summarizer(
+            ctx.deps.supabase,
+            item_id=item_id,
+            user_message=user_message,
+            task=task,
+            user_id=str(getattr(ctx.deps, "user_id", "") or ""),
+            conversation_id=(getattr(ctx.deps, "conversation_id", None) or None),
+            message_id=(getattr(ctx.deps, "message_id", None) or None),
+            target_chars=target_chars,
+            target_words=target_words,
+            target_percent=target_percent,
+            **_memory_arg(ctx),
+        )
+        result = outcome.result
+        if not outcome.new_item_id:
+            # no_change / failed: nothing was created; brief the user.
+            line = ""
+            if result.status == "no_change" and outcome.before is not None:
+                line = (
+                    f"\nطول المستند الحالي (محسوب): {outcome.before.chars} حرفاً "
+                    f"و{outcome.before.words} كلمة."
+                )
+            return result.change_summary + line
+
+        # The size chips belong to a question; a finished summary has none.
+        sink = getattr(ctx.deps, "pending_next_steps", None)
+        if isinstance(sink, list):
+            sink.clear()
+
+        new_alias = "العنصر الجديد"
+        if outcome.wi_seq is not None:
+            new_alias = f"WI-{outcome.wi_seq}"
+            try:
+                ctx.deps.wi_alias_map[int(outcome.wi_seq)] = outcome.new_item_id
+                summaries = getattr(ctx.deps, "workspace_item_summaries", None)
+                if isinstance(summaries, list):
+                    # وضع السرية: the router reads summaries ENCODED (as
+                    # context.py builds them); the copy's title is the real one.
+                    from backend.app.services.masking_service import (
+                        active_codec, encode_active, persist_new_mappings,
+                    )
+                    summaries.append({
+                        "item_id": outcome.new_item_id,
+                        "wi_seq": outcome.wi_seq,
+                        "kind": outcome.kind,
+                        "title": encode_active(outcome.title or ""),
+                        "summary": f"نسخة مختصرة من {target_wi}.",
+                    })
+                    persist_new_mappings(
+                        ctx.deps.supabase, str(getattr(ctx.deps, "user_id", "") or ""),
+                        active_codec(),
+                    )
+            except Exception:  # noqa: BLE001 — sinks are best-effort
+                logger.debug("summarize_artifact: alias/summary injection failed", exc_info=True)
+
+        event = {
+            "type": "workspace_item_created",
+            "item_id": outcome.new_item_id,
+            "kind": outcome.kind,
+            "title": outcome.title,
+            "created_by": "agent",
+        }
+        if outcome.subtype is not None:
+            event["subtype"] = outcome.subtype
+        ctx.deps.pending_sse_events.append(event)
+
+        text = (
+            f"[{new_alias}] نسخة مختصرة جديدة من {target_wi} (الأصل {target_wi} "
+            f"لم يتغيّر). {result.change_summary}\n{outcome.length_line}"
+        )
+        if result.assumptions:
+            text = f"{text}\n(افتراضات المحرّر: {result.assumptions})"
+        return text
+
+
 __all__ = [
     "register_edit_artifact",
+    "register_summarize_artifact",
     "HasEditorContext",
 ]
