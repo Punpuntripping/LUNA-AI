@@ -206,7 +206,7 @@ def tpl() -> bc.Template:
 
 def test_shipped_template_is_clean_and_carries_the_draft_copy(tpl):
     assert bc.lint_template(tpl) == ([], [])
-    assert tpl.subject == "تطبيق ريحان متاح الآن على آيفون وأندرويد"
+    assert tpl.subject == "تطبيق ريحان وصل 🎉"
     for line in (
         "مرحباً،",
         "يسعدنا نبلغك إن ريحان صار تطبيقاً على جوالك، ومتاح الآن على App Store وGoogle Play.",

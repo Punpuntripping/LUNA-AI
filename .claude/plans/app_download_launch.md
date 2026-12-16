@@ -33,7 +33,7 @@ store apps (Android live 2026-12-11, iOS live 2026-12-15), and a message goes to
 
 ### «رسائل ريحان» (audience `all`, surfaces `{web}`)
 
-Title: ريحان صار تطبيقاً على جوالك
+Title: تطبيق ريحان وصل 🎉
 
 ```
 ريحان الآن متاح كتطبيق على آيفون وأندرويد.
@@ -49,7 +49,7 @@ Title: ريحان صار تطبيقاً على جوالك
 
 ### Email (all confirmed emails, minus internal/test/reviewer accounts)
 
-Subject: تطبيق ريحان متاح الآن على آيفون وأندرويد
+Subject: تطبيق ريحان وصل 🎉
 
 ```
 مرحباً،
