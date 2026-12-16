@@ -141,12 +141,13 @@ export const SITE_NAV: NavGroup[] = [
         section: "تعرّف على ريحان",
         enabled: true,
       },
-      // The PWA install guide (pwa_step1.md §1A). Last of the «تعرّف على ريحان»
-      // run — the legal pair below must stay last and adjacent.
+      // The app page: store badges, then the PWA install guide (pwa_step1.md
+      // §1A). Last of the «تعرّف على ريحان» run — the legal pair below must stay
+      // last and adjacent.
       {
         label: "ريحان على جوالك",
         href: "/about_us/app",
-        description: "ثبّت ريحان على شاشتك الرئيسية كتطبيق",
+        description: "حمّل تطبيق ريحان لآيفون وأندرويد",
         section: "تعرّف على ريحان",
         enabled: true,
       },

@@ -1,11 +1,7 @@
 import { create } from "zustand";
 import { track } from "@/lib/analytics/client";
-import { detectInstallPlatform, isStandalone } from "@/lib/install-app";
-import {
-  onAppInstalled,
-  readInstallState,
-  writeInstallState,
-} from "@/components/install/install-device-state";
+import { detectInstallPlatform } from "@/lib/install-app";
+import { onAppInstalled } from "@/components/install/install-device-state";
 import { selectIsAnyStreaming, useChatStore } from "@/stores/chat-store";
 import { useEduStore } from "@/stores/edu-store";
 import { useOnboardingStore } from "@/stores/onboarding-store";
@@ -13,7 +9,8 @@ import { usePromoStore } from "@/stores/promo-store";
 import { useTourStore } from "@/stores/tour-store";
 
 /**
- * «ثبّت ريحان على شاشتك الرئيسية» — the chat nudge engine.
+ * The chat nudge engine — «تطبيق ريحان متاح الآن» since the store apps
+ * (2026-12); it was «ثبّت ريحان على شاشتك الرئيسية» before.
  * Design: `.claude/plans/install_app_nudge.md` §B.
  *
  * Same shape as `edu-store`: `use-chat.ts` calls `noteTurn()` on `done` and
@@ -27,7 +24,7 @@ import { useTourStore } from "@/stores/tour-store";
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** ✕ (or «كيف؟» without a confirmed install) ⇒ quiet for two weeks. */
+/** ✕ (or a store-badge click) ⇒ quiet for two weeks. */
 const SNOOZE_MS = 14 * DAY_MS;
 /** Three ignored shows ⇒ stop forever on this device. */
 const MAX_IMPRESSIONS = 3;
@@ -35,6 +32,54 @@ const MAX_IMPRESSIONS = 3;
 const MIN_TURNS = 2;
 /** Let the finished answer land before a card slides in beside it. */
 const SHOW_DELAY_MS = 1500;
+
+/**
+ * The store-app offer keeps its OWN per-device record (2026-12). It must not
+ * reuse `rayhan.install_nudge` (install-device-state.ts): that record still
+ * carries the home-screen era's caps and snoozes, and its `done` flag means
+ * "installed the web app" — exactly the people the store app is for. A fresh
+ * key gives every device the new offer once, under the same caps.
+ */
+const STORE_NUDGE_KEY = "rayhan.store_app_nudge";
+
+interface StoreNudgeState {
+  impressions: number;
+  snoozedUntil: number | null;
+}
+
+function readStoreNudge(): StoreNudgeState {
+  const empty: StoreNudgeState = { impressions: 0, snoozedUntil: null };
+  if (typeof window === "undefined") return empty;
+  try {
+    const raw = window.localStorage.getItem(STORE_NUDGE_KEY);
+    if (!raw) return empty;
+    const p = JSON.parse(raw) as Partial<StoreNudgeState> | null;
+    if (!p || typeof p !== "object") return empty;
+    return {
+      impressions:
+        typeof p.impressions === "number" && Number.isFinite(p.impressions)
+          ? p.impressions
+          : 0,
+      snoozedUntil: typeof p.snoozedUntil === "number" ? p.snoozedUntil : null,
+    };
+  } catch {
+    // Private mode / quota / corrupt JSON — a fresh device; the session cap
+    // still bounds it to once per load.
+    return empty;
+  }
+}
+
+function writeStoreNudge(patch: Partial<StoreNudgeState>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      STORE_NUDGE_KEY,
+      JSON.stringify({ ...readStoreNudge(), ...patch }),
+    );
+  } catch {
+    // Swallow — see above.
+  }
+}
 
 /** Same probe as `edu-store`: any open Radix dialog/sheet or the mobile
  *  workspace overlay. A z-40 card must never land under one. */
@@ -65,7 +110,8 @@ interface InstallNudgeState {
   maybeShow: () => void;
   /** ✕ — snooze 14 days. */
   dismiss: () => void;
-  /** «كيف؟» — close the card and snooze; `appinstalled` upgrades it to done. */
+  /** The card's call to action (a store badge; «كيف؟» before 2026-12) —
+   *  close the card and snooze. Emits `install_nudge_how`. */
   how: () => void;
   /** A new stream started — hide, keeping the impression already counted. */
   hide: () => void;
@@ -84,13 +130,15 @@ export const useInstallNudgeStore = create<InstallNudgeState>((set, get) => ({
   maybeShow: () => {
     const state = get();
 
-    // 1–2 — a phone/tablet browser, not already the installed app
-    if (detectInstallPlatform() === "other") return;
-    if (isStandalone()) return;
+    // 1 — retired with the store apps (2026-12): it held the card to phones
+    //     because a home-screen install meant nothing on a desktop. The card
+    //     now offers the store apps, and desktops get both badges + the QR.
+    // 2 — retired with the store apps (2026-12): it skipped the installed
+    //     web app. Someone using the home-screen web app is the best
+    //     candidate for the store app, so they get the offer too.
 
-    // 3–4 — device history: installed, capped, or snoozed
-    const device = readInstallState();
-    if (device.done) return;
+    // 3–4 — device history for THIS offer (its own record): capped or snoozed
+    const device = readStoreNudge();
     if (device.impressions >= MAX_IMPRESSIONS) return;
     if (device.snoozedUntil !== null && Date.now() < device.snoozedUntil) return;
 
@@ -119,7 +167,7 @@ export const useInstallNudgeStore = create<InstallNudgeState>((set, get) => ({
       // the screen during the delay. A lost race forfeits this session.
       if (competingSurfaceOpen()) return;
       if (useEduStore.getState().shownThisSession.length > 0) return;
-      writeInstallState({ impressions: readInstallState().impressions + 1 });
+      writeStoreNudge({ impressions: readStoreNudge().impressions + 1 });
       set({ isOpen: true });
       track("install_nudge_shown", { platform: detectInstallPlatform() });
     };
@@ -130,13 +178,13 @@ export const useInstallNudgeStore = create<InstallNudgeState>((set, get) => ({
   },
 
   dismiss: () => {
-    writeInstallState({ snoozedUntil: Date.now() + SNOOZE_MS });
+    writeStoreNudge({ snoozedUntil: Date.now() + SNOOZE_MS });
     set({ isOpen: false });
     track("install_nudge_dismissed");
   },
 
   how: () => {
-    writeInstallState({ snoozedUntil: Date.now() + SNOOZE_MS });
+    writeStoreNudge({ snoozedUntil: Date.now() + SNOOZE_MS });
     set({ isOpen: false });
     track("install_nudge_how", { platform: detectInstallPlatform() });
   },

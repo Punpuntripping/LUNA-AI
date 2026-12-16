@@ -6,16 +6,21 @@
     POST /api/v1/announcements/read   body {ids: [uuid, ...]} (1–50) → 204
                                         idempotent; unseen ids are ignored
 
-Both AUTHED. The audience rule lives in the ``get_user_announcements`` RPC
-(migration 189); see ``announcement_service``. Shapes are mirrored in
+Both AUTHED. The audience rule lives in the ``get_user_announcements_v2`` RPC
+(migrations 189 → 251); see ``announcement_service``. Shapes are mirrored in
 ``frontend/lib/contracts/announcements.ts`` for the web and the app.
+
+Surface (251): ``X-App-Platform: ios|android`` (sent by every app build) →
+the app's list; no header / anything else → the website's list. A message with
+``surfaces = '{web}'`` is never listed — nor markable read — for the app.
 """
 from __future__ import annotations
 
 import logging
+from typing import Annotated, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, Field
 from supabase import Client as SupabaseClient
 
@@ -42,10 +47,12 @@ class MarkReadRequest(BaseModel):
 async def list_announcements(
     current_user: AuthUser = Depends(get_current_user),
     supabase: SupabaseClient = Depends(get_supabase),
+    x_app_platform: Annotated[Optional[str], Header()] = None,
 ) -> dict:
+    surface = announcement_service.surface_for(x_app_platform)
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     try:
-        return await run_db(announcement_service.list_for_user, supabase, user_id)
+        return await run_db(announcement_service.list_for_user, supabase, user_id, surface)
     except Exception as e:  # noqa: BLE001
         logger.exception("announcements list failed: %s", e)
         raise LunaHTTPException(
@@ -58,7 +65,9 @@ async def mark_announcements_read(
     body: MarkReadRequest,
     current_user: AuthUser = Depends(get_current_user),
     supabase: SupabaseClient = Depends(get_supabase),
+    x_app_platform: Annotated[Optional[str], Header()] = None,
 ) -> Response:
+    surface = announcement_service.surface_for(x_app_platform)
     user_id = await run_db(get_user_id, supabase, current_user.auth_id)
     try:
         await run_db(
@@ -66,6 +75,7 @@ async def mark_announcements_read(
             supabase,
             user_id,
             [str(i) for i in body.ids],
+            surface,
         )
     except Exception as e:  # noqa: BLE001
         logger.exception("announcements mark-read failed: %s", e)

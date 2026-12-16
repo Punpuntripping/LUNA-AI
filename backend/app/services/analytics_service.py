@@ -98,7 +98,7 @@ CHAT_EVENT_NAMES = frozenset(
 PWA_EVENT_NAMES = frozenset(
     {
         "install_nudge_shown",      # chat nudge card rendered
-        "install_nudge_how",        # «كيف؟» tapped
+        "install_nudge_how",        # chat card's store badge tapped («كيف؟» before 2026-12)
         "install_nudge_dismissed",  # ✕ — 14-day snooze
         "install_dialog_opened",    # guide opened: props.source settings|nudge|app_page
         "install_prompt_result",    # Android beforeinstallprompt outcome
@@ -107,6 +107,10 @@ PWA_EVENT_NAMES = frozenset(
         "push_permission",          # Notification.requestPermission result
         "push_subscribed",
         "push_unsubscribed",
+        # Store apps (2026-12, .claude/plans/app_download_launch.md) — fired on
+        # public pages too, so often anonymous.
+        "app_store_click",          # props.store app_store|google_play, props.surface top_bar|chat_card|app_page
+        "app_bar_dismissed",        # ✕ on the public-site top bar — 14-day hide
     }
 )
 

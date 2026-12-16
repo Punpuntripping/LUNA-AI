@@ -6,6 +6,7 @@ import { Providers } from "@/components/providers";
 import { JsonLd } from "@/components/seo/JsonLd";
 import { ServiceWorkerRegistrar } from "@/components/pwa/ServiceWorkerRegistrar";
 import { buildOrganization, buildWebSite } from "@/lib/seo/schema";
+import { APP_BAR_HEAD_SCRIPT } from "@/lib/app-stores";
 
 const notoNaskhArabic = Noto_Naskh_Arabic({
   subsets: ["arabic"],
@@ -76,6 +77,13 @@ export default function RootLayout({
 }) {
   return (
     <html lang="ar" dir="rtl" suppressHydrationWarning>
+      <head>
+        {/* Pre-paint switch for the «تطبيق ريحان» top bar: sets data-app-os /
+            data-app-bar on <html> before the body is parsed, so the static bar
+            shows the right variant (or none) without a flash. Allowed by the
+            CSP's script-src 'unsafe-inline'. See lib/app-stores.ts. */}
+        <script dangerouslySetInnerHTML={{ __html: APP_BAR_HEAD_SCRIPT }} />
+      </head>
       <body
         className={`${notoNaskhArabic.variable} ${kawkabMono.variable} font-sans antialiased`}
       >

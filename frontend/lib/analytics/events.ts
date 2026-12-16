@@ -76,7 +76,9 @@ export type AnalyticsEventName =
   // ---- install surfaces (install_app_nudge.md, pwa_step1 §1E) -----------
   /** Chat nudge card appeared. Props: `platform`. */
   | "install_nudge_shown"
-  /** «كيف؟» on the nudge. Props: `platform`. */
+  /** The nudge's call to action was used. Props: `platform`. Since the store
+   *  apps (2026-12) the card's CTA is a store badge, so this now fires beside
+   *  `app_store_click {surface: "chat_card"}` — it was «كيف؟» before. */
   | "install_nudge_how"
   /** ✕ on the nudge (14-day snooze). */
   | "install_nudge_dismissed"
@@ -88,6 +90,13 @@ export type AnalyticsEventName =
   | "app_installed"
   /** Tab opened as the installed app — the iOS install KPI. Props: `platform`. */
   | "standalone_session"
+  /** A store badge / «تحميل» button was clicked (`lib/app-stores.ts`). Props:
+   *  `store` (app_store | google_play), `surface` (top_bar | chat_card |
+   *  app_page). A click, not an install — the stores report installs. */
+  | "app_store_click"
+  /** ✕ on the public site's top «تطبيق ريحان» bar (14-day hide). Props:
+   *  `platform` (ios | android | other). */
+  | "app_bar_dismissed"
   // ---- pwa_step1 §1D/§1E web push ----------------------------------------
   /** Permission prompt answered. Props: `result`, `source`. */
   | "push_permission"

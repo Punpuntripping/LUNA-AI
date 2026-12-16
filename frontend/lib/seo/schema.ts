@@ -7,6 +7,8 @@
 // mark server-truncated gated bodies as `isAccessibleForFree: false` — the
 // approved, non-cloaking way to gate content that still ranks (Phase 1+).
 
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+
 /** A serializable JSON-LD node. */
 export type JsonLdObject = Record<string, unknown>;
 
@@ -30,6 +32,36 @@ export function buildOrganization(): JsonLdObject {
     },
     description:
       "المساعد القانوني الذكي للأنظمة السعودية — بحث موثّق في الأنظمة والأحكام القضائية والتعاميم التنظيمية.",
+    // The brand's own store listings (lib/app-stores.ts).
+    sameAs: [APP_STORE_URL, GOOGLE_PLAY_URL],
+  };
+}
+
+/**
+ * The store apps — rendered on `/about_us/app`. Free to download, hence the
+ * zero-price Offer.
+ *
+ * ⚠ NO `aggregateRating` / `review`. We have none to cite, and inventing them
+ * is the one thing Google's structured-data policy penalises outright. Without
+ * them the node earns no rich result, which is fine: it still names the app,
+ * its platforms and its listings.
+ */
+export function buildMobileApplication(): JsonLdObject {
+  return {
+    "@context": "https://schema.org",
+    "@type": "MobileApplication",
+    name: "ريحان - المساعد القانوني الذكي",
+    operatingSystem: "iOS, Android",
+    applicationCategory: "BusinessApplication",
+    inLanguage: "ar",
+    installUrl: [APP_STORE_URL, GOOGLE_PLAY_URL],
+    sameAs: [APP_STORE_URL, GOOGLE_PLAY_URL],
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: "SAR",
+    },
+    publisher: { "@id": `${SITE_URL}/#organization` },
   };
 }
 

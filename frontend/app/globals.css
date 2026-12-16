@@ -573,4 +573,34 @@
   li[data-flash="true"].ref-flash-target {
     animation: ref-flash 1.6s ease-out forwards;
   }
+
+  /* ============================================================
+   * App download bar (components/site/AppDownloadBar.tsx)
+   *
+   * The bar's HTML is identical for every visitor (static/ISR pages). The
+   * pre-paint <head> script (APP_BAR_HEAD_SCRIPT, lib/app-stores.ts) sets
+   *   html[data-app-os="ios|android|other"]  → which variant shows
+   *   html[data-app-bar="off"]               → the bar is hidden (14 days)
+   * and these rules do the rest, before first paint — no flash, no shift.
+   * With no attribute (JS off) the desktop variant shows: both badges work
+   * on any device.
+   *
+   * `.app-os-other-only` is the same switch for anything else that is
+   * desktop-only (the QR tile on /about_us/app).
+   * ============================================================ */
+  .app-bar-variant {
+    display: none;
+  }
+  html:not([data-app-os="ios"]):not([data-app-os="android"]) .app-bar-variant[data-os="other"],
+  html[data-app-os="ios"] .app-bar-variant[data-os="ios"],
+  html[data-app-os="android"] .app-bar-variant[data-os="android"] {
+    display: flex;
+  }
+  html[data-app-bar="off"] .app-download-bar {
+    display: none;
+  }
+  html[data-app-os="ios"] .app-os-other-only,
+  html[data-app-os="android"] .app-os-other-only {
+    display: none;
+  }
 }
