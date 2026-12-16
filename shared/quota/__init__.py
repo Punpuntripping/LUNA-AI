@@ -51,7 +51,10 @@ simple_search fallback, a paused-run resume) asks ``deep_search_block()``
 before it starts. No ContextVar (headless editorial) = no gate.
 
 resets_at for a window = oldest-call/anchor + window-length (the soonest the
-used figure drops), not a calendar boundary.
+used figure drops), not a calendar boundary. EXCEPTION (migration 252): a
+SPENT rolling points window (weekly, free 30-day) reports when it is back
+UNDER its limit (``<period>_frees_at``, see ``_window_reset``). The oldest
+call ageing out can free too little, so its time was a promise that broke.
 
 Public API:
     check(redis, supabase, user_id, *, needs_ocr=..., est_ocr_pages=...,
@@ -101,7 +104,8 @@ POINTS_PER_USD = 100.0
 # The session is a FIXED 5h block anchored at the first message (migration
 # 083 — session_oldest carries the active anchor); weekly + ocr are plain
 # rolling SUMs over their trailing interval. ``resets_at`` = oldest/anchor +
-# window in either case.
+# window in either case, except a SPENT rolling points window, which reports
+# when it is back under its limit (migration 252, ``_window_reset``).
 SESSION_WINDOW_S = 5 * 3_600      # fixed 5h session block (anchor + 5h)
 WEEK_WINDOW_S = 86_400 * 7        # rolling last 7 days
 MONTH_WINDOW_S = 86_400 * 30      # rolling last 30 days (ocr meter)
@@ -275,12 +279,87 @@ async def _quota_state(supabase: SupabaseClient, user_id: str) -> dict[str, Any]
     already applied), and the rolling usage windows in a single row. Returns
     None when the user has no subscription row (treated as locked). Raises on
     DB failure — callers decide fail-closed (gate) vs propagate (report →
-    dialog error state)."""
+    dialog error state).
+
+    A spent rolling points window also gets its ``<period>_frees_at`` here
+    (``_attach_frees_at``), so every reader of the row tells the same time."""
     def _call() -> dict[str, Any] | None:
         res = supabase.rpc("get_user_quota_state", {"p_user_id": user_id}).execute()
         rows = getattr(res, "data", None) or []
-        return rows[0] if rows else None
+        row = rows[0] if rows else None
+        if row is not None:
+            _attach_frees_at(supabase, user_id, row)
+        return row
     return await asyncio.to_thread(_call)
+
+
+# ── when a spent rolling window is usable again (migration 252) ──────────────
+#
+# Owner report 2026-12-16: blocked weekly, told "29 minutes", then "one day".
+# The countdown was the oldest call + 7 days. That is when the used figure
+# first DROPS: a tiny oldest call aged out, the user was still over, and the
+# next time showed up. For a spent window the true time is when enough has
+# aged out to leave less than the limit. Only the database can walk the
+# calls, so get_user_window_frees_at does it, given the EFFECTIVE limits this
+# row already resolved.
+#
+# Only the two ROLLING point windows need it. The session is a fixed 5h block
+# that empties at anchor + 5h, so its countdown was already true.
+# Asked only when a window is spent, which is rare, so a send under its
+# limits pays no second read. Best-effort: a failed read logs and the old
+# countdown stands. It never blocks or passes a send: enforcement is
+# used >= limit on the row itself, untouched.
+
+#: period → (limit column, cost column, RPC limit argument)
+_ROLLING_POINT_WINDOWS: dict[str, tuple[str, str, str]] = {
+    "weekly": ("points_weekly", "weekly_cost", "p_weekly_limit_usd"),
+    "monthly": ("points_monthly", "monthly_cost", "p_monthly_limit_usd"),
+}
+
+
+def _window_spent(st: dict[str, Any], limit_key: str, cost_key: str) -> bool:
+    return (
+        st.get(limit_key) is not None
+        and float(st.get(cost_key) or 0.0) * POINTS_PER_USD >= float(st[limit_key])
+    )
+
+
+def _attach_frees_at(supabase: SupabaseClient, user_id: str, st: dict[str, Any]) -> None:
+    """Set ``st["<period>_frees_at"]`` for each spent rolling points window.
+    Sync (runs inside _quota_state's thread). Never raises."""
+    args: dict[str, Any] = {"p_user_id": user_id, "p_weekly_limit_usd": None,
+                            "p_monthly_limit_usd": None}
+    spent: list[str] = []
+    for period, (limit_key, cost_key, arg) in _ROLLING_POINT_WINDOWS.items():
+        if _window_spent(st, limit_key, cost_key):
+            spent.append(period)
+            args[arg] = float(st[limit_key]) / POINTS_PER_USD
+    if not spent:
+        return
+    try:
+        res = supabase.rpc("get_user_window_frees_at", args).execute()
+        rows = getattr(res, "data", None) or []
+        got = rows[0] if rows and isinstance(rows[0], dict) else {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("quota: get_user_window_frees_at failed — oldest-call countdown stands: %s", exc)
+        return
+    for period in spent:
+        frees = _parse_ts(got.get(f"{period}_frees_at"))
+        if frees is not None:
+            st[f"{period}_frees_at"] = frees.isoformat()
+
+
+def _window_reset(st: dict[str, Any], period: str, oldest_key: str, window_s: int) -> datetime:
+    """The countdown for an ord window of the row. A spent rolling window
+    reports when it is back under its limit (``<period>_frees_at``). Every
+    other case, and a missing or already-past value, falls back to
+    ``_rolling_reset``: oldest call or anchor + window."""
+    frees = _parse_ts(st.get(f"{period}_frees_at")) if period in _ROLLING_POINT_WINDOWS else None
+    if frees is not None and frees.tzinfo is None:
+        frees = frees.replace(tzinfo=timezone.utc)
+    if frees is not None and frees > datetime.now(timezone.utc):
+        return frees
+    return _rolling_reset(st.get(oldest_key), window_s)
 
 
 async def ocr_budget(supabase: SupabaseClient, user_id: str) -> "OcrBudget":
@@ -811,7 +890,7 @@ def spent_ord_window(st: dict[str, Any]) -> tuple[Period, datetime] | None:
     still has points. Ignores extra usage and the parallel reserve: it answers
     "is this user out of points", not "would this send pass"."""
     spent = [
-        (period, _rolling_reset(st.get(oldest_key), window_s))
+        (period, _window_reset(st, period, oldest_key, window_s))
         for period, limit_key, cost_key, oldest_key, window_s in _ORD_WINDOWS
         if st.get(limit_key) is not None
         and float(st.get(cost_key) or 0.0) * POINTS_PER_USD >= float(st[limit_key])
@@ -1104,7 +1183,7 @@ def _gate_windows(st: dict[str, Any]) -> tuple[tuple[Period, float, datetime], .
         left = float(st[limit_key]) - float(st.get(cost_key) or 0.0) * POINTS_PER_USD
         # 6 dp: the ledger stores cost_usd to 6 dp, and float noise (0.1399 × 100
         # = 13.990000000000002) must not flip the 1.01 boundary.
-        windows.append((period, round(left, 6), _rolling_reset(st.get(oldest_key), window_s)))
+        windows.append((period, round(left, 6), _window_reset(st, period, oldest_key, window_s)))
     return tuple(windows)
 
 
@@ -1358,7 +1437,7 @@ async def check(
                 "weekly",
                 float(st.get("weekly_cost") or 0.0) * POINTS_PER_USD,
                 float(st["points_weekly"]),
-                _rolling_reset(st.get("weekly_oldest"), WEEK_WINDOW_S),
+                _window_reset(st, "weekly", "weekly_oldest", WEEK_WINDOW_S),
             )
 
         # Monthly — rolling last 30 days (migration 129).
@@ -1375,7 +1454,7 @@ async def check(
                 "monthly",
                 float(st.get("monthly_cost") or 0.0) * POINTS_PER_USD,
                 float(st["points_monthly"]),
-                _rolling_reset(st.get("monthly_oldest"), MONTH_WINDOW_S),
+                _window_reset(st, "monthly", "monthly_oldest", MONTH_WINDOW_S),
             )
 
         # 240: a session / weekly window that is genuinely USED UP is first
@@ -1540,7 +1619,7 @@ async def current_usage_report(
             "extra": None,
         }
 
-    def _points_bar(used_cost: Any, limit: int | None, oldest: Any, window_s: int) -> dict:
+    def _points_bar(used_cost: Any, limit: int | None, period: str, window_s: int) -> dict:
         used = round(float(used_cost or 0.0) * POINTS_PER_USD, 2)
         return {
             "used": used,
@@ -1550,8 +1629,12 @@ async def current_usage_report(
             # is no recovery time to show. Emitting a bogus ``now + window`` reset
             # here would also be re-diffed against the (untrusted) client clock and
             # can render wildly wrong on a skewed device — so send null and let the
-            # UI say "fully available".
-            "resets_at": _rolling_reset(oldest, window_s).isoformat() if used > 0 else None,
+            # UI say "fully available". A spent rolling window shows when it is
+            # back under its limit, the gate's own time (252, _window_reset).
+            "resets_at": (
+                _window_reset(st, period, f"{period}_oldest", window_s).isoformat()
+                if used > 0 else None
+            ),
             "approximate": False,
         }
 
@@ -1602,11 +1685,11 @@ async def current_usage_report(
         "points": {
             "session": _points_bar(
                 st.get("session_cost"), st.get("points_session"),
-                st.get("session_oldest"), SESSION_WINDOW_S,
+                "session", SESSION_WINDOW_S,
             ),
             "weekly": _points_bar(
                 st.get("weekly_cost"), st.get("points_weekly"),
-                st.get("weekly_oldest"), WEEK_WINDOW_S,
+                "weekly", WEEK_WINDOW_S,
             ),
             # Un-retired in 129 — this is the free plan's ONLY window, so a free
             # user whose dialog omitted it could not see the limit that actually
@@ -1614,7 +1697,7 @@ async def current_usage_report(
             # _points_bar renders as «بلا حد» and the gate skips.
             "monthly": _points_bar(
                 st.get("monthly_cost"), st.get("points_monthly"),
-                st.get("monthly_oldest"), MONTH_WINDOW_S,
+                "monthly", MONTH_WINDOW_S,
             ),
         },
         "ocr": {"monthly": _count_bar(
@@ -1653,7 +1736,7 @@ async def _extra_usage_report(
     # The spent session / weekly windows, in _ORD_WINDOWS order so max() keeps
     # the shorter window on a tied reset — exactly the gate's binding rule.
     spent = [
-        (period, _rolling_reset(st.get(oldest_key), window_s))
+        (period, _window_reset(st, period, oldest_key, window_s))
         for period, limit_key, cost_key, oldest_key, window_s in _ORD_WINDOWS
         if period in EXTRA_USAGE_PERIODS and st.get(limit_key) is not None
         and float(st.get(cost_key) or 0.0) * POINTS_PER_USD >= float(st[limit_key])
