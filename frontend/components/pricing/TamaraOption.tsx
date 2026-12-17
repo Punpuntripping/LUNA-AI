@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import Image from "next/image";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { TamaraBadgeLine } from "@/components/pricing/TamaraBadgeLine";
 import { TamaraWidget } from "@/components/pricing/TamaraWidget";
 import { useTamaraCheckout } from "@/hooks/use-payments";
 import {
@@ -46,30 +46,6 @@ function looksLikeSaudiMobile(raw: string): boolean {
 /** The same number however it was typed (05…, 5…, +966…) → one key. */
 function phoneKey(raw: string): string {
   return digitsOf(raw).replace(/^(?:00966|966|0)/, "");
-}
-
-/** The box's own Tamara line — the fallback for Tamara's official widget. */
-function OwnTamaraLine() {
-  return (
-    <div className="flex items-center gap-3">
-      {/* Tamara's official Arabic badge, 32px high, unaltered (KSA widget
-          guidelines §1.5.1 — brand assets v2). */}
-      {/* `unoptimized`: outside public/brand/ the origin lock refuses the
-          optimizer's header-less internal fetch (400) — see the note on
-          the matcher in middleware.ts. The file is already 296×96. */}
-      <Image
-        src="/payments/tamara-badge-ar.png"
-        alt="تمارا"
-        width={99}
-        height={32}
-        unoptimized
-        className="h-8 w-auto shrink-0"
-      />
-      <p className="text-sm font-medium text-foreground">
-        دفعات شهرية. متوافقة مع الشريعة الإسلامية.
-      </p>
-    </div>
-  );
 }
 
 /**
@@ -155,9 +131,9 @@ export function TamaraOption({
             KSA widget guidelines); our own badge + line until it paints, and
             for good if it never does (no key, script blocked, Tamara down). */}
         {widgetConfig && widgetAmount ? (
-          <TamaraWidget config={widgetConfig} amount={widgetAmount} fallback={<OwnTamaraLine />} />
+          <TamaraWidget config={widgetConfig} amount={widgetAmount} fallback={<TamaraBadgeLine />} />
         ) : (
-          <OwnTamaraLine />
+          <TamaraBadgeLine />
         )}
         <p className="text-sm leading-relaxed text-muted-foreground">
           تختار خطة الدفع وتكمل العملية في صفحة تمارا، ثم تعود إلى ريحان ويُفعَّل

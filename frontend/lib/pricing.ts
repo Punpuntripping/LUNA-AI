@@ -1173,6 +1173,10 @@ export const REFUND_POLICY_NOTE =
   "استرداد خلال أول 24 ساعة من الاشتراك · تُخصم رسوم بوابة الدفع + 0.50 ريال";
 
 /**
+ * «بالبطاقة» since Tamara (owner 2026-12-17): a yearly plan can also be paid
+ * in instalments through Tamara, so «جميع العمليات المالية» stopped being
+ * true — same wording as terms-ar.md clause 9.
+ *
  * The trust claim, chosen over «لا نحفظ بطاقتك» — see the Phase E table in the
  * plan for what each half of this sentence rests on. It stays true in Wave 2
  * when cards are tokenized at Moyasar, which a no-storage promise would not.
@@ -1183,7 +1187,7 @@ export const REFUND_POLICY_NOTE =
  * and dates. The mechanics belong in /privacy, where PDPL requires them.
  */
 export const PAYMENT_TRUST_NOTE =
-  "جميع العمليات المالية تتم عبر مُيسّر؛ بيانات بطاقتك لا تمرّ عبر خوادم ريحان.";
+  "تتم عمليات الدفع بالبطاقة عبر مُيسّر؛ بيانات بطاقتك لا تمرّ عبر خوادم ريحان.";
 
 /**
  * The disclosed processing fee, in SAR — DISPLAY ONLY.

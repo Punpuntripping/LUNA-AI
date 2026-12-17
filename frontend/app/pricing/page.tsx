@@ -3,6 +3,7 @@ import { Check, ShieldCheck, Sparkles } from "lucide-react";
 import { SitePageShell } from "@/components/site/SitePageShell";
 import { PlanPrice } from "@/components/pricing/PlanPrice";
 import { PlanCheckoutCta } from "@/components/pricing/PlanCheckoutCta";
+import { TamaraBadgeLine } from "@/components/pricing/TamaraBadgeLine";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
 import {
   PricingTermPanel,
@@ -288,6 +289,10 @@ function YearlyCards() {
               term="yearly"
               highlighted={plan.highlighted}
             />
+            {/* Tamara — a way to pay for a YEARLY plan, under the button,
+                small (owner 2026-12-17). Yearly cards only: Tamara is never
+                sold monthly or weekly. */}
+            <TamaraBadgeLine size="sm" className="mt-3 justify-center" />
           </div>
         </div>
       ))}
