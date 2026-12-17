@@ -103,6 +103,11 @@ agents/tests/*
 # questions
 !agents/tests/test_follow_up_questions_wiring.py
 !agents/tests/test_search_first.py
+# the analyzer reading the user's files (analyzer_attachments.md, 2026-12-16): the
+# 1,000-character gate, file quotes that never answer a legal point, the escalation
+# when a new fact changes the picture, the router's flag-off byte identity
+!agents/tests/test_artifact_analyzer_files.py
+!agents/tests/test_analyzer_files_gate.py
 !agents/helpers/tests/
 !agents/memory/attachment_segmenter/tests/
 # the angle map (relationship_map.md §4, 2026-11-21): masking round trip, section-id
@@ -130,6 +135,7 @@ agents/memory/artifact_summarizer/tests/*
 agents/router/tests/*
 !agents/router/tests/test_wi_preview_lock.py
 !agents/router/tests/test_attachment_agent_router.py
+!agents/router/tests/test_analyzer_files_router.py
 !agents/memory/ocr_extractor/tests/
 !agents/deep_search_v4/tests/
 agents/deep_search_v4/tests/*

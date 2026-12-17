@@ -250,8 +250,10 @@ class SendMessageRequest(BaseModel):
     # Absent on old app builds — they keep today's behaviour.
     client_features: Optional[list[str]] = Field(None, max_length=10)
     # «أسئلة المتابعة» sheet (§15.4 e): the answers sent with this message
-    # (``content`` is the س/ج text the client built) and the questions skipped
-    # in the same sheet. Both absent on a typed message.
+    # (``content`` is the text the client built: «السؤال من ريحان: …» /
+    # «الجواب من المستخدم: …» per answer — «س: …» / «ج: …» from old app builds;
+    # nothing here reads it) and the questions skipped in the same sheet. Both
+    # absent on a typed message.
     question_answers: Optional[list[QuestionAnswer]] = Field(None, max_length=10)
     skipped_question_ids: Optional[list[str]] = Field(None, max_length=30)
 

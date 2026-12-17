@@ -79,7 +79,8 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
   );
 
   // «أسئلة المتابعة» sheet: its answers go out as ONE ordinary user message —
-  // the س/ج text, plus the answers themselves so the backend can mark the
+  // the «السؤال من ريحان / الجواب من المستخدم» text, plus the answers
+  // themselves so the backend can mark the
   // questions (search_assessor_threads.md §15.4 e).
   const handleSendAnswers = useCallback(
     (content: string, followUp: FollowUpSendPayload) => {

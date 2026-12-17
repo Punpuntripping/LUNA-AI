@@ -274,8 +274,9 @@ def build_follow_up_questions_note(questions: list[dict] | None) -> str | None:
     """One-line note naming the «أسئلة المتابعة» shown under an assistant turn
     (search_assessor_threads.md §15.4 f) — from ``metadata.follow_up_questions``
     (``[{question_id, text}]``). The sheet's answers come back as a user message of
-    «س: … / ج: …» pairs; without this note an agent reading history cannot tell
-    that those were the questions this reply put. ``None`` when empty."""
+    «السؤال من ريحان: …» / «الجواب من المستخدم: …» pairs («س: …» / «ج: …» in older
+    messages and from old app builds); without this note an agent reading history
+    cannot tell that those were the questions this reply put. ``None`` when empty."""
     texts: list[str] = []
     for q in questions or []:
         text = " ".join(str(q.get("text") or "").split()) if isinstance(q, dict) else ""

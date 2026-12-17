@@ -140,3 +140,128 @@ SYSTEM_PROMPT_FULL_TEXT = (
     .replace(_SOURCES_ANCHOR, _SOURCES_ANCHOR + _FULL_TEXT_SOURCES)
     .replace(_QUOTES_ANCHOR, _FULL_TEXT_SECTION + _QUOTES_ANCHOR)
 )
+
+# ── The user's files (ARTIFACT_ANALYZER_FILES_ENABLED) ───────────────────────
+# Plan analyzer_attachments.md. Off, the two prompts above are sent unchanged.
+# On: the panel's labels, a file's name is not its content, and D5 (a fact that
+# changes the legal picture makes the verdict insufficient). With files in the
+# turn: what <files> is, how a file is read and quoted, and D4. Every variant is
+# a fixed string, so each keeps its own cached prefix.
+
+_CONVERSATION_ANCHOR = "means something in this context.\n"
+_ON_RECEIVE = (
+    "- A message that answers our follow-up questions reads, for each question, «السؤال من "
+    "ريحان: …» (our question), then «الجواب من المستخدم: …» (the user's answer). Older messages "
+    "write «س: …» and «ج: …». The answers are the user's facts; our questions establish nothing.\n"
+    "- A row may open with a 〔[نظام] …〕 line the app adds, for example the files the user "
+    "attached to that message. A file's name is not its content: never take a fact from a "
+    "file's name.\n"
+)
+_FILES_RECEIVE = (
+    "- <files>: the user's own documents, labelled F1, F2…, each with its title, its type and "
+    "its whole text in <text>. \"Attached to the current message\" names those that came with "
+    "this message. <files_without_text> names files whose text we do not have.\n"
+)
+_FILES_RECEIVE_TOOLS = (
+    "- <files>: the user's own documents, labelled F1, F2…, each with its title and type. "
+    "\"Attached to the current message\" names those that came with this message. A short file "
+    "comes whole in <text>. A long one comes as an <outline>, one line per section: `F1·S7` is "
+    "section 7 of file F1, not a source. <files_without_text> names files whose text we do "
+    "not have.\n"
+)
+
+_STEP_5_START = "5. Set `changes_governing_law`."
+_STEP_6_START = "\n6. Choose the verdict"
+_ON_STEP_5 = (
+    "5. Set `changes_governing_law`. Compare the facts now known, from the message, the "
+    "conversation and the user's files, with the legal picture the report answered as its main "
+    "case: which law or version applies, the remedy route, the kind of party (a bank or another "
+    "creditor, for example), the kind of instrument or claim, and the stage of the dispute. If a "
+    "fact changes any of these, set it to true and put in `missing` the legal question that fact "
+    "now raises. A closing section on the other case does not mean that case was analysed, and a "
+    "deadline or remedy from one picture must never be carried over to another."
+)
+
+_INSUFFICIENT_ANCHOR = "or it raises a new legal issue the reports do not treat.\n"
+_ON_INSUFFICIENT = (
+    "it raises a new legal issue the reports do not treat, or a fact now known changes the "
+    "legal picture the report answered (step 5).\n"
+)
+_NEW_FACT_ANCHOR = (
+    "A new fact that changes which law applies, or which remedy is open, is not answered by "
+    "text written for the other case. Do not call that sufficient.\n"
+)
+_ON_NEW_FACT = (
+    "A new fact that changes the legal picture the report answered is not answered by text "
+    "written for the other picture. The verdict is then `insufficient`: a new search starts "
+    "from what you list in `missing`.\n"
+)
+
+_SOURCE_ANCHOR = "- `source` is a report label, or the label of a source you opened.\n"
+_FILES_SOURCE = (
+    "- `source` is a report label, the label of a source you opened, or a file label (F1).\n"
+)
+_FILES_SECTION = """\
+## The user's files
+- A file is the user's own document. It states facts about their matter: who the parties are, \
+what was signed, paid, claimed or ordered, and when. It is never law, and it never answers a \
+legal point.
+- Judge a file by its text, never by its name, its type or its summary: a file named as one \
+thing may be another. Read what it says.
+- A fact from a file counts like a fact from the conversation: it can select a branch of a rule \
+a report sets out, and it can change the legal picture the report answered (step 5). Put every \
+fact from a file that bears on the question in `restatement`, as the file states it, and never \
+put in `ask_user` a fact a file already states.
+- You may quote a file to show the fact you rely on: `source` is its label (F1), and the words \
+are copied exactly from its <text> or from what a tool returned.
+- A file quote never stands in for legal text: `sufficient` and `partial` still need a quote \
+from a report or from a source you opened.
+"""
+_FILES_TOOLS_LINE = (
+    "- In a long file, read the part you rely on before you quote it: `find` for a word or "
+    "phrase, `read_sections` for sections of its outline, `read_pages` for pages.\n"
+)
+
+for _anchor in (_CONVERSATION_ANCHOR, _INSUFFICIENT_ANCHOR, _NEW_FACT_ANCHOR, _SOURCE_ANCHOR):
+    assert SYSTEM_PROMPT.count(_anchor) == 1, _anchor
+assert SYSTEM_PROMPT.count(_STEP_5_START) == 1 and SYSTEM_PROMPT.count(_STEP_6_START) == 1
+
+
+def _with_files_rules(base: str, files: bool, tools: bool) -> str:
+    """``base`` (either prompt above) with the files flag's rules."""
+    start = base.index(_STEP_5_START)
+    end = base.index(_STEP_6_START)
+    receive = _ON_RECEIVE + ((_FILES_RECEIVE_TOOLS if tools else _FILES_RECEIVE) if files else "")
+    text = (
+        (base[:start] + _ON_STEP_5 + base[end:])
+        .replace(_CONVERSATION_ANCHOR, _CONVERSATION_ANCHOR + receive)
+        .replace(_INSUFFICIENT_ANCHOR, _ON_INSUFFICIENT)
+        .replace(_NEW_FACT_ANCHOR, _ON_NEW_FACT)
+    )
+    if files:
+        section = _FILES_SECTION + (_FILES_TOOLS_LINE if tools else "") + "\n"
+        text = (
+            text
+            .replace(_SOURCE_ANCHOR, _FILES_SOURCE)
+            .replace(_QUOTES_ANCHOR, section + _QUOTES_ANCHOR)
+        )
+    return text
+
+
+#: (full_text, files present, file tools offered) → prompt, files flag on.
+_FILES_PROMPTS: dict[tuple[bool, bool, bool], str] = {
+    (full, files, tools): _with_files_rules(
+        SYSTEM_PROMPT_FULL_TEXT if full else SYSTEM_PROMPT, files, tools,
+    )
+    for full in (False, True)
+    for files, tools in ((False, False), (True, False), (True, True))
+}
+
+
+def system_prompt(
+    full_text: bool = False, *, files_on: bool = False, files: bool = False, file_tools: bool = False,
+) -> str:
+    """The prompt for this run. Files flag off: exactly the prompts above."""
+    if not files_on:
+        return SYSTEM_PROMPT_FULL_TEXT if full_text else SYSTEM_PROMPT
+    return _FILES_PROMPTS[(full_text, files, files and file_tools)]

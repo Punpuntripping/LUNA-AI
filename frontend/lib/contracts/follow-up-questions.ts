@@ -15,7 +15,8 @@
  *   the line under each asking reply and the «الأسئلة المعلقة (n)» pill.
  *   Never auto-opens on load.
  *
- * Answering sends ONE ordinary user message: `content` = {@link buildFollowUpReply},
+ * Answering sends ONE ordinary user message: `content` = {@link buildFollowUpReply}
+ * («السؤال من ريحان: …» / «الجواب من المستخدم: …» per answered question),
  * `question_answers` = the answers, `skipped_question_ids` = the skipped ones,
  * `attachment_ids` = the files attached to document questions. The backend marks
  * the rows; every other still-open question of the conversation becomes pending.
@@ -74,7 +75,8 @@ export interface FollowUpAnswer {
   text?: string | null;
   /** Files attached to a document question (also listed in `attachment_ids`). */
   document_ids?: string[];
-  /** Display names of those files — only used to build the س/ج text, never sent. */
+  /** Display names of those files — only used to build the reply text
+   *  ({@link buildFollowUpReply}), never sent. */
   document_names?: string[];
 }
 
@@ -121,6 +123,27 @@ export const FOLLOW_UP_SHEET_FEATURE = "follow_up_sheet";
 export const FOLLOW_UP_POLL_MS = 3_000;
 export const FOLLOW_UP_POLL_MAX_MS = 120_000;
 export const FOLLOW_UP_MAX_OPTIONS = 3;
+
+/** The two labels of one answered question in the sent message
+ *  ({@link buildFollowUpReply}): who asked and who answered, so every agent
+ *  reading the conversation sees it without a special rule. Messages sent
+ *  before them (and old app builds) carry «س: …» / «ج: …» instead — the agents'
+ *  prompts explain both forms. */
+export const FOLLOW_UP_QUESTION_LABEL = "السؤال من ريحان:";
+export const FOLLOW_UP_ANSWER_LABEL = "الجواب من المستخدم:";
+/** Between two question/answer blocks of the message. */
+export const FOLLOW_UP_REPLY_SEPARATOR = "\n\n";
+
+/**
+ * One block of the message: «السؤال من ريحان: <question>» then
+ * «الجواب من المستخدم: <answer>» on the next line. With `answer` = "" it is the
+ * frame alone — what a length budget sets aside for one question (the app's
+ * `answerTextLimit` measures it here, so it cannot drift from the text sent;
+ * the web checks the built message itself).
+ */
+export function followUpReplyBlock(question: string, answer: string): string {
+  return `${FOLLOW_UP_QUESTION_LABEL} ${question}\n${FOLLOW_UP_ANSWER_LABEL} ${answer}`;
+}
 
 export const FOLLOW_UP_COPY = {
   /** The line under the asking reply (reopens the sheet). */
@@ -264,9 +287,12 @@ function answerLine(answer: FollowUpAnswer): string {
 }
 
 /**
- * The user message the sheet sends: one «س:» / «ج:» pair per answered question,
- * in the order given. Unanswered entries are left out (they go to
- * `skipped_question_ids`). Returns "" when nothing was answered.
+ * The user message the sheet sends: one «السؤال من ريحان: …» /
+ * «الجواب من المستخدم: …» block per answered question ({@link followUpReplyBlock}),
+ * in the order given, a blank line between blocks. Unanswered entries are left
+ * out (they go to `skipped_question_ids`). Returns "" when nothing was answered.
+ * (The block used to be «س: …» / «ج: …»; older messages and old app builds
+ * keep that form.)
  */
 export function buildFollowUpReply(
   questions: FollowUpQuestion[],
@@ -276,9 +302,9 @@ export function buildFollowUpReply(
   for (const q of questions) {
     const a = answers[q.question_id];
     if (!isFollowUpAnswered(a)) continue;
-    blocks.push(`س: ${q.text}\nج: ${answerLine(a as FollowUpAnswer)}`);
+    blocks.push(followUpReplyBlock(q.text, answerLine(a as FollowUpAnswer)));
   }
-  return blocks.join("\n\n");
+  return blocks.join(FOLLOW_UP_REPLY_SEPARATOR);
 }
 
 /** `question_answers` for the send payload (drops display-only names). */

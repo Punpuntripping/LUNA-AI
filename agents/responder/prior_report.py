@@ -27,6 +27,10 @@ MAX_SHOWN_QUOTES = 4
 
 FOUND_RELATED = "وجدنا مصدرًا متعلقًا بسؤالك:"
 REPORT_ATTRIBUTION = "من بحثنا السابق «{title}»"
+#: A quote from the user's own file (plan analyzer_attachments.md D4): their
+#: document, never a law or a source of ours.
+FILE_ATTRIBUTION = "من مستندك «{title}»"
+FILE_ATTRIBUTION_UNTITLED = "من مستندك"
 BASED_ON = "، استنادًا إلى: "
 FALLBACK_LINE = "هذا ما لدينا في هذه المسألة من بحثنا السابق:"
 FALLBACK_OFFER = "هل تريد أن أبحث في هذه النقطة؟"
@@ -35,7 +39,11 @@ NO_SEARCH = "لا، يكفي"
 
 
 def _attribution(quote: VerifiedQuote) -> str:
-    """Whose words these are. A report's sentence never passes for a law's text."""
+    """Whose words these are. A report's sentence never passes for a law's text,
+    and the user's own document never passes for either."""
+    if quote.from_file:
+        title = (quote.source_name or "").strip()
+        return FILE_ATTRIBUTION.format(title=title) if title else FILE_ATTRIBUTION_UNTITLED
     if not quote.report_title:
         return quote.source_name
     own = REPORT_ATTRIBUTION.format(title=quote.report_title)

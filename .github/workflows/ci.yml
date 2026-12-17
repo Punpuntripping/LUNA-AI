@@ -146,7 +146,10 @@ jobs:
             agents/artifact_editor/tests/test_length.py \
             agents/artifact_editor/tests/test_summarize.py \
             agents/tool_repository/tests/test_summarize_artifact_tool.py \
-            agents/tests/test_router_reply_chips.py
+            agents/tests/test_router_reply_chips.py \
+            agents/tests/test_artifact_analyzer_files.py \
+            agents/tests/test_analyzer_files_gate.py \
+            agents/router/tests/test_analyzer_files_router.py
 
   frontend:
     name: Frontend

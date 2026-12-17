@@ -9,13 +9,14 @@ import asyncio
 import logging
 from typing import Any
 
-from agents.utils.prior_coverage import full_text_enabled
+from agents.utils.prior_coverage import files_enabled, full_text_enabled
 from agents.utils.tracking import track_stage
 from backend.app.services.masking_service import active_codec, persist_new_mappings
 
 from .agent import SLOT, create_artifact_analyzer, limits_for
 from .context import law_change_line, load_reports, load_sources, render_turn_message
 from .deps import AnalyzerDeps
+from .files import load_files, render_files_block
 from .models import AnalyzerCall, AnalyzerOutputLLM, AnalyzerResult
 from .verify import finalize
 
@@ -47,6 +48,10 @@ async def analyze(call: AnalyzerCall, supabase: Any) -> AnalyzerResult:
             sources = await asyncio.to_thread(
                 load_sources, supabase, reports, full_text=full_text,
             )
+            # The user's files (plan analyzer_attachments.md): only with the flag on.
+            # A failed read raises, so the turn searches rather than answer without them.
+            files_on = files_enabled(call.user_id)
+            files = await asyncio.to_thread(load_files, supabase, call) if files_on else None
 
             deps = AnalyzerDeps(
                 supabase=supabase,
@@ -56,13 +61,25 @@ async def analyze(call: AnalyzerCall, supabase: Any) -> AnalyzerResult:
                 full_text=full_text,
                 reports={r.label: r for r in reports},
                 sources={s.label: s for s in sources},
+                files_on=files_on,
+                attachments=files.attachments if files is not None else None,
             )
-            message = render_turn_message(call, reports, sources)
+            message = render_turn_message(call, reports, sources, render_files_block(files))
             # Fakes minted while encoding must exist before the LLM reads them.
             persist_new_mappings(supabase, call.user_id, active_codec())
 
-            run = await create_artifact_analyzer(full_text).run(
-                message, deps=deps, usage_limits=limits_for(full_text),
+            file_tools = files is not None and files.tools
+            if files_on:
+                span.set(
+                    files_on=True,
+                    files_n=len(files.files) if files is not None else 0,
+                    files_without_text_n=len(files.without_text) if files is not None else 0,
+                    file_tools=file_tools,
+                )
+            run = await create_artifact_analyzer(
+                full_text, files_on=files_on, files=files is not None, file_tools=file_tools,
+            ).run(
+                message, deps=deps, usage_limits=limits_for(full_text, file_tools),
             )
             span.record_run(run, slot=SLOT)
             if not isinstance(run.output, AnalyzerOutputLLM):
@@ -88,6 +105,13 @@ async def analyze(call: AnalyzerCall, supabase: Any) -> AnalyzerResult:
                 reports_quoted_n=len({q.item_id for q in result.quotes if q.item_id}),
                 rationale=(run.output.rationale or "")[:300],
             )
+            if files_on:
+                span.set(
+                    file_quotes_n=result.file_quotes_n,
+                    file_chars_read=deps.attachments.chars_read if deps.attachments is not None else 0,
+                    changes_governing_law=bool(run.output.changes_governing_law),
+                    picture_changed=result.picture_changed,
+                )
             return result
         except Exception as exc:  # noqa: BLE001 — falling back to a search is the contract
             logger.warning("artifact_analyzer failed: %s", exc, exc_info=True)

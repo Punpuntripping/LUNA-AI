@@ -29,6 +29,12 @@ MAX_REPORTS_WITHOUT_PICK = 3
 #: Chat rows before the current message.
 CONVERSATION_ROWS = 6
 
+#: ``VerifiedQuote.domain`` of a quote from one of the user's own files (plan
+#: analyzer_attachments.md D4). Its ``open_key`` is the file's workspace item id.
+FILE_DOMAIN = "attachment"
+#: How a file quote's source reads where the deep search receives it (the handoff).
+FILE_SOURCE_AR = "مستند المستخدم «{title}»"
+
 
 # ── LLM surface ──────────────────────────────────────────────────────────────
 
@@ -139,6 +145,47 @@ class AnalyzerOutputFullLLM(AnalyzerOutputLLM):
     )
 
 
+# ── The user's files (ARTIFACT_ANALYZER_FILES_ENABLED) ───────────────────────
+# Plan analyzer_attachments.md D4/D5. The same fields with wider descriptions, so
+# the field names, and the telemetry on them, stay. Off, the classes above are sent.
+
+_QUOTE_SOURCE_FILES = (
+    "Where the text is from: a report label (R1), the label of a source you opened "
+    "with open_sources (S3), or the label of one of the user's files (F1). Never a "
+    "source you did not open."
+)
+_CHANGES_PICTURE = (
+    "True when a fact now known changes the legal picture the report answered as its "
+    "main case: which law or version applies, the remedy route, the kind of party, the "
+    "kind of instrument or claim, or the stage of the dispute. A closing note on the "
+    "other case does not count as analysing it."
+)
+
+
+class QuoteFilesLLM(QuoteLLM):
+    source: str = Field(description=_QUOTE_SOURCE_FILES)
+
+
+class AnalyzerOutputFilesLLM(AnalyzerOutputLLM):
+    """The output while the files flag is on."""
+
+    changes_governing_law: bool = Field(default=False, description=_CHANGES_PICTURE)
+    quotes: list[QuoteFilesLLM] = Field(default_factory=list)
+
+
+class AnalyzerOutputFullFilesLLM(AnalyzerOutputFullLLM):
+    """``read_full_text`` on and the files flag on."""
+
+    changes_governing_law: bool = Field(default=False, description=_CHANGES_PICTURE)
+    quotes: list[QuoteFilesLLM] = Field(default_factory=list)
+
+
+def output_model(full_text: bool, files_on: bool = False) -> type[AnalyzerOutputLLM]:
+    if files_on:
+        return AnalyzerOutputFullFilesLLM if full_text else AnalyzerOutputFilesLLM
+    return AnalyzerOutputFullLLM if full_text else AnalyzerOutputLLM
+
+
 # ── Loaded context ───────────────────────────────────────────────────────────
 
 
@@ -240,6 +287,16 @@ class AnalyzerCall:
     after_revert: bool = False
     #: Replay only: see the conversation as it stood before this timestamp.
     reports_before: str | None = None
+    #: The user's files the analyzer may read (plan analyzer_attachments.md D2/D3):
+    #: the small files attached to this message, and the earlier files the router
+    #: named in ``attached_wis``. Any id may be passed: the analyzer keeps only the
+    #: user's ``kind='attachment'`` items in this conversation. Read only while
+    #: ``files_enabled(user_id)``.
+    file_item_ids: Sequence[str] = ()
+    #: Which of those came with THIS message (the orchestrator knows; the analyzer
+    #: cannot: the current row is not in its conversation). Only marks them as new
+    #: in <files>. An id here and not in ``file_item_ids`` is read too.
+    new_file_item_ids: Sequence[str] = ()
 
 
 @dataclass
@@ -269,6 +326,13 @@ class VerifiedQuote:
     open_key: str = ""
     #: Source labels a report sentence cites (D10). Internal: never shown.
     cited_labels: list[str] = field(default_factory=list)
+
+    @property
+    def from_file(self) -> bool:
+        """The user's own document (``domain == FILE_DOMAIN``): a fact, never law.
+        ``source_name`` is the file's title, ``open_key`` its item id; ``item_id``
+        and ``report_id`` stay None (no report's words, no report behind it)."""
+        return self.domain == FILE_DOMAIN
 
 
 @dataclass
@@ -326,15 +390,27 @@ class AnalyzerResult:
     opened_n: int = 0
     #: Every report read, newest first.
     report_ids: list[str] = field(default_factory=list)
+    #: The user's files read (with text), and the quotes taken from them.
+    files_n: int = 0
+    file_quotes_n: int = 0
+    #: D5 fired (files flag on): a fact now known changes the legal picture the
+    #: report answered, so the verdict is insufficient and the search starts.
+    picture_changed: bool = False
 
     def handoff(self) -> AnalyzerHandoff | None:
         if self.degraded:
             return None
+        # A changed picture: what the report quoted was written for the other one,
+        # and "established" would carry it over. Only the user's facts stay.
+        quotes = [q for q in self.quotes if q.from_file] if self.picture_changed else self.quotes
         return AnalyzerHandoff(
             restatement=self.restatement,
             covered_quotes=[
-                CoveredQuote(text=q.text, source_name=q.source_name)
-                for q in self.quotes
+                CoveredQuote(
+                    text=q.text,
+                    source_name=FILE_SOURCE_AR.format(title=q.source_name) if q.from_file else q.source_name,
+                )
+                for q in quotes
             ],
             missing=list(self.missing),
         )

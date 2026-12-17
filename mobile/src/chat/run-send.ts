@@ -99,7 +99,8 @@ export interface FollowUpSink {
   reset(): void;
 }
 
-/** What the «أسئلة المتابعة» sheet's one message carries beside its س/ج text. */
+/** What the «أسئلة المتابعة» sheet's one message carries beside its
+ *  question/answer text (`buildFollowUpReply`). */
 export interface FollowUpSend {
   /** `SendMessagePayload.question_answers`. */
   answers: FollowUpAnswer[];
@@ -140,8 +141,9 @@ export interface SendParams {
    *  is then the button's label. Sent with no attachments; a refusal hands no
    *  text back (it was never typed — the card's buttons come back instead). */
   planChoice?: PlanChoicePayload | null;
-  /** The «أسئلة المتابعة» sheet's answers: `content` is then the س/ج text it
-   *  built. A refusal hands no text back (it was never typed). */
+  /** The «أسئلة المتابعة» sheet's answers: `content` is then the question/answer
+   *  text it built (`buildFollowUpReply`). A refusal hands no text back (it was
+   *  never typed). */
   followUp?: FollowUpSend | null;
 }
 

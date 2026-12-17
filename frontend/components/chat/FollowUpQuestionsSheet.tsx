@@ -51,7 +51,7 @@ import type { Attachment } from "@/types";
 
 /** What the sheet hands over after its last question (one user message). */
 export interface FollowUpSheetResult {
-  /** The س/ج text (`buildFollowUpReply`). */
+  /** The «السؤال من ريحان / الجواب من المستخدم» text (`buildFollowUpReply`). */
   content: string;
   questionAnswers: FollowUpAnswer[];
   /** The sheet's questions left without an answer → pending. */
@@ -84,7 +84,9 @@ interface FollowUpQuestionsSheetProps {
   className?: string;
 }
 
-/** `SendMessageRequest.content` limit — the س/ج text must fit in one message. */
+/** `SendMessageRequest.content` limit — the whole question/answer text
+ *  (`buildFollowUpReply`, labels included) must fit in one message; the submit
+ *  measures the built text itself, so longer labels can never slip past it. */
 const MAX_MESSAGE_CHARS = 10_000;
 /** One typed answer (`QuestionAnswer.text` takes 4,000; this leaves the message room). */
 const MAX_ANSWER_CHARS = 2_000;

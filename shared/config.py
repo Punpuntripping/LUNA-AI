@@ -593,6 +593,13 @@ class Settings(BaseSettings):
     # Off: no tool, the prompt without its section, nothing saved. USERS as above.
     ARTIFACT_ANALYZER_FULL_TEXT_ENABLED: bool = False
     ARTIFACT_ANALYZER_FULL_TEXT_USERS: Optional[str] = None
+    # The user's files on the analyzer path (plan analyzer_attachments.md). On:
+    # a file attached to this message with more than NEW_FILE_MAX_CHARS of text
+    # sends the turn to a new deep search; a smaller one, and the earlier files
+    # the router names, are read by the analyzer; a new fact that changes the
+    # picture makes the analyzer start the search itself. Off: as before. USERS as above.
+    ARTIFACT_ANALYZER_FILES_ENABLED: bool = False
+    ARTIFACT_ANALYZER_FILES_USERS: Optional[str] = None
 
     # ── Official judicial principles — .claude/plans/official_principles_refs.md
     # Gates RETRIEVAL only: the reg and case executors' principle side-calls and

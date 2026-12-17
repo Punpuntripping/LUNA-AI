@@ -63,6 +63,26 @@ def full_text_enabled(user_id: str) -> bool:
         return False
 
 
+#: A file attached to this message with more text than this (all of the
+#: message's files together, ``content_md`` characters) sends a ``CheckPriorReports``
+#: turn to a new deep search instead of the analyzer (plan analyzer_attachments.md D1).
+NEW_FILE_MAX_CHARS = 1_000
+
+
+def files_enabled(user_id: str) -> bool:
+    """The analyzer's file rules (plan analyzer_attachments.md), same rule as above.
+    Never raises."""
+    try:
+        settings = get_settings()
+        return _on_for(
+            getattr(settings, "ARTIFACT_ANALYZER_FILES_ENABLED", False),
+            getattr(settings, "ARTIFACT_ANALYZER_FILES_USERS", None),
+            user_id,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def render_prior_coverage(handoff: Mapping[str, Any], completion: bool = False) -> str:
     """The block's text; ``completion`` swaps in the reminder-rule header."""
     parts = [_COMPLETION_HEADER if completion else _HEADER]

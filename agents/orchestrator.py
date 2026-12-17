@@ -88,6 +88,7 @@ from agents.deep_search_v4.planner.models import PriorSearchSummary
 # «بحث شامل» plan card's pause_reason (the module is the shared contract — no logic).
 from agents.deep_search_v4.extended.models import PAUSE_REASON as _EXTENDED_PAUSE_REASON
 from agents.models import (
+    MAX_ATTACHED_ITEMS,
     ChatResponse,
     CheckPriorReports,
     DispatchAgent,
@@ -112,7 +113,7 @@ from agents.paused_runs import (
     resolve_pause,
 )
 from agents.utils.conversation_memory import memory_enabled
-from agents.utils.prior_coverage import analyzer_enabled
+from agents.utils.prior_coverage import NEW_FILE_MAX_CHARS, analyzer_enabled, files_enabled
 from agents.utils.reading_corrections import with_corrections
 from agents.utils.reply_guard import ReplyGuard, scrub_reply
 from agents.utils.usage_sink import bind_run_id, collect_llm_calls, record_call
@@ -545,6 +546,117 @@ def _resume_attachment_ids(
     saved_ids = [str(i) for i in saved if i] if isinstance(saved, list) else []
     reply_ids = _load_reply_attachment_ids(supabase, user_message_id)
     return list(dict.fromkeys([*saved_ids, *reply_ids]))
+
+
+@dataclass(frozen=True)
+class _NewFiles:
+    """The user's files attached to THIS message, as the files gate counts them
+    (plan analyzer_attachments.md D1)."""
+
+    #: Their item ids, in the message's order.
+    item_ids: list[str]
+    #: ``content_md`` characters, all of them together.
+    chars: int = 0
+    #: Files with no text yet (OCR not done or failed, nothing readable).
+    unread: int = 0
+    #: The files could not be read: nothing is known about their text.
+    failed: bool = False
+
+    @property
+    def over(self) -> bool:
+        """More than the analyzer reads whole: a new deep search reads them."""
+        return self.failed or self.unread > 0 or self.chars > NEW_FILE_MAX_CHARS
+
+
+def _load_new_files(
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    user_message_id: str | None,
+) -> _NewFiles:
+    """The files attached to this message: the user's live ``kind='attachment'``
+    items in this conversation (an upload, or a file picked from «الملفات», which
+    becomes such an item here). A library page (``references``), an imported blog
+    post (``agent_search``) or a note on the message is not a file and is left to
+    the router as before.
+
+    Same scope filters as :func:`_load_attached_items` (service role, no RLS), and
+    the same ``user_files`` overlay for the text. A failed read is ``failed``: the
+    gate then searches, with the message's ids (``_load_attached_items`` scopes
+    them again). Never raises.
+    """
+    ids = list(dict.fromkeys(_load_reply_attachment_ids(supabase, user_message_id)))
+    if not ids:
+        return _NewFiles(item_ids=[])
+    try:
+        resp = (
+            supabase.table("workspace_items")
+            .select(files_store.with_file_id(
+                "item_id, content_md", user_id=user_id, supabase=supabase,
+            ))
+            .in_("item_id", ids)
+            .eq("user_id", user_id)
+            .eq("conversation_id", conversation_id)
+            .eq("kind", "attachment")
+            .is_("deleted_at", "null")
+            .execute()
+        )
+        rows = files_store.overlay_files(
+            supabase, list(getattr(resp, "data", None) or []), user_id=user_id,
+        )
+    except Exception as e:  # noqa: BLE001 — the gate searches instead
+        logger.warning("_load_new_files: read failed (%s)", type(e).__name__)
+        return _NewFiles(item_ids=ids, failed=True)
+    by_id = {str(r.get("item_id")): r for r in rows if r.get("item_id")}
+    item_ids = [i for i in ids if i in by_id]
+    texts = [str(by_id[i].get("content_md") or "") for i in item_ids]
+    return _NewFiles(
+        item_ids=item_ids,
+        chars=sum(len(t) for t in texts),
+        unread=sum(1 for t in texts if not t.strip()),
+    )
+
+
+def _files_first(
+    new_file_ids: list[str], picked_ids: list[str], keep_ids: list[str] | None = None,
+) -> list[str]:
+    """The items a search reads: the files attached to this message first, then
+    the router's picks, then ``keep_ids`` (the router's pinned memos), deduped.
+
+    Within ``MAX_ATTACHED_ITEMS`` the way ``_dispatch`` expects it: the cap binds
+    the router's picks, so they make room — a new file is never dropped for an
+    older pick, and a memo is kept as ``_route`` always keeps it.
+    """
+    new = list(dict.fromkeys(i for i in new_file_ids if i))
+    keep = [i for i in dict.fromkeys(keep_ids or []) if i and i not in new]
+    picks = [
+        i for i in dict.fromkeys(picked_ids) if i and i not in new and i not in keep
+    ]
+    room = max(0, MAX_ATTACHED_ITEMS - len(new) - len(keep))
+    return [*new, *picks[:room], *keep]
+
+
+def _log_files_gate(gate: _NewFiles, conversation_id: str) -> None:
+    """One line per gated turn: the counts and what the gate chose. Ids and
+    counts only, never text or names. Never raises."""
+    decision = "deep_search" if gate.over else ("analyzer" if gate.item_ids else "no_files")
+    try:
+        logger.info(
+            "analyzer files gate: files_n=%d chars=%d unread=%d failed=%s decision=%s",
+            len(gate.item_ids), gate.chars, gate.unread, gate.failed, decision,
+        )
+        _logfire.info(
+            "artifact_analyzer.files_gate",
+            conversation_id=conversation_id,
+            files_n=len(gate.item_ids),
+            chars=gate.chars,
+            unread=gate.unread,
+            failed=gate.failed,
+            limit=NEW_FILE_MAX_CHARS,
+            decision=decision,
+        )
+    except Exception:  # noqa: BLE001 — telemetry is never worth the turn
+        pass
 
 
 def _encode_attached_for_planner(
@@ -3959,6 +4071,9 @@ async def _run_prior_check(
     welcome: "WelcomeState | None" = None,
     router_context: Any = None,
     after_revert: bool = False,
+    file_item_ids: list[str] | None = None,
+    new_file_item_ids: list[str] | None = None,
+    search_item_ids: list[str] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Answer from what we hold, or start the search (plan artifact_analyzer.md).
 
@@ -3966,11 +4081,25 @@ async def _run_prior_check(
     user at their limit still gets an answer from their own report, and meets the
     gate only when a real search is needed. A failed analyzer comes back
     insufficient, so the turn searches as it would have without it.
+
+    The user's files (plan analyzer_attachments.md, ``files_enabled``):
+    ``file_item_ids`` are the ids the analyzer may read as files — the small files
+    attached to this message and the router's picks; ``None`` = the picks
+    (``attached_item_ids``). It keeps only the user's attachments. Flag off, it
+    gets none, as before. ``new_file_item_ids`` marks which of them came with this
+    message. ``search_item_ids`` are what an "insufficient" search reads (the new
+    files first); ``None`` = ``attached_item_ids``.
     """
     from agents.memory.artifact_analyzer import AnalyzerCall, analyze
     from agents.responder.prior_report import write_prior_report_reply
     from agents.responder.ruling_links import ruling_links
 
+    files_on = files_enabled(user_id)
+    files = (
+        list(dict.fromkeys(attached_item_ids if file_item_ids is None else file_item_ids))
+        if files_on else []
+    )
+    new_files = list(dict.fromkeys(new_file_item_ids or [])) if files_on else []
     result = await analyze(
         AnalyzerCall(
             question=question,
@@ -3984,6 +4113,8 @@ async def _run_prior_check(
             # A «بحث شامل»: its merged answer alone, unless this names one of its reports.
             pointed_item_id=target_item_id,
             after_revert=after_revert,
+            file_item_ids=tuple(files),
+            new_file_item_ids=tuple(new_files),
         ),
         supabase,
     )
@@ -4001,7 +4132,10 @@ async def _run_prior_check(
             describe_query=question,
             task_label=task_label,
             target_item_id=target_item_id,
-            attached_item_ids=attached_item_ids,
+            # The files attached to this message ride along (D1/D2).
+            attached_item_ids=(
+                attached_item_ids if search_item_ids is None else search_item_ids
+            ),
             subtype=None,
             supabase=supabase,
             user_id=user_id,
@@ -4129,6 +4263,9 @@ async def _route(
         attachment_agent_on=attachment_agent_enabled(user_id),
         message_id=user_message_id,
         search_first=search_first,
+        # The analyzer reads the user's files (analyzer_attachments.md D3): the
+        # router may name an earlier file for the check. Only when the check runs.
+        analyzer_files_on=analyzer_enabled(user_id) and files_enabled(user_id),
     )
 
     # Drain any save_memo side effects FIRST so the pinned-memo chip appears
@@ -4143,34 +4280,58 @@ async def _route(
     # responder (which receives ctx verbatim) does not nag on "unanswered".
     _record_follow_up_status(ctx, result, conversation_id)
 
+    # The files gate (plan analyzer_attachments.md D1): set when this message's
+    # files hold more text than the analyzer reads whole, so the turn searches.
+    files_gate_searched = False
     if isinstance(result, CheckPriorReports):
+        new_files: list[str] = []
         if analyzer_enabled(user_id) and _has_prior_report(ctx):
-            # A task like a dispatch: it may start the search, and its reply
-            # reads the memory, so a correction in this message must land first.
-            await _wait_for_memory_writer(
-                ctx, memory_task, conversation_id, consumer="analyzer"
-            )
-            async for ev in _run_prior_check(
-                question=question,
-                supabase=supabase,
-                user_id=user_id,
-                conversation_id=conversation_id,
-                case_id=case_id,
-                user_message_id=user_message_id,
-                assistant_message_id=assistant_message_id,
-                task_label=result.task_label,
-                target_item_id=result.target_item_id,
-                attached_item_ids=list(
-                    dict.fromkeys([*result.attached_item_ids, *force_attach_item_ids])
-                ),
-                compaction_summary_md=ctx.compaction_summary_md,
-                conversation_memory_md=ctx.conversation_memory_md,
-                welcome=welcome,
-                router_context=ctx,
-            ):
-                yield ev
-            return
-        result = result.to_dispatch()
+            if files_enabled(user_id):
+                gate = await asyncio.to_thread(
+                    _load_new_files, supabase, user_id, conversation_id, user_message_id,
+                )
+                new_files = gate.item_ids
+                files_gate_searched = gate.over
+                _log_files_gate(gate, conversation_id)
+            if not files_gate_searched:
+                # A task like a dispatch: it may start the search, and its reply
+                # reads the memory, so a correction in this message must land first.
+                await _wait_for_memory_writer(
+                    ctx, memory_task, conversation_id, consumer="analyzer"
+                )
+                async for ev in _run_prior_check(
+                    question=question,
+                    supabase=supabase,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    case_id=case_id,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    task_label=result.task_label,
+                    target_item_id=result.target_item_id,
+                    attached_item_ids=list(
+                        dict.fromkeys([*result.attached_item_ids, *force_attach_item_ids])
+                    ),
+                    compaction_summary_md=ctx.compaction_summary_md,
+                    conversation_memory_md=ctx.conversation_memory_md,
+                    welcome=welcome,
+                    router_context=ctx,
+                    # The small new files and the earlier files the router named
+                    # (D2/D3); the analyzer keeps only the user's attachments.
+                    file_item_ids=list(dict.fromkeys([*new_files, *result.attached_item_ids])),
+                    new_file_item_ids=new_files,
+                    search_item_ids=(
+                        _files_first(new_files, result.attached_item_ids, force_attach_item_ids)
+                        if new_files else None
+                    ),
+                ):
+                    yield ev
+                return
+        dispatch = result.to_dispatch()
+        if files_gate_searched:
+            # The new files first; the memos join below, as on any dispatch.
+            dispatch.attached_item_ids = _files_first(new_files, result.attached_item_ids)
+        result = dispatch
 
     if isinstance(result, ChatResponse):
         # Fake-stream word-by-word — no agent_runs row for direct chat responses.
@@ -4246,7 +4407,9 @@ async def _route(
             # never reloaded. Consumed only by flagged families.
             router_context=ctx,
             analyzer_handoff=handoff,
-            analyzer_checked=handoff is not None,
+            # The files gate searched instead of the analyzer (D1): the planner
+            # may not send the turn back to it either.
+            analyzer_checked=handoff is not None or files_gate_searched,
             # The router chose this family: a too-general request may come back.
             # Not when the user accepted a partial verdict's offer to search.
             allow_handback=handoff is None,

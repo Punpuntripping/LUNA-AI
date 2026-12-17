@@ -56,16 +56,39 @@ def _bullets(tag: str, items: list[str]) -> str:
     return f"<{tag}>\n{lines}\n</{tag}>"
 
 
+#: A passage from the user's own file (plan analyzer_attachments.md D4). Only a
+#: package that holds one gets the rule, so every other package is unchanged.
+_USER_FILE_SOURCE = "مستند المستخدم «{title}»"
+_USER_FILE_RULE = (
+    "## The user's own documents\n"
+    "A passage marked kind=\"user_file\" is from a document the user gave us: a fact of their "
+    "matter, never law. Present it as theirs, for example «في مستندك «…» …» or «بحسب مستندك …», "
+    "never as a law, a ruling or a source we found, and state no rule from it."
+)
+
+
+def _from_file(q: Any) -> bool:
+    return getattr(q, "from_file", False) is True
+
+
+def _passage(n: int, q: Any) -> str:
+    if _from_file(q):
+        source = _USER_FILE_SOURCE.format(title=q.source_name or "")
+        return f"<passage n=\"{n}\" source=\"{_esc(source)}\" kind=\"user_file\">{_esc(q.text)}</passage>"
+    return f"<passage n=\"{n}\" source=\"{_esc(q.source_name)}\">{_esc(q.text)}</passage>"
+
+
 def render_prior_report_package(artifact: Any) -> str:
-    passages = "\n".join(
-        f"<passage n=\"{n}\" source=\"{_esc(q.source_name)}\">{_esc(q.text)}</passage>"
-        for n, q in enumerate(artifact.quotes, 1)
-    )
+    passages = "\n".join(_passage(n, q) for n, q in enumerate(artifact.quotes, 1))
     parts = [
         f"## The question\n{_esc(artifact.question)}",
         f"## Verdict\n{artifact.verdict}",
         "## The passages (code keeps these behind their numbers; cite them as [n], "
         f"do not repeat them)\n{passages or '(none)'}",
+    ]
+    if any(_from_file(q) for q in artifact.quotes):
+        parts.append(_USER_FILE_RULE)
+    parts += [
         f"## What we do not hold\n{_bullets('missing', artifact.missing)}",
         f"## Facts only the user can give\n{_bullets('ask_user', artifact.ask_user)}",
     ]

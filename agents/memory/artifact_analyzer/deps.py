@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import ReportRow, SourceRow
+
+if TYPE_CHECKING:  # the attachment agent imports this package's verify: no cycle at run time
+    from agents.attachment_agent.deps import AttachmentDeps
 
 
 @dataclass
@@ -27,6 +30,13 @@ class AnalyzerDeps:
     #: label → the full half ``read_full_text`` returned, exactly as the model saw
     #: it. Quotable, like ``opened``; «ما قرأه البحث» is not.
     full_texts: dict[str, str] = field(default_factory=dict)
+    #: The files rules are on for this user (ARTIFACT_ANALYZER_FILES_ENABLED, plan
+    #: analyzer_attachments.md): D4 and D5 in ``verify.finalize``.
+    files_on: bool = False
+    #: The user's files, F1…, held in the attachment agent's own state: its read
+    #: tools and its word-for-word check run on it unchanged, and each file
+    #: records what the model has read of it. None = no file with text.
+    attachments: AttachmentDeps | None = None
 
     def source_for_citation(self, report_label: str, n: int) -> SourceRow | None:
         for source in self.sources.values():

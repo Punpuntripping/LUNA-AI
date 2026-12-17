@@ -228,6 +228,11 @@ class RouterDeps:
     # Resolved once per turn in ``orchestrator._route``; False on the hand-back
     # run, which may not dispatch at all.
     search_first: bool = False
+    # The analyzer reads the user's files (analyzer_attachments.md D3): on for this
+    # user (``files_enabled``, and the analyzer itself on — resolved in
+    # ``orchestrator._route``), the CheckPriorReports section tells the router to
+    # name an earlier file the follow-up needs. Off (the default) = today's prompt.
+    analyzer_files_on: bool = False
 
 
 @dataclass
@@ -472,7 +477,7 @@ When the user **explicitly shares a substantive request or a long template** tha
 - A reply may also END with `〔[نظام] سُئل المستخدم: …〕` — the follow-up question asked at the end of that reply, for a fact from the user's own file (context only, never write it yourself). If the user's current message **answers** that question (the reply asked whether the contract has a penalty clause and the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد»; a short «لا، ما فيه» or «أرسلت إنذاراً قبل شهر» counts too), the answer is a new fact for **that** output → route `DispatchAgent` to the **same** `agent_family` named in that reply's tag, with `target_wi` = the item's alias in the tag (WI-N) — a refine of that output, exactly like the structural-improvement rule below. Do not answer it yourself via ChatResponse, and do not open a fresh output without `target_wi`. When that family is deep_search, emit `CheckPriorReports` with the same `target_wi` instead: we may already hold the answer.
   - Example: the last reply is tagged (agent_family=deep_search, WI-2) and ends with 〔[نظام] سُئل المستخدم: هل ينص العقد على شرط جزائي عن التأخير؟〕; the user says «نعم، يوجد شرط جزائي 10% من قيمة العقد» ⟵ emit `CheckPriorReports(target_wi="WI-2")`.
   - The only exception: the message is clearly a **new request** (a different topic or a new task, not the fact that was asked for) → route it on its own merits. If that reply carries no provenance tag, route on the content as usual.
-- A reply may also END with `〔[نظام] أسئلة المتابعة المعروضة تحت هذا الرد: … · …〕` — the follow-up questions shown under that reply in their own panel (context only, never write it yourself, never ask them again). The user answers them from that panel: the message comes as «س: …» / «ج: …» pairs, sometimes with files attached. Such a message **answers** those questions: route it exactly as an answer to `〔[نظام] سُئل المستخدم: …〕` above — the answers are new facts for **that** output (deep_search → `CheckPriorReports` with the tag's WI-N), so the work continues with them. Do not answer it yourself via ChatResponse and do not ask the same questions back.
+- A reply may also END with `〔[نظام] أسئلة المتابعة المعروضة تحت هذا الرد: … · …〕` — the follow-up questions shown under that reply in their own panel (context only, never write it yourself, never ask them again). The user answers them from that panel: the message comes as «السؤال من ريحان: …» / «الجواب من المستخدم: …» pairs (older messages: «س: …» / «ج: …») — the question is ours, the answer is the user's — sometimes with files attached. Such a message **answers** those questions: route it exactly as an answer to `〔[نظام] سُئل المستخدم: …〕` above — the answers are new facts for **that** output (deep_search → `CheckPriorReports` with the tag's WI-N), so the work continues with them. Do not answer it yourself via ChatResponse and do not ask the same questions back.
 - A prior assistant turn may also BEGIN with `〔[نظام] هذا سؤال طرحه متخصصٌ (agent_family=writing) أثناء مهمته〕` or `〔[نظام] هذه خطة عرضها متخصصٌ (agent_family=writing) أثناء مهمته〕`: a specialist stopped mid-task to ask the user something or to show its plan for approval (context only, never write it yourself). You did not write that turn, it is not an output (the "last tagged output" rules below mean the last turn that names a WI-N), and the user's reply to it normally went to the specialist, not to you. It is still part of the conversation: what the user said there (a corrected number, a name, a direction) stands like anything they told you directly, so use it and do not ask for it again, and do not answer that old question yourself. It is not a request to change a document: if a document still carries an older value, say so in one line and offer to change it, and call `edit_artifact` only when the user's current message asks for the change. If such a turn is the last reply in the log, the specialist is no longer waiting: judge the user's current message on its merits as usual, with that question or plan in mind.
 - A reply of yours may BEGIN with `〔[نظام] أعاد مخطّطُ البحث هذا الطلبَ دون بحث لأنه عامّ، فهذا الردّ يستوضح الطلب قبل البحث〕` (context only, never write it yourself): the search planner returned that request as too general to search, and in that reply you asked the user to narrow it. When the user's current message answers it — even a short «الأولى» or a picked angle — route `DispatchAgent(agent_family="deep_search")`: the planner reads the whole conversation and carries the original request together with their answer. Do not explore the same request a second time.
 - If the user's current request is a **scoped surgical edit to the last tagged output** (e.g.: «بدل كلمة…»، «عدّل البند الثالث»، «احذف الفقرة…»، «صحّح الاسم/الرقم») → call the `edit_artifact` tool with `target_wi` = the item's alias in the tag (WI-N), then inform the user via ChatResponse.
@@ -547,8 +552,25 @@ The workspace holds the user's own documents — the files they uploaded (`kind=
 """
 
 
-def _assemble_prompt(own_documents_section: str) -> str:
-    return (_PROMPT_HEAD + own_documents_section + "\n" + _PROMPT_TAIL).replace(
+#: The last line of the CheckPriorReports section's guidance. The analyzer-files
+#: paragraph goes right after it (once, in ``_PROMPT_TAIL``).
+CHECK_REPORTS_ANCHOR = "with 3 or fewer leave it empty.\n"
+
+# The analyzer reads the user's files (analyzer_attachments.md D3, flag
+# ``ARTIFACT_ANALYZER_FILES_*``): the router names an earlier file the follow-up
+# needs; the files on this message reach the check by code (D1/D2).
+ANALYZER_FILES_GUIDANCE = """\
+The check reads the user's files too. When the follow-up needs what one of the user's earlier files (`kind=attachment`) says — usually a file an earlier search already read — also name that file's WI-N in `attached_wis`, even with 3 or fewer reports: the check reads it. Example: WI-3 is the search on the user's lease contract, WI-1, and the user asks «طيب يحق للمؤجر يفسخ بسبب التأخر حسب الشروط اللي في العقد؟» ⟵ `CheckPriorReports(target_wi="WI-3", attached_wis=["WI-1"])`. The files attached to this message reach the check by themselves: you need not name them.
+"""
+
+
+def _assemble_prompt(own_documents_section: str, analyzer_files: bool = False) -> str:
+    tail = _PROMPT_TAIL
+    if analyzer_files:
+        tail = tail.replace(
+            CHECK_REPORTS_ANCHOR, CHECK_REPORTS_ANCHOR + ANALYZER_FILES_GUIDANCE, 1,
+        )
+    return (_PROMPT_HEAD + own_documents_section + "\n" + tail).replace(
         "{MAX_ATTACHED_ITEMS}", str(MAX_ATTACHED_ITEMS)
     ).replace("{NO_INTERNALS_RULE}", NO_INTERNALS_RULE)
 
@@ -557,6 +579,20 @@ def _assemble_prompt(own_documents_section: str) -> str:
 SYSTEM_PROMPT = _assemble_prompt(OWN_DOCUMENTS_SECTION)
 #: The same prompt with the attachment-agent section in that section's place.
 SYSTEM_PROMPT_ATTACHMENT_AGENT = _assemble_prompt(OWN_DOCUMENTS_SECTION_AGENT)
+#: Each of the two with the analyzer-files paragraph (``RouterDeps.analyzer_files_on``).
+SYSTEM_PROMPT_ANALYZER_FILES = _assemble_prompt(OWN_DOCUMENTS_SECTION, analyzer_files=True)
+SYSTEM_PROMPT_ATTACHMENT_AGENT_ANALYZER_FILES = _assemble_prompt(
+    OWN_DOCUMENTS_SECTION_AGENT, analyzer_files=True,
+)
+
+#: (attachment_agent_on, analyzer_files_on) → the prompt. Four fixed texts, each
+#: a stable cached prefix of its own; both flags off = today's ``SYSTEM_PROMPT``.
+_SYSTEM_PROMPTS: dict[tuple[bool, bool], str] = {
+    (False, False): SYSTEM_PROMPT,
+    (True, False): SYSTEM_PROMPT_ATTACHMENT_AGENT,
+    (False, True): SYSTEM_PROMPT_ANALYZER_FILES,
+    (True, True): SYSTEM_PROMPT_ATTACHMENT_AGENT_ANALYZER_FILES,
+}
 
 
 # ── Agent definition ──────────────────────────────────────────────────────────
@@ -787,10 +823,15 @@ def inject_system_prompt(ctx: RunContext[RouterDeps]) -> str:
     today's byte for byte (same section, same place — no cache miss). Each of the
     two texts is fixed, so each is a stable cached prefix of its own. Stripped,
     as pydantic-ai strips a literal prompt.
+
+    The analyzer-files paragraph (``analyzer_files_on``, analyzer_attachments.md
+    D3) picks between the same texts with it — four fixed texts in all.
     """
-    if getattr(ctx.deps, "attachment_agent_on", False):
-        return SYSTEM_PROMPT_ATTACHMENT_AGENT.strip()
-    return SYSTEM_PROMPT.strip()
+    key = (
+        bool(getattr(ctx.deps, "attachment_agent_on", False)),
+        bool(getattr(ctx.deps, "analyzer_files_on", False)),
+    )
+    return _SYSTEM_PROMPTS[key].strip()
 
 
 @router_agent.instructions
@@ -1112,6 +1153,7 @@ async def run_router(
     attachment_agent_on: bool = False,
     message_id: str | None = None,
     search_first: bool = False,
+    analyzer_files_on: bool = False,
 ) -> RouterRunResult:
     """Run the router agent to classify user intent and respond or dispatch.
 
@@ -1160,6 +1202,9 @@ async def run_router(
         search_first: البحث أولاً — the user has no search report or draft
             yet (``agents/utils/search_first.py``): a document request goes to
             deep_search, never the writer. False keeps today's router.
+        analyzer_files_on: The analyzer reads the user's files for this user
+            (analyzer_attachments.md D3): the CheckPriorReports section says to
+            name an earlier file the follow-up needs. False keeps today's prompt.
 
     Returns:
         A ``RouterRunResult`` wrapping the structured output (ChatResponse if
@@ -1198,6 +1243,7 @@ async def run_router(
         attachment_agent_on=bool(attachment_agent_on),
         message_id=message_id,
         search_first=bool(search_first),
+        analyzer_files_on=bool(analyzer_files_on),
     )
 
     # PII note: user_id intentionally NOT on this span. The monitor recovers
@@ -1223,6 +1269,7 @@ async def run_router(
         ),
         attachment_agent=bool(attachment_agent_on),
         search_first=bool(search_first),
+        analyzer_files=bool(analyzer_files_on),
     ) as span:
         try:
             result = await router_agent.run(

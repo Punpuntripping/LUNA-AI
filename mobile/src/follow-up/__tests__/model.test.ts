@@ -140,7 +140,11 @@ describe("one opening of the sheet", () => {
     const outcome = resolveFollowUpSession(s);
     assert.equal(outcome.kind, "send");
     if (outcome.kind !== "send") return;
-    assert.equal(outcome.content, "س: ما تاريخ التبليغ؟\nج: 12 مارس 2025\n\nس: أي المسارين تريد؟\nج: الفسخ");
+    assert.equal(
+      outcome.content,
+      "السؤال من ريحان: ما تاريخ التبليغ؟\nالجواب من المستخدم: 12 مارس 2025\n\n" +
+        "السؤال من ريحان: أي المسارين تريد؟\nالجواب من المستخدم: الفسخ",
+    );
     assert.deepEqual(outcome.answers, [
       { question_id: "fact", text: "12 مارس 2025" },
       { question_id: "fork", choice: "الفسخ" },
@@ -157,7 +161,7 @@ describe("one opening of the sheet", () => {
     if (outcome.kind !== "send") return;
     assert.deepEqual(outcome.answeredIds, ["fork"]);
     assert.deepEqual(outcome.skippedIds, ["fact", "doc"]);
-    assert.equal(outcome.content, "س: أي المسارين تريد؟\nج: التنفيذ");
+    assert.equal(outcome.content, "السؤال من ريحان: أي المسارين تريد؟\nالجواب من المستخدم: التنفيذ");
   });
 
   test("all skipped → park the open ones, send nothing; already-pending ones need no call", () => {
@@ -174,7 +178,11 @@ describe("one opening of the sheet", () => {
     const outcome = resolveFollowUpSession(s, { doc: { ids: ["w1", "w2"], names: ["صك.pdf", "ملحق.pdf"] } });
     assert.equal(outcome.kind, "send");
     if (outcome.kind !== "send") return;
-    assert.equal(outcome.content, "س: هل لديك صك الحكم؟\nج: أرفقت: صك.pdf، ملحق.pdf\n\nس: ما تاريخ التبليغ؟\nج: قبل شهر");
+    assert.equal(
+      outcome.content,
+      "السؤال من ريحان: هل لديك صك الحكم؟\nالجواب من المستخدم: أرفقت: صك.pdf، ملحق.pdf\n\n" +
+        "السؤال من ريحان: ما تاريخ التبليغ؟\nالجواب من المستخدم: قبل شهر",
+    );
     // Display names never reach the server.
     assert.deepEqual(outcome.answers[0], { question_id: "doc", document_ids: ["w1", "w2"] });
     assert.deepEqual(outcome.attachmentIds, ["w1", "w2"]);
@@ -183,7 +191,10 @@ describe("one opening of the sheet", () => {
   test("a document question with typed text and a file carries both", () => {
     const s = run(startFollowUpSession([DOC]), { type: "next", text: "هذه نسخة غير مصدّقة" });
     const outcome = resolveFollowUpSession(s, { doc: { ids: ["w1"], names: ["صك.pdf"] } });
-    assert.equal(outcome.kind === "send" ? outcome.content : "", "س: هل لديك صك الحكم؟\nج: هذه نسخة غير مصدّقة — أرفقت: صك.pdf");
+    assert.equal(
+      outcome.kind === "send" ? outcome.content : "",
+      "السؤال من ريحان: هل لديك صك الحكم؟\nالجواب من المستخدم: هذه نسخة غير مصدّقة — أرفقت: صك.pdf",
+    );
   });
 
   test("a document question whose uploads all failed is not answered — it is parked with the rest", () => {
@@ -270,12 +281,13 @@ describe("limits", () => {
       { type: "skip" },
       { type: "next", text: "ب".repeat(60) },
     );
-    const outcome = resolveFollowUpSession(s, {}, 100);
+    // One block is 104 characters (the two labels + «سؤال a» + 60), two are 210.
+    const outcome = resolveFollowUpSession(s, {}, 150);
     assert.equal(outcome.kind, "send");
     if (outcome.kind !== "send") return;
     assert.deepEqual(outcome.answeredIds, ["a"]);
     assert.deepEqual(outcome.skippedIds, ["b"]);
-    assert.ok(outcome.content.length <= 100);
+    assert.ok(outcome.content.length <= 150);
   });
 
   test("long file names are clipped in the text, extension kept", () => {

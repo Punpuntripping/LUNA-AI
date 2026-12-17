@@ -1441,7 +1441,7 @@ describe("«أسئلة المتابعة» (search_assessor_threads.md §15)", ()
     let released = 0;
     const promise = h.engine.send({
       conversationId: C1,
-      content: "س: أي المسارين تريد؟\nج: الفسخ",
+      content: "السؤال من ريحان: أي المسارين تريد؟\nالجواب من المستخدم: الفسخ",
       attachmentIds: ["doc1"],
       followUp: { answers: [{ question_id: Q2, choice: "الفسخ" }], skippedIds: [Q1] },
       onCommitted: () => (released += 1),
@@ -1479,7 +1479,7 @@ describe("«أسئلة المتابعة» (search_assessor_threads.md §15)", ()
     const h = harness();
     const promise = h.engine.send({
       conversationId: C1,
-      content: "س: أي المسارين تريد؟\nج: الفسخ",
+      content: "السؤال من ريحان: أي المسارين تريد؟\nالجواب من المستخدم: الفسخ",
       followUp: { answers: [{ question_id: Q2, choice: "الفسخ" }], skippedIds: [] },
     });
     await tick();
@@ -1498,7 +1498,7 @@ describe("«أسئلة المتابعة» (search_assessor_threads.md §15)", ()
         throw new StreamNotSentError(new ApiError({ kind: "http", status: 422, message: "تعذّر" }));
       },
     });
-    const first = await h.engine.send({ conversationId: C1, content: "س: أي المسارين تريد؟\nج: الفسخ", followUp });
+    const first = await h.engine.send({ conversationId: C1, content: "السؤال من ريحان: أي المسارين تريد؟\nالجواب من المستخدم: الفسخ", followUp });
     assert.equal(first.status, "failed");
     const failed = h.cache.rows(C1)[0];
     assert.equal(failed.isFailed, true);

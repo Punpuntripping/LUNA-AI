@@ -1,6 +1,8 @@
 import {
+  FOLLOW_UP_REPLY_SEPARATOR,
   answerAttachmentIds,
   buildFollowUpReply,
+  followUpReplyBlock,
   isFollowUpAnswered,
   sortFollowUpQuestions,
   toQuestionAnswers,
@@ -10,7 +12,8 @@ import {
 
 // «أسئلة المتابعة» — what the sheet does with its questions (plan
 // search_assessor_threads.md §15.2). Pure: no React, no network — `npm test`
-// covers it. The shapes, the Arabic copy and the س/ج text are the shared
+// covers it. The shapes, the Arabic copy and the question/answer text
+// («السؤال من ريحان: …» / «الجواب من المستخدم: …») are the shared
 // contract's (`@contracts` follow-up-questions.ts); this file only adds the
 // phone's flow around them.
 //
@@ -150,11 +153,16 @@ export function opensWithTextField(question: FollowUpQuestion): boolean {
 /**
  * How long one typed answer may be, so that every answer of this opening fits
  * the single message together: an even share of the message per question,
- * minus this question's own «س: … ج:» frame.
+ * minus this question's own frame — «السؤال من ريحان: <question>» /
+ * «الجواب من المستخدم: » and the blank line after it, measured by the shared
+ * contract's `followUpReplyBlock` so it always matches the text sent.
  */
 export function answerTextLimit(question: FollowUpQuestion, questionCount: number): number {
   const share = Math.floor(MAX_REPLY_CHARS / Math.max(1, questionCount));
-  const frame = `س: ${question.text}\nج: `.length + 2 + (question.kind === "document" ? DOCUMENT_LINE_RESERVE : 0);
+  const frame =
+    followUpReplyBlock(question.text, "").length +
+    FOLLOW_UP_REPLY_SEPARATOR.length +
+    (question.kind === "document" ? DOCUMENT_LINE_RESERVE : 0);
   return Math.max(MIN_ANSWER_TEXT_CHARS, Math.min(MAX_ANSWER_TEXT_CHARS, share - frame));
 }
 
@@ -164,7 +172,7 @@ export interface FollowUpDocuments {
   names: string[];
 }
 
-/** «عقد الإيجار….pdf» — a long file name never crowds the س/ج text. */
+/** «عقد الإيجار….pdf» — a long file name never crowds the question/answer text. */
 export function clipDocumentName(name: string): string {
   const trimmed = name.trim();
   if (trimmed.length <= MAX_DOCUMENT_NAME_CHARS) return trimmed;

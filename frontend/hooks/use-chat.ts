@@ -92,8 +92,9 @@ interface SendMessageParams {
    */
   planChoice?: PlanChoicePayload | null;
   /**
-   * «أسئلة المتابعة» sheet: `content` is then the س/ج text the sheet built
-   * (`buildFollowUpReply`). Like a plan-card button, the send carries none of
+   * «أسئلة المتابعة» sheet: `content` is then the «السؤال من ريحان / الجواب من
+   * المستخدم» text the sheet built (`buildFollowUpReply`). Like a plan-card
+   * button, the send carries none of
    * the composer's chips — only the files attached to document questions —
    * and, if refused, puts nothing back in the composer (nothing was saved, so
    * the questions are still open under their reply).

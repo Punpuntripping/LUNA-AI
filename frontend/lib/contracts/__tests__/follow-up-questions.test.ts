@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  FOLLOW_UP_ANSWER_LABEL,
+  FOLLOW_UP_QUESTION_LABEL,
+  FOLLOW_UP_REPLY_SEPARATOR,
   answerAttachmentIds,
   buildFollowUpReply,
+  followUpReplyBlock,
   isFollowUpAnswered,
   parseFollowUpQuestions,
   pendingFollowUpQuestions,
@@ -78,7 +82,7 @@ test("line and pill selections", () => {
   assert.deepEqual(pendingFollowUpQuestions(qs).map((q) => q.question_id), ["b", "d"]);
 });
 
-test("the س/ج reply: choice, «أخرى» text, a file; unanswered left out", () => {
+test("the reply: «السؤال من ريحان» / «الجواب من المستخدم» per answer — choice, «أخرى» text, a file; unanswered left out", () => {
   const qs: FollowUpQuestion[] = parseFollowUpQuestions([
     { ...ROW, question_id: "a", seq: 1 },
     { ...ROW, question_id: "b", seq: 2, kind: "fact", text: "متى تبلّغت؟" },
@@ -93,9 +97,9 @@ test("the س/ج reply: choice, «أخرى» text, a file; unanswered left out", 
   };
   assert.equal(
     buildFollowUpReply(qs, answers),
-    "س: أي جهة أصدرت الحكم بعدم الاختصاص؟\nج: المحكمة العامة\n\n" +
-      "س: متى تبلّغت؟\nج: 28/10/2026\n\n" +
-      "س: أرفق صك الحكم.\nج: أرفقت: صك.pdf",
+    "السؤال من ريحان: أي جهة أصدرت الحكم بعدم الاختصاص؟\nالجواب من المستخدم: المحكمة العامة\n\n" +
+      "السؤال من ريحان: متى تبلّغت؟\nالجواب من المستخدم: 28/10/2026\n\n" +
+      "السؤال من ريحان: أرفق صك الحكم.\nالجواب من المستخدم: أرفقت: صك.pdf",
   );
   assert.deepEqual(toQuestionAnswers(qs, answers), [
     { question_id: "a", choice: "المحكمة العامة" },
@@ -105,6 +109,15 @@ test("the س/ج reply: choice, «أخرى» text, a file; unanswered left out", 
   assert.deepEqual(answerAttachmentIds(answers), ["f1"]);
   assert.equal(isFollowUpAnswered(answers.d), false);
   assert.equal(buildFollowUpReply(qs, {}), "");
+});
+
+test("one block = the shared labels; the frame alone is what a length budget sets aside", () => {
+  assert.equal(FOLLOW_UP_QUESTION_LABEL, "السؤال من ريحان:");
+  assert.equal(FOLLOW_UP_ANSWER_LABEL, "الجواب من المستخدم:");
+  assert.equal(followUpReplyBlock("متى تبلّغت؟", "أمس"), "السؤال من ريحان: متى تبلّغت؟\nالجواب من المستخدم: أمس");
+  const frame = followUpReplyBlock("متى تبلّغت؟", "");
+  assert.equal(frame.length + "أمس".length, followUpReplyBlock("متى تبلّغت؟", "أمس").length);
+  assert.equal(FOLLOW_UP_REPLY_SEPARATOR, "\n\n");
 });
 
 test("the two events are known SSE names", () => {

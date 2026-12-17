@@ -709,7 +709,10 @@ def render_turn_message(
     call: AnalyzerCall,
     reports: Sequence[ReportRow],
     sources: Sequence[SourceRow],
+    files_block: str = "",
 ) -> str:
+    """``files_block``: the user's files, rendered (``files.render_files_block``),
+    after the conversation. "" (files flag off, or none): the message as before."""
     conversation = "\n".join(
         f'<message role="{getattr(m, "role", "")}">{_esc(getattr(m, "content", ""))}</message>'
         for m in _conversation_rows(call.recent_messages)
@@ -717,6 +720,7 @@ def render_turn_message(
     return "\n\n".join([
         f"<current_message>{_esc(encode_active(call.question))}</current_message>",
         f"<conversation>\n{conversation}\n</conversation>",
+        *([files_block] if files_block else []),
         "\n\n".join(_render_report(r) for r in reports),
         "<sources>\n" + "\n\n".join(s.block for s in sources) + "\n</sources>",
     ])

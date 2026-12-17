@@ -13,6 +13,7 @@ import re
 import unicodedata
 
 from .deps import AnalyzerDeps
+from .files import is_file_quote, verify_file_quote
 from .full_text import MAX_FULL_READS, eligible
 from .models import (
     AnalyzerOutputLLM,
@@ -40,6 +41,12 @@ _OTHER_LAW_MISSING = (
     "السابق على نظام آخر"
 )
 _LOW_CONFIDENCE_MISSING = "تأكيد هذا الحكم من مصادر نظامية، إذ إن ثقة التقرير السابق فيه منخفضة"
+# D5 (files flag on): the search the verdict starts needs a target when the model
+# listed none. The restatement beside it carries the facts themselves.
+_PICTURE_CHANGED_MISSING = (
+    "حكم المسألة على الوقائع المستجدة، إذ تغيّر بها ما بنى عليه التقرير السابق جوابه: "
+    "النظام المنطبق أو طريق المطالبة أو صفة الطرف أو نوع السند أو المطالبة أو مرحلة النزاع"
+)
 #: How far past a quote its citation may sit, within the same paragraph.
 _CITE_LOOKAHEAD_CHARS = 200
 
@@ -137,6 +144,9 @@ def _verify_quote(deps: AnalyzerDeps, quote: QuoteLLM) -> VerifiedQuote | None:
     report = deps.reports.get(label)
     if report is not None:
         return _verify_report_quote(deps, report, text)
+    # One of the user's files (F1): in what the model read of it (D4).
+    if is_file_quote(deps, label):
+        return verify_file_quote(deps, label, quote.text)
     # Only text the model read whole: an opened source, or the full half of
     # read_full_text. A summary, and «ما قرأه البحث», are never quotable.
     read = [t for t in (deps.opened.get(label), deps.full_texts.get(label)) if t]
@@ -321,6 +331,11 @@ def finalize(deps: AnalyzerDeps, output: AnalyzerOutputLLM) -> AnalyzerResult:
         m.reported_gap and _is_reported_gap(deps, m.text) for m in missing
     )
 
+    # D4 (analyzer_attachments.md): a quote from the user's own file states a fact
+    # of their matter; it never answers a legal point. The verdict rests on the
+    # rest. Without files the two lists are the same.
+    legal = [q for q in quotes if not q.from_file]
+
     verdict = output.verdict
     # D11: a gap a search already reported is not a reason to search on our own.
     # It holds only when a query looked for it: ``outside`` is empty.
@@ -329,22 +344,32 @@ def finalize(deps: AnalyzerDeps, output: AnalyzerOutputLLM) -> AnalyzerResult:
     # Not one point was looked for: nothing we hold was searched for this message.
     if points and all(not _looked_for(queries, p) for p in points):
         verdict = "insufficient"
-    if verdict != "insufficient" and not quotes and not only_reported_gaps:
+    if verdict != "insufficient" and not legal and not only_reported_gaps:
         verdict = "insufficient"
     # Something a source could hold is missing, or was never looked for, so it
     # was not answered in full.
-    if verdict == "sufficient" and (not quotes or missing or outside):
+    if verdict == "sufficient" and (not legal or missing or outside):
         verdict = "partial"
     missing_out = [m.text.strip() for m in missing]
     missing_out += [p for p in outside if p not in missing_out]
+    picture_changed = False
+    if output.changes_governing_law and deps.files_on:
+        # D5: a fact now known changes the legal picture the report answered. Text
+        # written for the other picture answers none of it: the search starts, with
+        # what is missing as its target, and a line on what changed when the model
+        # named no legal question of its own.
+        picture_changed = True
+        verdict = "insufficient"
+        if not missing:
+            missing_out.insert(0, _PICTURE_CHANGED_MISSING)
     # The report analysed another law. Quotes from it can read as an answer while
     # carrying its deadlines and remedies over to the wrong law (turn 5).
-    if verdict == "sufficient" and output.changes_governing_law:
+    elif verdict == "sufficient" and output.changes_governing_law:
         verdict = "partial"
         missing_out = missing_out or [_OTHER_LAW_MISSING]
     # D18: a low-confidence report cannot settle a question on its own text. A
     # chunk quote is the law itself, so it is not affected.
-    if verdict == "sufficient" and all(q.report_confidence == "low" for q in quotes):
+    if verdict == "sufficient" and all(q.report_confidence == "low" for q in legal):
         verdict = "partial"
         missing_out = missing_out or [_LOW_CONFIDENCE_MISSING]
 
@@ -366,4 +391,7 @@ def finalize(deps: AnalyzerDeps, output: AnalyzerOutputLLM) -> AnalyzerResult:
         sources_n=len(deps.sources),
         opened_n=len(deps.opened),
         report_ids=[r.item_id for r in deps.reports.values()],
+        files_n=len(deps.attachments.files) if deps.attachments is not None else 0,
+        file_quotes_n=len(quotes) - len(legal),
+        picture_changed=picture_changed,
     )
