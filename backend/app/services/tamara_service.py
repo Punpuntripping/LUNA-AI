@@ -31,13 +31,15 @@ customer is not charged).
 NEVER: a card token (the customer pays Tamara, not us), a renewal (renewal_service
 refuses a term no Moyasar payment funded — a Tamara term simply ends), VAT on
 the Tamara order (our receipts carry no tax language, so neither does Tamara's
-invoice), or a customer phone number stored by us (it goes to Tamara only).
+invoice), a customer phone number stored by us (it goes to Tamara only), or
+anything about the customer beyond name, phone and email (``risk_assessment``
+is sent empty).
 """
 from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -99,49 +101,6 @@ def _split_name(full: Optional[str]) -> tuple[str, str]:
     if len(parts) == 1:
         return parts[0], parts[0]
     return parts[0], " ".join(parts[1:])
-
-
-def _ddmmyyyy(value: Any) -> Optional[str]:
-    ts = ps._parse_ts(value)
-    return ts.strftime("%d-%m-%Y") if ts else None
-
-
-def _risk_profile(supabase: SupabaseClient, user_id: str) -> dict:
-    """Tamara's ``risk_assessment`` from what we hold anyway: the account's age
-    and its paid purchases. Sync. Best effort — an empty dict on any failure
-    (the field is required, its contents are not)."""
-    out: dict[str, Any] = {"is_premium_customer": False, "total_order_count": 0,
-                           "order_count_last_24h": 0, "date_first_paid": None,
-                           "date_last_paid": None}
-    try:
-        users = getattr(
-            supabase.table("users").select("created_at").eq("user_id", user_id).limit(1).execute(),
-            "data", None,
-        ) or []
-        created = _ddmmyyyy((users[0] if users else {}).get("created_at"))
-        if created:
-            out["account_creation_date"] = created
-        rows = getattr(
-            supabase.table("payment_transactions")
-            .select("paid_at, status")
-            .eq("user_id", user_id)
-            .in_("provider", list(ps.OWN_PROVIDERS))
-            .in_("status", ["paid", "refunded"])
-            .limit(200)
-            .execute(),
-            "data", None,
-        ) or []
-        paid = sorted(t for t in (ps._parse_ts(r.get("paid_at")) for r in rows) if t)
-        if paid:
-            now = ps._now()
-            out["total_order_count"] = len(paid)
-            out["order_count_last_24h"] = sum(1 for t in paid if now - t <= timedelta(hours=24))
-            out["date_first_paid"] = paid[0].strftime("%d-%m-%Y")
-            out["date_last_paid"] = paid[-1].strftime("%d-%m-%Y")
-            out["is_premium_customer"] = True
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("tamara risk profile unreadable for user=%s: %s", user_id, exc)
-    return out
 
 
 def _item(row_or_quote: dict, name: str) -> dict:
@@ -319,7 +278,6 @@ async def create_checkout(
                                 detail=TAMARA_NOT_ELIGIBLE_AR)
 
     first, last = _split_name(customer.get("full_name_ar"))
-    risk = await run_db(_risk_profile, supabase, user_id)
     callback = _callback_url(payment_id)
     payload = {
         "order_reference_id": payment_id,
@@ -340,7 +298,11 @@ async def create_checkout(
             **({"email": customer["email"]} if customer.get("email") else {}),
         },
         "merchant_url": {"success": callback, "failure": callback, "cancel": callback},
-        "risk_assessment": risk,
+        # Required by Tamara's API as an object, but every field inside it is
+        # optional: we send none. Owner 2026-12-17: Tamara gets only what it
+        # needs (name, phone, email, the plan and its amount), never the
+        # account's age or purchase history (privacy-ar.md says exactly this).
+        "risk_assessment": {},
         "additional_data": {"billing_term": "yearly"},
     }
 

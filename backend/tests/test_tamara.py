@@ -206,6 +206,11 @@ def test_checkout_opens_a_tamara_order_for_the_yearly_price(monkeypatch):
     assert "payment_type" not in sent
     # The phone goes to Tamara only — never onto our row.
     assert "501234567" not in repr(row)
+    # Owner 2026-12-17: Tamara gets only what it needs. risk_assessment must be
+    # present (Tamara requires the object) and EMPTY (every field is optional):
+    # no account age, no purchase history — privacy-ar.md promises exactly this.
+    assert sent["risk_assessment"] == {}
+    assert set(sent["consumer"]) <= {"first_name", "last_name", "phone_number", "email"}
 
 
 @pytest.mark.parametrize("live", [False, True])
