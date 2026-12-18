@@ -136,8 +136,37 @@ def test_wafer_cell_carries_its_effort(monkeypatch) -> None:
     model = build_fallback_model(AGENT_MODELS["router"])
     head = model.models[0]
     assert head.model_name == "DeepSeek-V4.1-Flash-1017"
-    assert head.settings == {"extra_body": {"reasoning_effort": "high"}}
+    assert head.settings == {"extra_body": {"reasoning_effort": "high"}, "max_tokens": 60_000}
     assert len(model.models) == 4
+
+
+def test_every_deepseek_cell_caps_the_reply_at_60k(monkeypatch) -> None:
+    """2026-12-18: with no cap sent, some Wafer backends stop at 8,192 output
+    tokens, so a max-effort aggregator thought until cut off and returned no
+    answer. Every DeepSeek cell of every chain now sends max_tokens=60,000."""
+    _keys(monkeypatch, missing=None)
+    slots = (*WAFER_HEADED, *BASETEN_HEADED, "planner_decider", "attachment_segmenter", "convo_compactor")
+    for slot in slots:
+        for cell in build_fallback_model(AGENT_MODELS[slot]).models:
+            assert cell.settings["max_tokens"] == 60_000, (slot, cell.model_name)
+
+
+def test_reranker_qwen_head_keeps_its_own_settings(monkeypatch) -> None:
+    """Qwen cells were not probed at 60k, so the rerankers' Qwen head gets no cap;
+    their DeepSeek fallback cells are capped like every other DeepSeek cell."""
+    _keys(monkeypatch, missing=None)
+    head, *rest = build_fallback_model(AGENT_MODELS["reg_compliance_reranker"]).models
+    assert "qwen" in head.model_name
+    assert "max_tokens" not in (head.settings or {})
+    assert rest and all(cell.settings["max_tokens"] == 60_000 for cell in rest)
+
+
+def test_baseten_thinking_ceiling_sits_below_the_reply_cap() -> None:
+    """At 60k the Baseten thinking ceiling equalled the reply cap, so thinking could
+    use the whole reply and leave no answer."""
+    settings = agent_models._cell_settings(BASETEN, "max")
+    assert settings["extra_body"]["reasoning"]["max_tokens"] == 45_000
+    assert settings["max_tokens"] == 60_000
 
 
 def test_missing_wafer_key_skips_to_baseten(monkeypatch) -> None:

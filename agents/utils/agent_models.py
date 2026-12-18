@@ -146,9 +146,22 @@ _MAX_THINKING_BUDGET = 24_000
 # Mid-effort Qwen thinking ceiling for reasoning="medium" — enough for grammar/
 # agreement reasoning without max-effort latency.
 _MEDIUM_THINKING_BUDGET = 8_000
-# Baseten reasoning ceiling — a CEILING like the Qwen budgets, set high enough to
-# be effectively uncapped (the prod aggregator thinks ~12k, peaks ~22k).
-_BASETEN_REASONING_CEILING = 60_000
+# Baseten reasoning ceiling — a CEILING like the Qwen budgets. Kept BELOW the
+# per-reply cap (_DEEPSEEK_OUTPUT_CAP) so thinking can never fill the whole reply
+# and leave no answer (the prod aggregator thinks ~12k, peaks ~22-29k; answers
+# need ~4-13k after that). Was 60k (= the cap) until 2026-12-18.
+_BASETEN_REASONING_CEILING = 45_000
+# Per-reply output cap on every DeepSeek cell (2026-12-18). With no cap each host
+# used its own default, and some Wafer backends default to 8,192 tokens: at
+# reasoning_effort=max the thinking alone fills that, the reply ends
+# finish_reason=length with no text, and the aggregator/writer fail (12-18 16:04
+# incident). Probed 12-18: Wafer, Baseten and Alibaba accept 60,000 and stop at
+# exactly that (pydantic-ai sends it as max_completion_tokens); every OpenRouter
+# V4.1 endpoint allows ≥65,536. Qwen cells (the rerankers) get no cap: not probed.
+# An agent-level max_tokens still wins (shallow merge): planners/angle_mapper
+# 65,536, segmenter 200,000, anon_ask 700. The run-level net stays the shared
+# OUTPUT_TOKENS_CAP (agents/utils/usage_limits.py).
+_DEEPSEEK_OUTPUT_CAP = 60_000
 
 
 def _reasoning_settings(key: str, reasoning: Reasoning) -> dict | None:
@@ -215,6 +228,16 @@ def _reasoning_settings(key: str, reasoning: Reasoning) -> dict | None:
     }
 
 
+def _cell_settings(key: str, reasoning: Reasoning) -> dict | None:
+    """A chain cell's ``model_settings``: its reasoning dialect
+    (:func:`_reasoning_settings`) plus, on DeepSeek cells, the per-reply output
+    cap ``_DEEPSEEK_OUTPUT_CAP`` (top-level ``max_tokens``, not ``extra_body``)."""
+    settings = _reasoning_settings(key, reasoning)
+    if "deepseek" in key:
+        settings = {**(settings or {}), "max_tokens": _DEEPSEEK_OUTPUT_CAP}
+    return settings
+
+
 def build_fallback_model(policy: ModelPolicy) -> FallbackModel:
     """Build a Pydantic AI ``FallbackModel`` for a policy's 4-step chain.
 
@@ -226,7 +249,7 @@ def build_fallback_model(policy: ModelPolicy) -> FallbackModel:
     for key in resolve_chain(policy):
         try:
             models.append(
-                create_model(key, model_settings=_reasoning_settings(key, policy.reasoning))
+                create_model(key, model_settings=_cell_settings(key, policy.reasoning))
             )
         except ValueError:
             # Missing API key for an optional provider (e.g. BASETEN_API_KEY or
