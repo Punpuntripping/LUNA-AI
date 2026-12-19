@@ -182,6 +182,10 @@ export function getStaticUrls(): SitemapUrl[] {
     "/learn/deep-search",
     // «البحث الشامل» — listed under «عن ريحان» › «تعرّف على ريحان».
     "/learn/comprehensive-search",
+    // «ريحان والمنازعات التجارية» — the X campaign's landing page (not in the menu).
+    "/learn/commercial-disputes",
+    // «ريحان والمقاولات والعقار» — the contractors campaign's landing page (not in the menu).
+    "/learn/contracting-real-estate",
     // «ريحان على جوالك» — the static install guide (install_app_nudge.md §C).
     "/about_us/app",
     "/blog",

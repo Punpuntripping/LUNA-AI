@@ -92,7 +92,7 @@ export type AnalyticsEventName =
   | "standalone_session"
   /** A store badge / «تحميل» button was clicked (`lib/app-stores.ts`). Props:
    *  `store` (app_store | google_play), `surface` (top_bar | chat_card |
-   *  app_page). A click, not an install — the stores report installs. */
+   *  app_page | campaign_page). A click, not an install — the stores report installs. */
   | "app_store_click"
   /** ✕ on the public site's top «تطبيق ريحان» bar (14-day hide). Props:
    *  `platform` (ios | android | other). */

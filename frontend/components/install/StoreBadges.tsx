@@ -4,7 +4,10 @@ import { track } from "@/lib/analytics/client";
 import { cn } from "@/lib/utils";
 import { STORE_URLS, type AppStore } from "@/lib/app-stores";
 
-export type StoreSurface = "top_bar" | "chat_card" | "app_page";
+/** Where the badges sat — the `surface` prop of `app_store_click`.
+ *  `campaign_page` = the closing block of an ad landing page
+ *  (`/learn/commercial-disputes`, `/learn/contracting-real-estate`). */
+export type StoreSurface = "top_bar" | "chat_card" | "app_page" | "campaign_page";
 
 /**
  * The official store badges, used UNMODIFIED (no recolour, crop or re-typeset —
