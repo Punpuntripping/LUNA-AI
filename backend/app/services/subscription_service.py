@@ -611,6 +611,7 @@ def _state_payload(
     *,
     store_billing_issue: bool = False,
     yearly_renewal_price_sar: Optional[str] = None,
+    upcoming_plan: Optional[dict] = None,
 ) -> dict:
     return {
         "plan_id": (row or {}).get("plan_id"),
@@ -649,6 +650,12 @@ def _state_payload(
         "billing_term": (row or {}).get("billing_term") or "standard",
         "renewal_billing_term": pending_term_of(row),
         "yearly_renewal_price_sar": yearly_renewal_price_sar,
+        # 255 — ADDITIVE (older clients ignore it). A plan paid on the web
+        # during an App Store / Google Play plan, waiting for that plan to end:
+        # {"plan_id", "plan_name_ar", "billing_term", "starts_at"}, or null.
+        # While it waits, `managed_by` still names the store; a null
+        # `renewal_cancelled_at` then means the user would pay twice.
+        "upcoming_plan": upcoming_plan,
     }
 
 
@@ -676,10 +683,31 @@ async def _state(
         if _payments()._is_yearly(row)
         else None
     )
+    upcoming = await _upcoming_plan(supabase, user_id)
     return _state_payload(
         row, plan_name_ar, seat, downgrade, store_billing_issue=billing_issue,
-        yearly_renewal_price_sar=yearly_renewal,
+        yearly_renewal_price_sar=yearly_renewal, upcoming_plan=upcoming,
     )
+
+
+async def _upcoming_plan(supabase: SupabaseClient, user_id: str) -> Optional[dict]:
+    """255: the web plan waiting for the app plan to end, as the dialog and the
+    pay page render it — or None. Never fails the settings read: an unreadable
+    answer is None (the checkout still refuses a second waiting plan itself)."""
+    try:
+        pay = await run_db(_payments().fetch_upcoming_payment, supabase, user_id)
+        if pay is None:
+            return None
+        name = await run_db(_fetch_plan_name, supabase, pay.get("plan_id"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("upcoming plan unreadable for user=%s: %s", user_id, type(exc).__name__)
+        return None
+    return {
+        "plan_id": pay.get("plan_id"),
+        "plan_name_ar": name,
+        "billing_term": pay.get("billing_term") or "standard",
+        "starts_at": pay.get("deferred_until"),
+    }
 
 
 async def get_subscription(supabase: SupabaseClient, user_id: str) -> dict:

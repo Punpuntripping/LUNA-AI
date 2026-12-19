@@ -236,6 +236,8 @@ OUTCOME_NO_CHANGE = "no_change"
 OUTCOME_SANDBOX_IGNORED = "sandbox_ignored"
 OUTCOME_SANDBOX_WOULD_REPLACE_WEB = "sandbox_would_replace_web_plan"
 OUTCOME_REFUND_UNCONFIRMED = "refund_unconfirmed"
+# 255: a store renewal that arrives while a plan paid on the WEB runs.
+OUTCOME_WEB_PLAN_RUNNING = "web_plan_running"
 
 
 class StoreRetryable(Exception):
@@ -1536,6 +1538,23 @@ async def _grant_row(supabase: SupabaseClient, p: _Pass, row: dict,
              user_id=p.user_id)
         p.act(OUTCOME_SANDBOX_WOULD_REPLACE_WEB)
         return
+    if (_running(sub_now) and (sub_now or {}).get("source") == subscription_service.PAID_SOURCE
+            and await run_db(ps.has_moved_to_web, supabase, p.user_id)):
+        # 255 (owner 2026-12-19): this user moved from the store to the web —
+        # the web plan started when the app plan ended. A store sale arriving
+        # now is that old app subscription renewing because they turned its
+        # renewal back on (they were told they pay twice). It never replaces
+        # the web plan and never triggers the B5 crossover refund. NB it is not
+        # tagged 'renewal': _classify only calls a RENEWAL one while the store
+        # chain is the running plan, and the running plan is the web's. The
+        # row stays unfulfilled, like a lower plan below; a later pass grants
+        # it if the store still bills once the web plan ends.
+        logger.warning("store sale not granted over a web plan the user moved to: "
+                       "payment=%s user=%s", row["payment_id"], p.user_id)
+        _tel("warning", "store.sale_over_moved_web_plan", payment_id=row["payment_id"],
+             user_id=p.user_id, plan_id=plan_id)
+        p.act(OUTCOME_WEB_PLAN_RUNNING)
+        return
     current_rank = ps._plan_rank((sub_now or {}).get("plan_id"))
     new_rank = ps._plan_rank(plan_id)
     if (_running(sub_now) and current_rank is not None and new_rank is not None
@@ -1632,6 +1651,11 @@ async def _sync_flags(supabase: SupabaseClient, p: _Pass, entry: StoreEntry,
         p.sub = {**(sub or {}), "renewal_cancelled_at": None}
         p.act("renewal_restored")
         _tel("info", "store.renewal_restored", user_id=p.user_id, provider=entry.provider)
+        # 255: a web plan is waiting for this app plan to end, and now the app
+        # plan will renew. The web plan still starts on its date (owner
+        # 2026-12-19); the user is told they would pay twice.
+        if await run_db(ps.fetch_upcoming_payment, supabase, p.user_id) is not None:
+            await ps._warn_paying_twice(supabase, p.user_id, "store_uncancellation")
 
     has_issue = bool((p.sub or {}).get("store_billing_issue_at"))
     if entry.billing_issue_at is not None and not has_issue:
@@ -1782,6 +1806,16 @@ async def reconcile(
     for entry, rows in active:
         await _sync_flags(supabase, p, entry, _otid_for(entry, rows))
 
+    # ── 6. a web plan waiting for this app plan (255) ────────────────────
+    # The EXPIRATION / refund that ends the app plan lands here: start the
+    # waiting web plan now instead of at the next 5-minute job. Asked on every
+    # pass (the store's expiry is usually already on the row, so no action
+    # marks the moment); one small read, never raises, a no-op for everyone
+    # without a waiting plan.
+    stats = await ps.activate_due_deferred_payments(supabase, user_id=user_id)
+    if stats.get("started"):
+        p.act("web_plan_started")
+
     return {"actions": list(p.actions), "payment_id": p.payment_id}
 
 
@@ -1927,6 +1961,23 @@ def purchases_disabled_error() -> LunaHTTPException:
 def _unavailable() -> LunaHTTPException:
     return LunaHTTPException(status_code=503, code=ErrorCode.SERVICE_UNAVAILABLE,
                              detail=MSG_SERVICE_UNAVAILABLE, headers={"Retry-After": "30"})
+
+
+async def refresh_for_checkout(supabase: SupabaseClient, user_id: str) -> None:
+    """255: reconcile THIS user's store state from RevenueCat REST before a web
+    checkout decides whether the store renewal is off (a renewal turned back
+    on a moment ago may not have reached us by webhook yet). No Redis lock —
+    every reconcile step is idempotent, the lock only stops passes
+    interleaving. Raises on failure; the caller keeps the stored state."""
+    if not revenuecat_client.is_configured():
+        return
+    purchases_id = await run_db(_purchases_user_id, supabase, user_id)
+    if not purchases_id:
+        return
+    body = await revenuecat_client.get_subscriber(purchases_id)
+    result = await reconcile(supabase, user_id=user_id, subscriber=body, via="web_checkout")
+    _tel("info", "store.checkout_refresh", user_id=user_id,
+         outcome=",".join(result["actions"]) or OUTCOME_NO_CHANGE)
 
 
 async def app_sync(supabase: SupabaseClient, user_id: str, *, redis: Any = None) -> dict:

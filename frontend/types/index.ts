@@ -1142,6 +1142,13 @@ export interface PaymentCheckoutResponse {
    * `tamara_available`. ADDITIVE: absent/null = the box keeps its own text.
    */
   tamara_widget?: { public_key: string; sandbox: boolean } | null;
+  /**
+   * When the plan bought here starts (migration 255, owner 2026-12-19): the
+   * end of the running App Store / Google Play plan, whose renewal the user
+   * has turned off — nothing is credited or refunded, the new plan waits.
+   * ADDITIVE: absent/null = it starts the day it is paid.
+   */
+  starts_at?: string | null;
 }
 
 /** `POST /payments/tamara/checkout` — where to send the browser. */
@@ -1298,6 +1305,13 @@ export interface PaymentVerifyResponse {
   expires_at?: string | null;
   /** Arabic failure reason from the provider, when the status is `failed`. */
   message?: string | null;
+  /**
+   * 255: paid, and the plan WAITS for the App Store / Google Play plan to end
+   * (`granted` stays false, by design). The callback shows «يبدأ اشتراكك في …»
+   * from `starts_at` instead of polling for a grant that comes later.
+   */
+  deferred?: boolean;
+  starts_at?: string | null;
 }
 
 /** One row of `GET /payments/history` — the سجل المدفوعات receipts list. */
@@ -1348,6 +1362,9 @@ export interface PaymentHistoryItem {
    * — see `isFullRefundQuote`), not this flag's.
    */
   refund_policy?: "full_30d" | null;
+  /** 255: set while this paid plan waits for an App Store / Google Play plan
+   *  to end — when it starts. Null once started. ADDITIVE. */
+  starts_at?: string | null;
 }
 
 export interface PaymentHistoryResponse {
@@ -1636,6 +1653,23 @@ export interface SubscriptionState {
    * the catalog (backend `subscription_service._state_payload`).
    */
   yearly_renewal_price_sar?: string | null;
+  /**
+   * 255 (owner 2026-12-19): a plan paid on the web during an App Store /
+   * Google Play plan, waiting for that plan to end. While it waits
+   * `managed_by` still names the store; a null `renewal_cancelled_at` then
+   * means the store renewal is back on and the user would pay twice.
+   * ABSENT on an older backend = null.
+   */
+  upcoming_plan?: UpcomingPlan | null;
+}
+
+/** See `SubscriptionState.upcoming_plan`. */
+export interface UpcomingPlan {
+  plan_id: string;
+  plan_name_ar: string | null;
+  billing_term: BillingTerm;
+  /** ISO — when it starts (the store plan's end as quoted at checkout). */
+  starts_at: string;
 }
 
 /** See `SubscriptionState.downgrade_blocked_reason`. */

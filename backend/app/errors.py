@@ -105,6 +105,7 @@ class ErrorCode(str, Enum):
     # In-app purchases (mobile Phase 4b — .claude/plans/mobile/08_phase4b_build_spec.md §3)
     SUBSCRIPTION_MANAGED_BY_STORE = "SUBSCRIPTION_MANAGED_BY_STORE"  # 409 — web checkout / cancel / reactivate refused while App Store / Google Play bills the running plan
     APP_PURCHASES_DISABLED = "APP_PURCHASES_DISABLED"                # 403 — in-app purchases are switched off (APP_IAP_ENABLED)
+    PAYMENT_UPCOMING_PLAN_PENDING = "PAYMENT_UPCOMING_PLAN_PENDING"  # 409 — a web plan bought during an app plan is already waiting to start (255); one waiting plan at a time
 
     # Library entitlement (access tiers — Layer B refusals, all HTTP 402)
     LIBRARY_QUOTA_EXCEEDED = "LIBRARY_QUOTA_EXCEEDED"  # period allowance spent
@@ -152,6 +153,15 @@ MSG_SUBSCRIPTION_MANAGED_BY_STORE = (
     "اشتراكك يُدار من App Store أو Google Play، ويمكن تعديله من إعدادات الاشتراكات في جهازك."
 )
 MSG_APP_PURCHASES_DISABLED = "الاشتراك من التطبيق غير متاح حالياً"
+# 255 (owner 2026-12-19): the web sells to an app subscriber only once the
+# store renewal is off — then the web plan starts when the app plan ends.
+MSG_STORE_RENEWAL_STILL_ON = (
+    "أوقف تجديد اشتراكك في App Store أو Google Play أولاً من إعدادات الاشتراكات في جهازك، "
+    "ثم يمكنك الاشتراك هنا ويبدأ اشتراكك الجديد عند انتهاء اشتراكك الحالي."
+)
+MSG_UPCOMING_PLAN_PENDING = (
+    "لديك اشتراك مدفوع يبدأ عند انتهاء اشتراكك الحالي في التطبيق."
+)
 
 
 class LunaHTTPException(HTTPException):

@@ -317,6 +317,31 @@ async def lifespan(app: FastAPI):
             "no renewal job registered, no card is stored or charged"
         )
 
+    # 6b'. APScheduler — start web plans that waited for an App Store /
+    #      Google Play plan to end (migration 255, owner 2026-12-19). Every 5
+    #      minutes, whatever the auto-renewal flag says: these plans are already
+    #      PAID, and the job only grants them (grant_plan) — it never charges.
+    #      The store reconcile starts one the moment the app plan's expiry
+    #      lands; this is the clock for everything else. A tick with nothing
+    #      waiting is one indexed select (paid + unfulfilled).
+    async def _run_deferred_activation() -> None:
+        try:
+            from backend.app.services.payment_service import activate_due_deferred_payments
+
+            await activate_due_deferred_payments(app.state.supabase)
+        except Exception as e:  # noqa: BLE001
+            logger.exception("Deferred web-plan activation failed: %s", e)
+
+    scheduler.add_job(
+        _run_deferred_activation,
+        trigger=CronTrigger(minute="*/5"),
+        id="deferred_plan_activation",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=600,
+    )
+
     # 6c. APScheduler — daily analytics retention purge. Deletes
     #     `analytics_events` rows older than 180 days
     #     (analytics_service.RETENTION_DAYS). Retention is not decoration here:

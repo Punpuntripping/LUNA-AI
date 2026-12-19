@@ -29,6 +29,7 @@ import pytest
 
 from backend.app.errors import (
     MSG_APP_PURCHASES_DISABLED,
+    MSG_STORE_RENEWAL_STILL_ON,
     MSG_SUBSCRIPTION_MANAGED_BY_STORE,
     ErrorCode,
     LunaHTTPException,
@@ -242,11 +243,13 @@ def test_renewal_row_lookups_ignore_store_renewals():
 @pytest.mark.parametrize("store", STORES)
 @pytest.mark.parametrize("plan_id", ["basic", "pro", "max"])
 def test_checkout_is_refused_while_a_store_bills_the_plan(keys, store, plan_id):
+    """While the store RENEWAL is on (255: once it is off, the web sells a plan
+    that starts when the app plan ends — test_app_to_web_switch.py)."""
     db = pt.FakeSupabase(store_sub(store))
     exc = raises(ps.create_checkout(db, USER, plan_id))
     assert exc.status_code == 409
     assert exc.code is ErrorCode.SUBSCRIPTION_MANAGED_BY_STORE
-    assert exc.detail == MSG_SUBSCRIPTION_MANAGED_BY_STORE
+    assert exc.detail == MSG_STORE_RENEWAL_STILL_ON
     assert db.tables["payment_transactions"] == []        # nothing priced, nothing written
     assert db.calls == []
 

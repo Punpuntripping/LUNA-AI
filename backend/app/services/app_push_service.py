@@ -102,6 +102,15 @@ APP_VERSION_MAX_CHARS = 32
 # Fixed text, like «إجابتك جاهزة» — says nothing about plan, usage or limits.
 PUSH_BODY_QUOTA_RESET_AR = "تجدّد رصيدك — يمكنك متابعة العمل"
 PUSH_KIND_QUOTA_RESET = "quota_reset"
+# 255 (owner 2026-12-19): the store renewal was turned back on while a paid
+# plan waits for the app plan to end — the user would pay twice. Fixed text;
+# it never names the website or carries a link (Apple / Google anti-steering)
+# and says nothing about plan names or amounts (it shows on a lock screen).
+PUSH_BODY_STORE_RENEWAL_ON_AR = (
+    "عاد تجديد اشتراكك في المتجر رغم أن لديك اشتراكاً مدفوعاً يبدأ بعده. "
+    "أوقف التجديد من إعدادات الاشتراكات في جهازك حتى لا تدفع مرتين."
+)
+PUSH_KIND_STORE_RENEWAL_ON = "store_renewal_on"
 Platform = Literal["android", "ios"]
 
 # ExponentPushToken[...] (what getExpoPushTokenAsync returns) or the newer
@@ -279,6 +288,21 @@ def build_quota_reset_message(token: str) -> dict[str, Any]:
     }
 
 
+def build_store_renewal_on_message(token: str) -> dict[str, Any]:
+    """«لا تدفع مرتين» (255) — fixed text, no conversation, the app's only
+    Android channel (same reason as ``build_quota_reset_message``)."""
+    return {
+        "to": token,
+        "title": PUSH_TITLE_AR,
+        "body": PUSH_BODY_STORE_RENEWAL_ON_AR,
+        "data": {"kind": PUSH_KIND_STORE_RENEWAL_ON},
+        "channelId": EXPO_ANDROID_CHANNEL_ID,
+        "priority": "high",
+        "sound": "default",
+        "ttl": _PUSH_TTL_S,
+    }
+
+
 # ============================================
 # Sender
 # ============================================
@@ -443,6 +467,22 @@ async def notify_quota_reset_app(
         {"kind": PUSH_KIND_QUOTA_RESET},
         supabase=supabase,
         what="notify_quota_reset_app",
+    )
+
+
+async def notify_store_renewal_on_app(
+    user_id: str,
+    *,
+    supabase: Optional[SupabaseClient] = None,
+) -> int:
+    """Send «لا تدفع مرتين» (255) to every registered app install of
+    ``user_id``. Never raises; returns how many installs it was posted to."""
+    return await _send_to_user_apps(
+        user_id,
+        build_store_renewal_on_message,
+        {"kind": PUSH_KIND_STORE_RENEWAL_ON},
+        supabase=supabase,
+        what="notify_store_renewal_on_app",
     )
 
 

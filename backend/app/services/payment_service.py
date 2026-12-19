@@ -193,7 +193,13 @@ from urllib.parse import quote, urlparse
 import httpx
 from supabase import Client as SupabaseClient
 
-from backend.app.errors import ErrorCode, LunaHTTPException, MSG_SERVICE_UNAVAILABLE
+from backend.app.errors import (
+    ErrorCode,
+    LunaHTTPException,
+    MSG_SERVICE_UNAVAILABLE,
+    MSG_STORE_RENEWAL_STILL_ON,
+    MSG_UPCOMING_PLAN_PENDING,
+)
 from backend.app.services import (
     payment_method_service,
     subscription_service,
@@ -869,7 +875,12 @@ _TXN_COLUMNS = (
     # the WEBHOOK (re-read here) always read as 'user' — a renewal settled that
     # way would try to claim a seat and clear a pending plan change. The
     # full-refund rule needs it too (a renewal is always fully refundable).
-    "initiated_by"
+    "initiated_by, "
+    # 255 (owner 2026-12-19): the promised start of a web plan bought during
+    # an App Store / Google Play plan. REQUIRED: the paid path reads it to
+    # leave the plan waiting instead of granting it. ⚠ 255 strictly before
+    # the deploy, like every column above.
+    "deferred_until"
 )
 
 
@@ -1912,7 +1923,9 @@ def _fetch_subscription(supabase: SupabaseClient, user_id: str) -> Optional[dict
         # never needed it; selecting it 42703s the whole checkout.
         # billing_term (239): the yearly-active guard and the yearly upgrade
         # credit read it. ⚠ 239 strictly before deploy.
-        .select("plan_id, source, started_at, expires_at, billing_term")
+        # renewal_cancelled_at (255): a store plan's renewal must be OFF before
+        # the web sells over it (_app_to_web_start). The column predates 194.
+        .select("plan_id, source, started_at, expires_at, billing_term, renewal_cancelled_at")
         .eq("user_id", user_id)
         .limit(1)
         .execute()
@@ -2463,6 +2476,13 @@ def transaction_summary(
         "billing_term": row.get("billing_term") or BILLING_TERM_STANDARD,
         "refund_policy": row.get("refund_policy"),
         "full_refund": full_refund,
+        # 255 — ADDITIVE. Set while this paid plan waits for an App Store /
+        # Google Play plan to end: when it starts. Null once it has started.
+        "starts_at": (
+            row.get("deferred_until")
+            if row.get("status") == "paid" and not row.get("fulfilled_at")
+            else None
+        ),
     }
 
 
@@ -2715,6 +2735,284 @@ def _upgrade_credit(
     return max(Decimal("0.00"), min(credit, ceiling if ceiling > 0 else Decimal("0.00")))
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 6a. App → web switch (255, owner 2026-12-19)
+#
+# An App Store / Google Play subscriber may buy on the web once THEY have
+# turned the store renewal off: Apple gives developers no way to stop a
+# renewal, so only the user can. Nothing is refunded on either side. The web
+# plan waits — ``paid`` + ``fulfilled_at`` NULL + ``deferred_until`` = the
+# store plan's end as quoted — and starts then (``activate_due_deferred_
+# payments``, every 5 minutes, and the store reconcile when the app plan
+# ends), at once if the app plan ends earlier (a store refund), or at payment
+# when that lands after the date. If the user turns the store renewal back on
+# after paying, the web plan STILL starts on the promised date and an app push
+# tells them they are paying twice. One waiting plan per user.
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+def _deferred_start(row: Optional[dict]) -> Optional[datetime]:
+    """The promised start stamped at checkout (255), or None."""
+    return _parse_ts((row or {}).get("deferred_until"))
+
+
+def _plan_running(sub: Optional[dict]) -> bool:
+    """A paid / granted plan with an end date still ahead."""
+    if not sub or not sub.get("plan_id") or sub.get("plan_id") == "free":
+        return False
+    expires = _parse_ts(sub.get("expires_at"))
+    return expires is not None and expires > _now()
+
+
+def _should_wait(starts: datetime, current: Optional[dict]) -> bool:
+    """Does a waiting web plan keep waiting? Only while BOTH hold: the promised
+    date is still ahead and the plan it follows still runs. Either one false →
+    it starts now (the app plan ended early, or the date has come — even if the
+    store renewed it after all: the promised date wins, owner 2026-12-19)."""
+    return _now() < starts and _plan_running(current)
+
+
+def _waiting_rows(supabase: SupabaseClient, user_id: Optional[str] = None) -> list[dict]:
+    """Our own paid, unfulfilled rows that carry ``deferred_until`` — the web
+    plans waiting to start. 119's ``idx_payment_paid_unfulfilled`` keeps the
+    base query to a handful of rows; the deferred filter runs here."""
+    query = (
+        supabase.table("payment_transactions")
+        .select(_TXN_COLUMNS)
+        .eq("status", "paid")
+        .is_("fulfilled_at", "null")
+    )
+    if user_id is not None:
+        query = query.eq("user_id", user_id)
+    res = query.limit(500).execute()
+    rows = getattr(res, "data", None) or []
+    return [
+        r for r in rows
+        if r.get("deferred_until") and r.get("user_id") and r.get("provider") in OWN_PROVIDERS
+    ]
+
+
+def fetch_upcoming_payment(supabase: SupabaseClient, user_id: str) -> Optional[dict]:
+    """The user's web plan waiting to start (255), earliest first, or None.
+    SYNC — run through ``run_db``. ``GET /subscription`` shows it."""
+    rows = _waiting_rows(supabase, user_id)
+    rows.sort(key=lambda r: str(r.get("deferred_until") or ""))
+    return rows[0] if rows else None
+
+
+def has_moved_to_web(supabase: SupabaseClient, user_id: str) -> bool:
+    """Did this user buy a web plan during an app plan (a paid row with
+    ``deferred_until``, waiting or started)? The store reconcile asks before
+    letting a store sale replace a running web plan (255). SYNC — run_db."""
+    res = (
+        supabase.table("payment_transactions")
+        .select("payment_id, provider, deferred_until")
+        .eq("user_id", user_id)
+        .eq("status", "paid")
+        .limit(500)
+        .execute()
+    )
+    rows = getattr(res, "data", None) or []
+    return any(r.get("deferred_until") and r.get("provider") in OWN_PROVIDERS for r in rows)
+
+
+async def _refresh_store_state(supabase: SupabaseClient, user_id: str) -> None:
+    """Best effort: reconcile the store's live truth (RevenueCat REST) before
+    the checkout decides, so a renewal turned back on a moment ago — whose
+    webhook has not landed yet — is not sold over. Any failure leaves the
+    stored state as the answer; the UNCANCELLATION webhook still sends the
+    paying-twice push when it lands. Never raises."""
+    # Imported here: store_purchase_service imports this module at load time.
+    from backend.app.services import store_purchase_service
+
+    try:
+        await store_purchase_service.refresh_for_checkout(supabase, user_id)
+    except Exception as exc:  # noqa: BLE001 — the stored state still answers
+        logger.warning("checkout: store refresh failed for user=%s (%s)",
+                       user_id, type(exc).__name__)
+
+
+async def _app_to_web_start(
+    supabase: SupabaseClient, user_id: str, subscription: Optional[dict]
+) -> tuple[Optional[datetime], Optional[dict]]:
+    """``(deferred_until, subscription)`` for a checkout (255).
+
+    ``deferred_until`` is None for an ordinary checkout (no store plan runs).
+    For an app subscriber it is the store plan's end — where the plan bought
+    now will start — once the store renewal is off. Refuses with 409:
+      * PAYMENT_UPCOMING_PLAN_PENDING — a web plan is already waiting (asked
+        on EVERY checkout: in the minutes between the app plan's end and the
+        activation job, a second purchase would buy the same period twice);
+      * SUBSCRIPTION_MANAGED_BY_STORE — the store renewal is still on.
+    ``subscription`` comes back re-read when the store state was refreshed.
+    """
+    if await run_db(fetch_upcoming_payment, supabase, user_id) is not None:
+        logger.info("checkout refused: user=%s already has a web plan waiting to start", user_id)
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.PAYMENT_UPCOMING_PLAN_PENDING,
+            detail=MSG_UPCOMING_PLAN_PENDING,
+        )
+    if not subscription_service.is_store_managed(subscription):
+        return None, subscription
+    await _refresh_store_state(supabase, user_id)
+    subscription = await run_db(_fetch_subscription, supabase, user_id)
+    if not subscription_service.is_store_managed(subscription):
+        return None, subscription      # the app plan ended (or was refunded) meanwhile
+    if not (subscription or {}).get("renewal_cancelled_at"):
+        logger.info("checkout refused: user=%s plan is billed by %s and still renews",
+                    user_id, (subscription or {}).get("source"))
+        raise LunaHTTPException(
+            status_code=409,
+            code=ErrorCode.SUBSCRIPTION_MANAGED_BY_STORE,
+            detail=MSG_STORE_RENEWAL_STILL_ON,
+        )
+    return _parse_ts((subscription or {}).get("expires_at")), subscription
+
+
+async def _warn_paying_twice(supabase: SupabaseClient, user_id: str, where: str) -> None:
+    """The store renewal is on while a web plan waits (or has started): the
+    user would pay both. An app push says so in fixed words (never the web,
+    never a link — Apple / Google anti-steering); the warning is what an
+    operator searches for. Never raises."""
+    logger.warning("payment.paying_twice: user=%s where=%s", user_id, where)
+    try:
+        _logfire.warning("payment.paying_twice", user_id=str(user_id), where=where)
+    except Exception:  # noqa: BLE001 — telemetry never touches the money path
+        pass
+    from backend.app.services import app_push_service
+
+    await app_push_service.notify_store_renewal_on_app(user_id, supabase=supabase)
+
+
+def _deferred_result(row: dict, starts: datetime, plan_name_ar: Optional[str]) -> dict:
+    """What /verify and the webhook answer for a paid plan that waits (255).
+    ``granted`` stays False (nothing is granted yet); ``deferred`` says why."""
+    return {
+        "status": "paid",
+        "payment_id": row["payment_id"],
+        "granted": False,
+        "deferred": True,
+        "starts_at": starts.isoformat(),
+        "plan_id": row.get("plan_id"),
+        "plan_name_ar": plan_name_ar,
+        "expires_at": None,
+        "amount_sar": _money(row.get("amount_sar")),
+    }
+
+
+async def _settle_deferred(
+    supabase: SupabaseClient,
+    row: dict,
+    state: dict,
+    updated: dict,
+    fetched: dict,
+    current: Optional[dict],
+    starts: datetime,
+) -> dict:
+    """The paid half of a sale that waits (255): everything a purchase does at
+    payment EXCEPT the grant — the card is kept for the renewals the web plan
+    will have, the receipt goes out (there IS a charge), X hears of it. The
+    grant half runs at ``starts`` (``activate_deferred_payment``). Both
+    confirmation paths (verify + webhook) arrive here; the audit row and the
+    push are written on the first only."""
+    payment_id = row["payment_id"]
+    first = row.get("status") != "paid"
+    if _is_moyasar_row(row):
+        await payment_method_service.capture_payment_method(supabase, state, fetched)
+    if first:
+        await run_db(
+            write_audit_log,
+            supabase,
+            user_id=row["user_id"],
+            action="update",
+            resource_type="payment_transaction",
+            resource_id=payment_id,
+            metadata={
+                "event": "payment_paid_deferred",
+                "plan_id": row.get("plan_id"),
+                "amount_sar": _money(row.get("amount_sar")),
+                "provider_ref": fetched.get("id"),
+                "deferred_until": starts.isoformat(),
+                "store_source": (current or {}).get("source"),
+                **({"billing_term": BILLING_TERM_YEARLY} if _is_yearly(state) else {}),
+            },
+        )
+        logger.info(
+            "payment paid, plan waits: payment=%s user=%s plan=%s starts=%s store=%s",
+            payment_id, row["user_id"], row.get("plan_id"), starts.isoformat(),
+            (current or {}).get("source"),
+        )
+    await _send_payment_receipt(supabase, updated)
+    await x_conversions_service.on_payment_paid(supabase, state)
+    if (first and subscription_service.is_store_managed(current)
+            and not (current or {}).get("renewal_cancelled_at")):
+        # Turned back on between the checkout and the payment.
+        await _warn_paying_twice(supabase, str(row["user_id"]), "settlement")
+    plans = await run_db(_fetch_plans, supabase, [row.get("plan_id")])
+    return _deferred_result(state, starts, (plans.get(row.get("plan_id")) or {}).get("name_ar"))
+
+
+async def activate_deferred_payment(
+    supabase: SupabaseClient, row: dict, *, via: str
+) -> Optional[dict]:
+    """Start ONE waiting web plan if it is due (255). Returns the grant
+    result, or None when it keeps waiting / is no longer waiting (refunded,
+    already started). Re-reads the row first: the sweep's copy can be minutes
+    old. Idempotent — grant_plan no-ops on a fulfilled row."""
+    fresh = await run_db(_get_transaction, supabase, row["payment_id"])
+    starts = _deferred_start(fresh)
+    if (not fresh or starts is None or fresh.get("status") != "paid"
+            or fresh.get("fulfilled_at") or not fresh.get("user_id")
+            or fresh.get("provider") not in OWN_PROVIDERS):
+        return None
+    current = await run_db(_fetch_subscription, supabase, str(fresh["user_id"]))
+    if _should_wait(starts, current):
+        return None
+    if subscription_service.is_store_managed(current):
+        # The date has come and the store plan runs on: its renewal was turned
+        # back on and it renewed (the user was told at UNCANCELLATION). The
+        # web plan starts anyway — the promised date wins.
+        logger.warning(
+            "deferred plan starts over a running %s plan: payment=%s user=%s",
+            (current or {}).get("source"), fresh["payment_id"], fresh["user_id"],
+        )
+    logger.info("deferred plan due: payment=%s user=%s via=%s",
+                fresh["payment_id"], fresh["user_id"], via)
+    return await _grant_paid_row(
+        supabase, fresh, fresh, fresh, fresh.get("raw_payload") or {}, activation=True
+    )
+
+
+async def activate_due_deferred_payments(
+    supabase: SupabaseClient, *, user_id: Optional[str] = None
+) -> dict:
+    """The activation job (255): start every waiting web plan that is due —
+    all users (the scheduler, every 5 minutes) or one (the store reconcile,
+    right after the app plan ends). One failure never stops the others; the
+    next run retries it. Never raises."""
+    stats = {"waiting": 0, "started": 0, "failed": 0}
+    try:
+        rows = await run_db(_waiting_rows, supabase, user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("deferred activation: waiting rows unreadable: %s", exc)
+        stats["failed"] += 1
+        return stats
+    for row in rows:
+        try:
+            result = await activate_deferred_payment(
+                supabase, row, via="store" if user_id else "sweep"
+            )
+            stats["started" if result else "waiting"] += 1
+        except Exception as exc:  # noqa: BLE001 — the money is in; the next run retries
+            stats["failed"] += 1
+            logger.exception("deferred activation failed for payment=%s: %s",
+                             row.get("payment_id"), exc)
+    if stats["started"] or stats["failed"]:
+        logger.info("deferred activation: %s", stats)
+    return stats
+
+
 async def create_checkout(
     supabase: SupabaseClient,
     user_id: str,
@@ -2783,13 +3081,14 @@ async def create_checkout(
         )
 
     subscription = await run_db(_fetch_subscription, supabase, user_id)
-    # App Store / Google Play bill the running plan (Phase 4b, B6): selling over
-    # it would bill the same user twice. Refused before anything is priced or
-    # written; a lapsed store plan no longer blocks.
-    if subscription_service.is_store_managed(subscription):
-        logger.info("checkout refused: user=%s plan is billed by %s",
-                    user_id, (subscription or {}).get("source"))
-        raise subscription_service.store_managed_error()
+    # App Store / Google Play bill the running plan (Phase 4b, B6). Since 255
+    # (owner 2026-12-19) the web sells over it ONLY once the store renewal is
+    # off, and the plan bought here then WAITS for the store plan to end
+    # (``deferred_until``): no overlap, no refund, never two bills for one
+    # period. Renewal still on → 409 SUBSCRIPTION_MANAGED_BY_STORE; a plan
+    # already waiting → 409 PAYMENT_UPCOMING_PLAN_PENDING. Both refused before
+    # anything is priced or written; a lapsed store plan no longer blocks.
+    deferred_until, subscription = await _app_to_web_start(supabase, user_id, subscription)
     current_plan_id = (subscription or {}).get("plan_id")
     plans = await run_db(_fetch_plans, supabase, [plan_id, current_plan_id])
     customer = await run_db(_fetch_customer_identity, supabase, user_id)
@@ -2895,8 +3194,11 @@ async def create_checkout(
     # running yearly term keeps its own rule below.
     new_rank, current_rank = _plan_rank(plan_id), _plan_rank(current_plan_id)
     month_to_year = yearly and not _is_yearly(subscription)
+    # 255: a plan that starts when the app plan ENDS replaces nothing that is
+    # running, so neither guard below has anything to protect.
     if (
-        active
+        deferred_until is None
+        and active
         and not month_to_year
         and new_rank is not None
         and current_rank is not None
@@ -2915,7 +3217,8 @@ async def create_checkout(
     # monthly is a change scheduled at the renewal (settings), never a second
     # term bought over the first.
     if (
-        active
+        deferred_until is None
+        and active
         and _is_yearly(subscription)
         and (subscription or {}).get("source") == "payment"
         and not (
@@ -2945,7 +3248,9 @@ async def create_checkout(
     # running term is valued on cash inside _upgrade_credit whatever the basis.
     # 243: month → year is credited on the same plan and on a lower one too.
     credit_basis = CREDIT_BASIS_CASH if (ladder or yearly or _is_yearly(subscription)) else CREDIT_BASIS_PRICE
-    credit = await run_db(
+    # 255: nothing is credited against the app plan — it runs to its end
+    # (billed and refundable by the store only) and this plan starts after it.
+    credit = Decimal("0.00") if deferred_until is not None else await run_db(
         _upgrade_credit,
         supabase,
         user_id,
@@ -3049,6 +3354,10 @@ async def create_checkout(
             }
     if credit > 0:
         payload["credit_basis"] = credit_basis
+    # 255 — only a sale made during an app plan names the column, so every
+    # other INSERT is byte-identical to the pre-255 one.
+    if deferred_until is not None:
+        payload["deferred_until"] = deferred_until.isoformat()
     # 239 — only a YEARLY row names the term columns, so a standard checkout's
     # INSERT is byte-identical to the pre-239 one (billing_term defaults to
     # 'standard', term_days NULL = the plan's duration_days). grant_plan reads
@@ -3139,6 +3448,10 @@ async def create_checkout(
                 "offer_campaign_status": campaign["status"] if campaign else None,
                 "offer_campaign_id": payload.get("offer_campaign_id")}
                if offer_slug is not None else {}),
+            # 255: present only on a sale made during an app plan.
+            **({"deferred_until": payload["deferred_until"],
+                "store_source": (subscription or {}).get("source")}
+               if deferred_until is not None else {}),
         },
     )
 
@@ -3232,6 +3545,10 @@ async def create_checkout(
         # guidelines): the PUBLIC key + which Tamara environment it belongs to.
         # Only when the box is shown at all; null = the page keeps its own text.
         "tamara_widget": tamara_client.widget_config() if tamara_offered else None,
+        # 255 — ADDITIVE. When the plan bought here starts: the end of the
+        # running App Store / Google Play plan, or null = the day it is paid.
+        # The page says «يبدأ اشتراكك في …» next to the price.
+        "starts_at": deferred_until.isoformat() if deferred_until is not None else None,
     }
 
 
@@ -3739,9 +4056,19 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # A store started billing this user after the checkout opened (Phase 4b,
     # B6): hold, never grant. A row already fulfilled is a replay of a grant
     # made before the store took over — grant_plan no-ops on it, so it passes.
+    #
+    # 255: a sale made DURING an app plan (``deferred_until`` stamped at
+    # checkout) is the exception the user chose — it waits for that plan to
+    # end instead of being held, and is granted at once if it is already due.
     if not row.get("fulfilled_at") and row.get("user_id"):
         current = await run_db(_fetch_subscription, supabase, str(row["user_id"]))
-        if subscription_service.is_store_managed(current):
+        starts = _deferred_start(row)
+        if starts is not None:
+            if _should_wait(starts, current):
+                return await _settle_deferred(
+                    supabase, row, state, updated, fetched, current, starts
+                )
+        elif subscription_service.is_store_managed(current):
             store = (current or {}).get("source")
             _warn_store_managed_at_settlement(
                 payment_id, row.get("user_id"), row.get("plan_id"), store, "paid"
@@ -3754,6 +4081,25 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
                 "credit_owed_sar": None,
                 "store_source": store,
             })
+
+    return await _grant_paid_row(supabase, row, state, updated, fetched)
+
+
+async def _grant_paid_row(
+    supabase: SupabaseClient,
+    row: dict,
+    state: dict,
+    updated: dict,
+    fetched: dict,
+    *,
+    activation: bool = False,
+) -> dict:
+    """The grant half of ``_mark_paid_and_grant``: revalidate → snapshot →
+    grant → usage reset → flags → seats → card → extra usage → audit →
+    receipt → X. ``activation`` (255) = a waiting web plan starting now: its
+    payment half (card, receipt, X) already ran at payment, so only the grant
+    half runs and the audit row says ``deferred_plan_started``."""
+    payment_id = row["payment_id"]
 
     # The money is recorded BEFORE this check and the check never unrecords it:
     # a discount that stopped being owed is a fulfilment problem, never a reason
@@ -3921,7 +4267,7 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # A Tamara row (247) has no card: the customer pays Tamara, never us, so
     # there is nothing to tokenize — and a term bought that way never renews
     # on a stored card (renewal_service refuses a term it did not fund).
-    if _is_moyasar_row(row):
+    if not activation and _is_moyasar_row(row):
         await payment_method_service.capture_payment_method(supabase, state, fetched)
 
     # ── الاستخدام الإضافي (240) — a NEW yearly subscription only ──────────
@@ -3943,10 +4289,11 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
         resource_type="payment_transaction",
         resource_id=payment_id,
         metadata={
-            "event": "payment_paid",
+            # 255: a waiting plan starting is not a second payment.
+            "event": "deferred_plan_started" if activation else "payment_paid",
             "plan_id": row.get("plan_id"),
             "amount_sar": _money(row.get("amount_sar")),
-            "provider_ref": fetched.get("id"),
+            "provider_ref": (fetched or {}).get("id") or row.get("provider_ref"),
             "prior_plan_id": prior_plan_id,
             # 239/240: present only on a yearly row, so a standard audit row is
             # byte-identical to the pre-239 one.
@@ -3965,12 +4312,15 @@ async def _mark_paid_and_grant(supabase: SupabaseClient, row: dict, fetched: dic
     # إيصال دفع — plain receipt email, NO tax language (receipt_service owns
     # the rules). Self-claiming (at-most-once across verify/webhook races) and
     # never raises — a lost email must not fail a payment.
-    await _send_payment_receipt(supabase, updated)
-
+    #
     # X Conversions API — Purchase for an X-ad signup (migration 172, X6).
     # FIRST purchase only (claim_x_first_purchase), renewals never; the send is
     # a background task and nothing here waits on X. Never raises.
-    await x_conversions_service.on_payment_paid(supabase, state)
+    #
+    # 255: both already ran when a waiting plan was paid (_settle_deferred).
+    if not activation:
+        await _send_payment_receipt(supabase, updated)
+        await x_conversions_service.on_payment_paid(supabase, state)
 
     return {
         "status": "paid",

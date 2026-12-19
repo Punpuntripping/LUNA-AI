@@ -411,6 +411,16 @@ export function SubscriptionDialog({
   const managingStore = storeManagingPlan(subscription?.managed_by);
   const storeBillingIssue =
     managingStore !== null && subscription?.store_billing_issue === true;
+  // 255 (owner 2026-12-19): a plan paid on the web during the app plan,
+  // waiting for it to end. While it waits `managed_by` still names the store;
+  // renewal back on there (`renewal_cancelled_at` null) = the user would pay
+  // twice — the server also sent a push, this says it again where they look.
+  const upcomingPlan = subscription?.upcoming_plan ?? null;
+  const upcomingStartsOn = formatTermDate(upcomingPlan?.starts_at);
+  const payingTwice =
+    managingStore !== null &&
+    upcomingPlan !== null &&
+    !subscription?.renewal_cancelled_at;
 
   // Visibility (plan §4): a paid term still running, or one already cancelled
   // but not yet ended. `cancellable` already implies a running term, so the
@@ -996,6 +1006,26 @@ export function SubscriptionDialog({
                             لإلغاء الاشتراك أو تعديله استخدم إعدادات الاشتراكات في{" "}
                             <span dir="ltr">{STORE_NAMES[managingStore]}</span>
                           </p>
+                          {upcomingPlan && (
+                            <p
+                              className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm leading-relaxed text-foreground"
+                              data-testid="subscription-upcoming-plan"
+                            >
+                              {`اشتراكك الجديد في باقة ${upcomingPlan.plan_name_ar ?? ""}${upcomingPlan.billing_term === "yearly" ? " (سنوي)" : ""} مدفوع، ويبدأ ${upcomingStartsOn ? `في ${upcomingStartsOn}` : "عند انتهاء اشتراكك الحالي"}.`}
+                            </p>
+                          )}
+                          {payingTwice && (
+                            <p
+                              className="rounded-lg border border-warning-fg/25 bg-warning px-3 py-2 text-sm leading-relaxed text-warning-fg"
+                              role="status"
+                              data-testid="subscription-paying-twice"
+                            >
+                              عاد تجديد اشتراكك في{" "}
+                              <span dir="ltr">{STORE_NAMES[managingStore]}</span>.
+                              أوقفه من إعدادات الاشتراكات في جهازك حتى لا تدفع
+                              مرتين.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>

@@ -115,6 +115,14 @@ export interface SubscriptionState {
   billing_term?: BillingTerm;
   renewal_billing_term?: BillingTerm | null;
   yearly_renewal_price_sar?: string | null;
+  /** 255, ADDITIVE: a plan paid on the web, waiting for the store plan to end.
+   *  The app never shows it (no mention of the web inside the app). */
+  upcoming_plan?: {
+    plan_id: string;
+    plan_name_ar: string | null;
+    billing_term: BillingTerm;
+    starts_at: string;
+  } | null;
 }
 
 /** Why the paywall opened (analytics + copy). `paid_feature`: a paid-only

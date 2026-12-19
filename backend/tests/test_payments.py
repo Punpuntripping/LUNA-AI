@@ -1719,7 +1719,9 @@ def test_subscription_state_of_a_user_with_no_row():
                      # 239 — additive: the running term, a scheduled term
                      # change, and what a yearly term renews at.
                      "billing_term": "standard", "renewal_billing_term": None,
-                     "yearly_renewal_price_sar": None}
+                     "yearly_renewal_price_sar": None,
+                     # 255 — additive: no web plan waiting for an app plan.
+                     "upcoming_plan": None}
 
 
 @pytest.mark.parametrize(

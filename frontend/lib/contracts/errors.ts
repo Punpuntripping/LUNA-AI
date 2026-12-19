@@ -87,6 +87,9 @@ export type ErrorCode =
   // while App Store / Google Play bills the plan. The app never sees it.
   | "SUBSCRIPTION_MANAGED_BY_STORE"
   | "APP_PURCHASES_DISABLED"
+  // 409 — a web plan bought during an app plan is already waiting to start
+  // (migration 255). One waiting plan at a time.
+  | "PAYMENT_UPCOMING_PLAN_PENDING"
   // Scheduled downgrade («تغيير الباقة» — pro_plus_tier_and_downgrade.md §4/§8), all 409
   | "SUBSCRIPTION_DOWNGRADE_INVALID" // target not lower / not renewable / not allowed
   | "SUBSCRIPTION_DOWNGRADE_PRICE_CHANGED" // `expected_price_sar` no longer matches the quote — re-read and re-confirm

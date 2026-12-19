@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   AlertTriangle,
+  CalendarClock,
   Info,
   Loader2,
   RefreshCw,
@@ -33,12 +34,15 @@ import {
   yearlyCheckoutView,
 } from "@/lib/pricing";
 import {
+  PAYMENT_UPCOMING_PLAN_PENDING,
   STORE_NAMES,
+  STORE_RENEWAL_OFF_STEPS,
   SUBSCRIPTION_MANAGED_BY_STORE,
+  formatStoreSwitchDate,
   storeManagingPlan,
 } from "@/lib/store-billing";
 import { useCheckout, useSubscriptionState } from "@/hooks/use-payments";
-import type { BillingTerm } from "@/types";
+import type { BillingTerm, UpcomingPlan } from "@/types";
 import { Button } from "@/components/ui/button";
 import { RiyalSymbol } from "@/components/icons/RiyalSymbol";
 import { PromoTermsLink } from "@/components/pricing/PromoTermsLink";
@@ -126,18 +130,52 @@ export default function PayPlanPage() {
   // asked for: do not sell it under this URL.
   const termMismatch = Boolean(requestedYearly && session && !yearlyView);
 
-  // A plan billed by the App Store / Google Play (mobile Phase 4b): this page
-  // sells nothing and shows a notice instead. Either signal is enough:
-  //   - the subscription read says `managed_by` apple / google. It runs in
-  //     parallel with the checkout, so a normal purchase never waits on it;
+  // A plan billed by the App Store / Google Play (mobile Phase 4b). Since 255
+  // (owner 2026-12-19) this page sells over it ONCE the store renewal is off:
+  // the plan bought here then waits and starts when the app plan ends
+  // (`session.starts_at`). Until then it sells nothing and shows how to turn
+  // the renewal off. Either signal is enough:
+  //   - the subscription read says `managed_by` apple / google with renewal
+  //     still on. It runs in parallel with the checkout, so a normal purchase
+  //     never waits on it;
   //   - the server refuses the checkout with `SUBSCRIPTION_MANAGED_BY_STORE`.
-  //     That guard is the authoritative one; the read mostly names the store.
-  // An older backend sends neither, and the page works as it always has.
+  //     That guard is the authoritative one (it re-reads the store live), so a
+  //     session it DID open wins over a stale read.
+  // A plan already waiting (`upcoming_plan`, or 409
+  // `PAYMENT_UPCOMING_PLAN_PENDING`) sells nothing either: one at a time.
+  // An older backend sends none of these, and the page works as it always has.
   const subscriptionRead = useSubscriptionState(Boolean(plan));
-  const managingStore = storeManagingPlan(subscriptionRead.data?.managed_by);
+  const subscriptionState = subscriptionRead.data;
+  const managingStore = storeManagingPlan(subscriptionState?.managed_by);
+  const storeRenewalOff = Boolean(subscriptionState?.renewal_cancelled_at);
+  const upcomingPlan = subscriptionState?.upcoming_plan ?? null;
   const refusedByStore =
     checkout.error?.code === SUBSCRIPTION_MANAGED_BY_STORE;
-  const storeManaged = managingStore !== null || refusedByStore;
+  const refusedUpcoming =
+    checkout.error?.code === PAYMENT_UPCOMING_PLAN_PENDING;
+  // What the read alone says before any checkout: don't open one at all.
+  const blockedBeforeCheckout =
+    (managingStore !== null && !storeRenewalOff) || upcomingPlan !== null;
+  const storeRenewalOn =
+    refusedByStore || (!session && managingStore !== null && !storeRenewalOff);
+  const hasUpcoming = refusedUpcoming || (!session && upcomingPlan !== null);
+  const storeManaged = storeRenewalOn || hasUpcoming;
+  const startsOn = formatStoreSwitchDate(session?.starts_at);
+
+  // «أوقفت التجديد» on the notice: ask the server again. Its checkout
+  // re-reads the store live, so a renewal turned off a moment ago — before
+  // the store's own notice reached us — already counts.
+  const recheckStore = () => {
+    if (!plan || term === null) return;
+    startedRef.current = true;
+    checkout.reset();
+    void subscriptionRead.refetch();
+    startCheckout({
+      planId: plan.id,
+      billingTerm: term,
+      offer: term === "yearly" ? offer : null,
+    });
+  };
 
   const startedRef = useRef(false);
   const mountedRef = useRef(false);
@@ -171,7 +209,7 @@ export default function PayPlanPage() {
   // names a store. If a fresh read clears that, this effect runs again and
   // opens the checkout then.
   useEffect(() => {
-    if (!plan || term === null || startedRef.current || managingStore) return;
+    if (!plan || term === null || startedRef.current || blockedBeforeCheckout) return;
     startedRef.current = true;
     startCheckout({
       planId: plan.id,
@@ -179,7 +217,7 @@ export default function PayPlanPage() {
       // A yearly offer only — a monthly checkout never carries one.
       offer: term === "yearly" ? offer : null,
     });
-  }, [plan, term, offer, startCheckout, managingStore]);
+  }, [plan, term, offer, startCheckout, blockedBeforeCheckout]);
 
   // Steps 2–4 — mount the form once the server has answered. Never for a
   // store-managed plan: the notice below replaces the form's mount node.
@@ -395,8 +433,9 @@ export default function PayPlanPage() {
 
   if (storeManaged) {
     // Refused by the server before the read answered: wait for the read, so
-    // the notice names the right store instead of changing its wording.
-    if (!managingStore && subscriptionRead.isPending) {
+    // the notice names the right store (or the waiting plan) instead of
+    // changing its wording.
+    if (!managingStore && !upcomingPlan && subscriptionRead.isPending) {
       return (
         <div className="flex items-center justify-center gap-3 py-16">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
@@ -404,7 +443,15 @@ export default function PayPlanPage() {
         </div>
       );
     }
-    return <StoreManagedNotice store={managingStore} />;
+    if (hasUpcoming) return <UpcomingPlanNotice upcoming={upcomingPlan} />;
+    return (
+      <StoreManagedNotice
+        store={managingStore}
+        rechecking={checkout.isPending}
+        stillOn={refusedByStore}
+        onRecheck={recheckStore}
+      />
+    );
   }
 
   // Wire format is a 2-dp string ("77.91") — Number() before comparing.
@@ -457,6 +504,25 @@ export default function PayPlanPage() {
         </h1>
         <p className="text-sm text-muted-foreground">{headerNote}</p>
       </header>
+
+      {/* 255: bought during an App Store / Google Play plan whose renewal is
+          off. Nothing is credited or refunded — the new plan simply starts
+          when the app plan ends, and the server stamped that date. */}
+      {startsOn && (
+        <div
+          className="flex items-start gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3.5"
+          data-testid="pay-starts-at"
+        >
+          <CalendarClock
+            className="mt-0.5 h-4 w-4 shrink-0 text-primary"
+            aria-hidden="true"
+          />
+          <p className="text-sm leading-relaxed text-foreground">
+            يبدأ اشتراكك الجديد في {startsOn}، عند انتهاء اشتراكك الحالي في
+            التطبيق. يبقى اشتراكك في التطبيق فعّالاً حتى ذلك اليوم.
+          </p>
+        </div>
+      )}
 
       {/* A message-only offer was asked for but not granted (ended, another
           account or plan, already used): the price below is the ordinary
@@ -816,25 +882,38 @@ export default function PayPlanPage() {
 }
 
 /**
- * Shown instead of the checkout when the App Store / Google Play bill the
- * plan. No price, no form, no pay button: the store owns every change to this
- * plan, so the only useful thing here is where to go. The layout's header
+ * Shown instead of the checkout while the App Store / Google Play bill the
+ * plan AND its renewal is still on. Since 255 (owner 2026-12-19) the way
+ * through is to turn the store renewal off: the plan bought here then starts
+ * when the app plan ends. No price, no form until then. The layout's header
  * (home link + «العودة إلى الباقات») stays as the way out.
  *
  * `store` is null only when the server refused the checkout but the
- * subscription read couldn't say which store; then both are named.
+ * subscription read couldn't say which store; then both stores' steps show.
+ * `stillOn` = the last check still found the renewal on.
  */
-function StoreManagedNotice({ store }: { store: AppStore | null }) {
+function StoreManagedNotice({
+  store,
+  rechecking,
+  stillOn,
+  onRecheck,
+}: {
+  store: AppStore | null;
+  rechecking: boolean;
+  stillOn: boolean;
+  onRecheck: () => void;
+}) {
+  const stores: AppStore[] = store ? [store] : ["apple", "google"];
   return (
     <div className="flex flex-col gap-8" data-testid="pay-page">
       <section
-        className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-card px-5 py-10 text-center"
+        className="flex flex-col items-center gap-4 rounded-2xl border border-border bg-card px-5 py-10 text-center"
         data-testid="pay-store-managed"
         data-store={store ?? "unknown"}
       >
         <Smartphone className="h-8 w-8 text-primary" aria-hidden="true" />
         <h1 className="text-lg font-semibold text-foreground">
-          اشتراكك يُدار من{" "}
+          اشتراكك الحالي من{" "}
           {store ? (
             <span dir="ltr">{STORE_NAMES[store]}</span>
           ) : (
@@ -844,9 +923,81 @@ function StoreManagedNotice({ store }: { store: AppStore | null }) {
             </>
           )}
         </h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          للتغيير أو الإلغاء استخدم إعدادات الاشتراكات في جهازك.
+        <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+          للاشتراك هنا أوقف تجديد اشتراكك في التطبيق أولاً. يبقى اشتراكك الحالي
+          فعّالاً حتى نهاية مدته، ثم يبدأ اشتراكك الجديد بعده مباشرة دون أن تدفع
+          مرتين.
         </p>
+        {stores.map((s) => (
+          <div
+            key={s}
+            className="flex w-full max-w-md flex-col gap-2 rounded-xl bg-surface-2/70 px-4 py-3 text-start"
+            data-testid={`pay-store-steps-${s}`}
+          >
+            {!store && (
+              <p className="text-xs font-semibold text-foreground">
+                <span dir="ltr">{STORE_NAMES[s]}</span>
+              </p>
+            )}
+            <ol className="flex list-decimal flex-col gap-1 ps-5 text-sm leading-relaxed text-foreground">
+              {STORE_RENEWAL_OFF_STEPS[s].map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </div>
+        ))}
+        {stillOn && !rechecking && (
+          <p
+            className="max-w-md text-xs leading-relaxed text-muted-foreground"
+            data-testid="pay-store-still-on"
+          >
+            ما زال التجديد فعّالاً لدينا. إن أوقفته للتو فانتظر دقيقة ثم حاول
+            مجدداً.
+          </p>
+        )}
+        <Button
+          onClick={onRecheck}
+          disabled={rechecking}
+          data-testid="pay-store-recheck"
+        >
+          {rechecking ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : null}
+          أوقفت التجديد — تابع الاشتراك
+        </Button>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * 255: a plan paid here during an app plan already waits to start. One at a
+ * time — the server refuses a second (409 `PAYMENT_UPCOMING_PLAN_PENDING`).
+ * `upcoming` is null when the refusal came before the read answered.
+ */
+function UpcomingPlanNotice({ upcoming }: { upcoming: UpcomingPlan | null }) {
+  const startsOn = formatStoreSwitchDate(upcoming?.starts_at);
+  return (
+    <div className="flex flex-col gap-8" data-testid="pay-page">
+      <section
+        className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-card px-5 py-10 text-center"
+        data-testid="pay-upcoming-plan"
+      >
+        <CalendarClock className="h-8 w-8 text-primary" aria-hidden="true" />
+        <h1 className="text-lg font-semibold text-foreground">
+          لديك اشتراك يبدأ قريباً
+        </h1>
+        <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+          {upcoming?.plan_name_ar && startsOn
+            ? `اشتراكك في باقة ${upcoming.plan_name_ar}${upcoming.billing_term === "yearly" ? " (سنوي)" : ""} مدفوع، ويبدأ في ${startsOn} عند انتهاء اشتراكك الحالي في التطبيق.`
+            : "لديك اشتراك مدفوع يبدأ عند انتهاء اشتراكك الحالي في التطبيق."}
+        </p>
+        <Link
+          href="/chat"
+          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+        >
+          العودة إلى ريحان
+        </Link>
       </section>
     </div>
   );

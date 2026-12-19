@@ -2,12 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CheckCircle2, Clock, Loader2 } from "lucide-react";
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
+  Loader2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useVerifyPayment, useVerifyTamara } from "@/hooks/use-payments";
 import { useAuthStore } from "@/stores/auth-store";
 import { useIntroOfferStore } from "@/stores/intro-offer-store";
 import type { PaymentVerifyResponse } from "@/types";
+import { formatStoreSwitchDate } from "@/lib/store-billing";
 
 /**
  * Delays between `/verify` attempts, in ms. The first is immediate; the rest
@@ -28,6 +35,9 @@ type Phase =
   | "restoring"
   | "verifying"
   | "paid"
+  /** 255: paid, and the plan waits for the App Store / Google Play plan to
+   *  end — it starts on `result.starts_at`. Terminal, not "processing". */
+  | "scheduled"
   /** Still not terminal after the poll — the webhook will finish it. */
   | "processing"
   | "failed"
@@ -160,6 +170,13 @@ export default function PayCallbackPage() {
           // the user can disprove by opening the app. Keep polling — a later
           // verify retries the grant; if the poll runs out, "processing" is
           // the honest state and the webhook finishes the job.
+          // 255: paid, and the plan deliberately WAITS for the app plan to
+          // end — `granted:false` by design, so it is answered before the
+          // check below instead of polling for a grant that comes later.
+          if (res.status === "paid" && res.deferred) {
+            setPhase("scheduled");
+            return;
+          }
           if (res.status === "paid" && res.granted !== false) {
             setPhase("paid");
             // Any purchase ends intro-offer eligibility (it is only for users
@@ -275,6 +292,34 @@ export default function PayCallbackPage() {
           </Link>
           {/* No refund copy on the success screen (owner, 2026-08-04) — it
               reads as an invitation. It lives at the refund action only. */}
+        </>
+      )}
+
+      {phase === "scheduled" && (
+        <>
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success">
+            <CalendarClock className="h-7 w-7 text-success-fg" />
+          </div>
+          <div className="flex flex-col gap-2">
+            <h1
+              className="text-xl font-bold text-foreground"
+              data-testid="pay-scheduled-title"
+            >
+              تم الدفع
+            </h1>
+            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+              {(() => {
+                const name = result?.plan_name_ar ? `باقة ${result.plan_name_ar}` : "اشتراكك الجديد";
+                const on = formatStoreSwitchDate(result?.starts_at);
+                return on
+                  ? `يبدأ ${name} في ${on} عند انتهاء اشتراكك الحالي في التطبيق، ويبقى اشتراكك الحالي فعّالاً حتى ذلك اليوم.`
+                  : `يبدأ ${name} عند انتهاء اشتراكك الحالي في التطبيق، ويبقى اشتراكك الحالي فعّالاً حتى ذلك اليوم.`;
+              })()}
+            </p>
+          </div>
+          <Link href="/chat">
+            <Button data-testid="pay-scheduled-cta">العودة إلى ريحان</Button>
+          </Link>
         </>
       )}
 
