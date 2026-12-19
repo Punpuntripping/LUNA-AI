@@ -243,7 +243,7 @@ export function SourcesSection({
                 </Link>
               ) : (
                 <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span className="text-xs text-muted-foreground">في المكتبة:</span>
+                  <span className="w-full text-xs text-muted-foreground">تصفّحها في المكتبة:</span>
                   {source.links.map((l) => (
                     <Link
                       key={l.href}
