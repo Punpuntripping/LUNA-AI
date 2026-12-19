@@ -602,6 +602,33 @@ MODEL_REGISTRY: Dict[str, ModelConfig] = {
         output_price=0.224,
         cached_input_price=0.0028,
     ),
+    # The same models the Wafer/Baseten/Alibaba cells serve, pinned by version so
+    # a retry on OpenRouter never lands on another revision (LLM_CHAIN_V2,
+    # agent_models.MODEL_CHAINS). Probed 2026-12-18/19: both answer with
+    # max_tokens=60000; the smallest V4.1 endpoint allows 65,536 output tokens.
+    # Prices: openrouter.ai/api/v1/models (lowest endpoint), 2026-12-19.
+    "or-deepseek-v4.1-flash-1017": ModelConfig(
+        model_id="deepseek/deepseek-v4.1-flash-1017",
+        provider="openrouter",
+        display_name="DeepSeek V4.1 Flash 1017 (OpenRouter)",
+        supports_vision=False,
+        max_tokens=65536,
+        context_length=1048576,
+        input_price=0.10,
+        output_price=0.40,
+        cached_input_price=0.002,
+    ),
+    "or-deepseek-v4-flash-0731": ModelConfig(
+        model_id="deepseek/deepseek-v4-flash-0731",
+        provider="openrouter",
+        display_name="DeepSeek V4 Flash 0731 (OpenRouter)",
+        supports_vision=False,
+        max_tokens=65536,
+        context_length=1048576,
+        input_price=0.06,
+        output_price=0.18,
+        cached_input_price=0.015,
+    ),
     "or-mimo-v2-pro": ModelConfig(
         model_id="xiaomi/mimo-v2-pro",
         provider="openrouter",
@@ -759,6 +786,22 @@ MODEL_REGISTRY: Dict[str, ModelConfig] = {
         input_price=0.14,
         output_price=0.28,
         cached_input_price=0.0028,
+    ),
+
+    # DeepSeek V4.1 Flash 1017 on Alibaba (global workspace) — the LAST cell of
+    # the V4.1 chain under LLM_CHAIN_V2 (agent_models.MODEL_CHAINS). The live key
+    # accepted it on 2026-12-18 (max_tokens=60000). Alibaba does not validate the
+    # output cap. Priced at the busy-hour rate (idle is half), migration 256.
+    "alibaba-deepseek-v4.1-flash-1017": ModelConfig(
+        model_id="deepseek-v4.1-flash-1017",
+        provider="alibaba",
+        display_name="DeepSeek V4.1 Flash 1017 (Alibaba)",
+        supports_vision=False,
+        max_tokens=65536,
+        context_length=1048576,
+        input_price=0.30,
+        output_price=1.20,
+        cached_input_price=0.006,
     ),
 
     # Baseten-served DeepSeek V4 Flash 0731 — the HEAD of every flash slot

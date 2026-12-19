@@ -625,6 +625,17 @@ class Settings(BaseSettings):
     # helpers that are critical for it. Env var name == field name.
     HELPER_FRAME_ENABLED: bool = False
 
+    # ── Retry chain v2 — .claude/plans/llm_retry_same_model_next_provider.md ─
+    # On: a retry keeps the SAME model and moves to the next provider
+    # (Wafer → Baseten → OpenRouter → Alibaba); a reply cut off at the token
+    # limit or empty moves on too, not just an HTTP error; the SDK no longer
+    # re-sends to the provider that just failed; rejected replies land in
+    # llm_calls as outcome 'rejected' at $0. Off: today's chains. Read when a
+    # chain is built (agents are built at import), so flipping it needs a
+    # restart. The rerankers keep their own chain either way (owner, D2).
+    # Env var name == field name.
+    LLM_CHAIN_V2: bool = False
+
     # ── البحث أولاً — agents/utils/search_first.py ──────────────────────────
     # Until a user owns their first search report or draft, a request to draft,
     # review or edit a legal document goes to deep_search instead of the writer

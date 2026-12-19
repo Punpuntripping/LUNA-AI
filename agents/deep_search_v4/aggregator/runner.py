@@ -34,6 +34,15 @@ import re
 import time
 from typing import Any
 
+from pydantic_ai import capture_run_messages
+from pydantic_ai.usage import RunUsage
+
+from agents.utils.agent_models import (
+    fired_model,
+    plan_agent_retry,
+    record_failed_run,
+    slot_on_chain_v2,
+)
 from shared.library.supersession import responder_line
 
 from .agent import create_aggregator_agent, create_dcr_agents
@@ -478,18 +487,39 @@ async def _attempt_single_shot(
     prompt_key: str,
     *,
     completion: bool = False,
+    model: Any = None,
+    messages: list | None = None,
 ) -> tuple[AggregatorLLMOutput, str, str, Any]:
     """One LLM attempt. Raises on failure — the caller decides how to degrade.
 
     Returns ``(llm_output, model_name, raw_text, agent_run_result)``.
+
+    ``model``: run on this chain instead of the agent's own (a retry that
+    starts after the provider that failed, LLM_CHAIN_V2). ``messages``: filled
+    with the run's messages, also when it raises, so the caller can tell which
+    provider the failed attempt ended on. Under LLM_CHAIN_V2 the returned
+    model name is the registry key of the cell that answered, not the label.
     """
     agent = create_aggregator_agent(
         prompt_key=prompt_key, model_name=model_name, file_refs=deps.file_refs,
     )
     _log_prompt(deps, prompt_key, user_message, stage_key, completion=completion)
-    with _completion_instructions(agent, prompt_key, deps, completion):
-        result = await agent.run(user_message)
+    run_kwargs = {"model": model} if model is not None else {}
+    spent = RunUsage()
+    with _completion_instructions(agent, prompt_key, deps, completion), \
+            capture_run_messages() as captured:
+        try:
+            result = await agent.run(user_message, usage=spent, **run_kwargs)
+        except Exception:
+            # LLM_CHAIN_V2: the finished requests of a failed attempt, at $0.
+            record_failed_run("deep_search.aggregator", "aggregator", spent, captured)
+            raise
+        finally:
+            if messages is not None:
+                messages.extend(captured)
     _accrue_agg_usage(deps, result)
+    if slot_on_chain_v2("aggregator"):
+        model_name = fired_model(result.all_messages()) or model_name
     return result.output, model_name, _stringify_result(result), result
 
 
@@ -530,21 +560,32 @@ async def _run_single_shot(
     ``completion`` carries the completion rules onto both attempts: the user
     message still holds ``<prior_reports>``, whichever prompt reads it.
     """
+    messages: list = []
     try:
         output, model, raw, result = await _attempt_single_shot(
             deps, user_message, stage_key, model_name, prompt_key,
-            completion=completion,
+            completion=completion, messages=messages,
         )
         return output, model, {stage_key: raw}, result
     except Exception as exc:  # noqa: BLE001
         logger.error("aggregator: %s LLM call failed: %s", stage_key, exc)
         raw_logs = {stage_key: f"ERROR: {exc!r}"}
 
-        if allow_fallback:
+        # LLM_CHAIN_V2: the retry starts after the provider the failed attempt
+        # ended on (same model), and is skipped when none is left. Off: as before.
+        retry = plan_agent_retry("aggregator", exc, messages) if allow_fallback else None
+        if retry is not None and not retry.retry:
+            logger.warning(
+                "aggregator: no retry of %s after %s: no provider left after %s",
+                stage_key, exc.__class__.__name__, retry.failed,
+            )
+        if retry is not None and retry.retry:
             fb_stage = f"{stage_key}_fallback"
             logger.warning(
                 "aggregator: retrying %s on prompt_1 / %s after %s",
-                stage_key, deps.fallback_model, exc.__class__.__name__,
+                stage_key,
+                f"after {retry.failed}" if retry.model is not None else deps.fallback_model,
+                exc.__class__.__name__,
             )
             _emit(deps, {
                 "event": "single_shot_fallback",
@@ -555,7 +596,7 @@ async def _run_single_shot(
                 output, model, raw, _ = await _attempt_single_shot(
                     deps, user_message, fb_stage,
                     deps.fallback_model, "prompt_1",
-                    completion=completion,
+                    completion=completion, model=retry.model,
                 )
                 raw_logs[fb_stage] = raw
                 return output, model, raw_logs, None

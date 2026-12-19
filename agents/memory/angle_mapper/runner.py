@@ -125,8 +125,11 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
+from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage
+
+from agents.utils.agent_models import plan_agent_retry
 
 from agents.memory.attachment_segmenter.bundles import (
     corrupted_message_attachment,
@@ -285,9 +288,11 @@ async def _call(
     cost = 0.0
     failures: list[str] = []
     error = ""
+    retry_chain = None  # LLM_CHAIN_V2: a retry's chain starts after the provider that failed
     for attempt in range(1, attempts + 1):
         agent = create_angle_mapper(instructions)
         spent = RunUsage()
+        run_kwargs = {"model": retry_chain} if retry_chain is not None else {}
         with track_stage(
             "angle_mapper",
             conversation_id=deps.conversation_id,
@@ -300,16 +305,18 @@ async def _call(
             attempt=attempt,
         ) as span:
             try:
-                result = await asyncio.wait_for(
-                    agent.run(
-                        message,
-                        deps=deps,
-                        message_history=history,
-                        usage_limits=ANGLE_MAPPER_LIMITS,
-                        usage=spent,
-                    ),
-                    timeout=CALL_TIMEOUT_S,
-                )
+                with capture_run_messages() as messages:
+                    result = await asyncio.wait_for(
+                        agent.run(
+                            message,
+                            deps=deps,
+                            message_history=history,
+                            usage_limits=ANGLE_MAPPER_LIMITS,
+                            usage=spent,
+                            **run_kwargs,
+                        ),
+                        timeout=CALL_TIMEOUT_S,
+                    )
             except asyncio.CancelledError:
                 _record(span, SimpleNamespace(usage=lambda: spent))
                 raise
@@ -326,6 +333,13 @@ async def _call(
                     "angle_mapper: %s call failed message=%s attempt=%d (%s)",
                     deps.call, deps.message_id or deps.item_id, attempt, error,
                 )
+                retry = plan_agent_retry("angle_mapper", exc, messages, used=retry_chain)
+                if not retry.retry:
+                    logger.warning(
+                        "angle_mapper: no retry: no provider left after %s", retry.failed,
+                    )
+                    break
+                retry_chain = retry.model
                 continue
             _record(span, result)
             price, model = _priced(result)

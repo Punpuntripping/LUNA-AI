@@ -28,10 +28,13 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Literal, Union
 
+from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models.fallback import FallbackModel
 
 from agents.model_registry import create_model, get_model_config, registry_key_for
 from shared import pricing
+from shared.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +139,224 @@ def resolve_chain(policy: ModelPolicy) -> list[str]:
     ]
 
 
+# ── Retry chain v2 (LLM_CHAIN_V2) ────────────────────────────────────────────
+# Owner rule, 2026-12-18: a retry never changes model. It walks the SAME model
+# across providers, Wafer → Baseten → OpenRouter → Alibaba, and a reply cut off
+# at the token limit or empty moves on like an HTTP error does. Plan:
+# .claude/plans/llm_retry_same_model_next_provider.md (§1, §2, §4, §7).
+#
+#: One chain per MODEL, in the owner's provider order. Every cell of a chain
+#: serves the same weights.
+MODEL_CHAINS: dict[str, tuple[str, ...]] = {
+    # All four hosts serve V4.1 Flash 1017 and accept max_tokens=60000 (probed
+    # 2026-12-18; OpenRouter and Alibaba answered again on 12-19).
+    "deepseek-v4.1-flash-1017": (
+        "wafer-deepseek-v4.1-flash-1017",
+        "baseten-deepseek-v4.1-flash-1017",
+        "or-deepseek-v4.1-flash-1017",
+        "alibaba-deepseek-v4.1-flash-1017",
+    ),
+    # No Wafer cell: Wafer lists only "DeepSeek-V4-Flash-0731-Fast", a different
+    # serving of 0731 that was never tested here.
+    "deepseek-v4-flash-0731": (
+        "baseten-deepseek-v4-flash-0731",
+        "or-deepseek-v4-flash-0731",
+        "deepseek-v4-flash",  # Alibaba, model id deepseek-v4-flash-0731
+    ),
+}
+_MODEL_OF_KEY: dict[str, str] = {
+    key: model for model, keys in MODEL_CHAINS.items() for key in keys
+}
+
+
+def chain_v2_enabled() -> bool:
+    """``LLM_CHAIN_V2`` (shared/config.py). Off: every chain is built as before."""
+    try:
+        return bool(get_settings().LLM_CHAIN_V2)
+    except Exception:
+        return False
+
+
+def chain_model_of(key: str) -> str | None:
+    """The MODEL_CHAINS model a registry key serves, or None (a Qwen key etc.)."""
+    return _MODEL_OF_KEY.get(key)
+
+
+def resolve_chain_v2(policy: ModelPolicy) -> list[str]:
+    """A policy's chain under LLM_CHAIN_V2: its head, then the SAME model on the
+    other providers in MODEL_CHAINS order.
+
+    The head stays where the policy puts it, so a slot that heads on Baseten
+    (``_BASETEN_V41_*``, see the note there) keeps Baseten first and Wafer
+    second. A head that is in no MODEL_CHAINS chain (the Qwen rerankers,
+    ``form_drafter``) keeps today's chain: the rerankers keep their own chain by
+    owner decision (D2, 2026-12-18).
+    """
+    head = policy.head or TIERS[policy.tier][policy.primary][policy.provider]
+    model = _MODEL_OF_KEY.get(head)
+    if model is None:
+        return resolve_chain(policy)
+    return [head] + [key for key in MODEL_CHAINS[model] if key != head]
+
+
+#: Provider-URL fragment → model_registry provider name. pydantic-ai names every
+#: OpenAI-compatible host "openai", so the URL is what tells them apart.
+_HOST_OF_URL: tuple[tuple[str, str], ...] = (
+    ("wafer", "wafer"),
+    ("baseten", "baseten"),
+    ("openrouter", "openrouter"),
+    ("dashscope", "alibaba"),
+    ("aliyuncs", "alibaba"),
+)
+
+
+def host_of_response(response: ModelResponse) -> str | None:
+    """The registry provider (wafer/baseten/openrouter/alibaba) that served a
+    reply, read from its ``provider_url``; None when unknown."""
+    url = (getattr(response, "provider_url", None) or "").lower()
+    for fragment, host in _HOST_OF_URL:
+        if fragment in url:
+            return host
+    name = (getattr(response, "provider_name", None) or "").lower()
+    return "openrouter" if name == "openrouter" else None
+
+
+def key_of_response(response: ModelResponse) -> str | None:
+    """The registry key of the cell that served a reply: the echoed model name
+    resolved on the serving host. Falls back to the echo itself."""
+    name = getattr(response, "model_name", None)
+    if not name:
+        return None
+    return registry_key_for(name, provider=host_of_response(response)) or name
+
+
+def _rejection_reason(response: ModelResponse) -> str | None:
+    """Why a reply must go to the next provider, or None to accept it.
+
+    A reply cut at the token limit is never usable: with no text it raises
+    "Model token limit exceeded" (the 2026-12-18 incident), with text it is a
+    truncated answer or a broken tool call. An empty reply (no text, no tool
+    call — e.g. thinking only) would make pydantic-ai re-prompt, and that
+    re-prompt starts back at the first cell. Both move on instead.
+    """
+    if response.finish_reason in ("length", "content_filter", "error"):
+        return str(response.finish_reason)
+    if not response.tool_calls and not (response.text or "").strip():
+        return "empty"
+    return None
+
+
+def _record_rejected(slot: str | None, response: ModelResponse, reason: str) -> None:
+    """Log a rejected reply and put it in the ledger (llm_calls) at $0.
+
+    The provider billed us for it, so its tokens belong in the ledger (plan §7).
+    The quota reads ``cost_usd``, so the row costs the user nothing;
+    scripts/model_consumption.py re-prices it from the tokens. ``agent_family``
+    stays NULL so no per-family count (count_user_deep_searches) sees it.
+    Never raises.
+    """
+    try:
+        usage = response.usage
+        tokens_out = int(getattr(usage, "output_tokens", 0) or 0)
+        logger.warning(
+            "agent_models: %s: %s on %s rejected (%s, %d output tokens) → next provider",
+            slot or "?", response.model_name, host_of_response(response) or "?", reason, tokens_out,
+        )
+        from agents.utils.usage_sink import record_call
+
+        details = getattr(usage, "details", None) or {}
+        record_call(
+            agent=slot or "unknown",
+            model=key_of_response(response),
+            subtype=f"fallback_rejected:{reason}",
+            tokens_in=int(getattr(usage, "input_tokens", 0) or 0),
+            tokens_out=tokens_out,
+            tokens_reasoning=int(details.get("reasoning_tokens", 0) or 0),
+            tokens_cached=int(getattr(usage, "cache_read_tokens", 0) or 0),
+            cost_usd=0.0,
+            outcome="rejected",
+        )
+    except Exception:
+        logger.debug("agent_models: recording a rejected reply failed", exc_info=True)
+
+
+def record_failed_run(
+    stage: str,
+    slot: str | None,
+    usage: object | None,
+    messages: list | None = None,
+) -> None:
+    """Put a run that RAISED in the ledger at $0 (plan §7): its finished requests
+    were billed by the provider, but no row was ever written for them.
+
+    LLM_CHAIN_V2 only, and only for a slot on a v2 chain: off, failed runs stay
+    out of the ledger as before. ``usage`` is the ``RunUsage`` the caller passed
+    into ``agent.run(usage=...)``. ``messages`` (a capture_run_messages list)
+    names the model that served the last reply; without it the slot's head is
+    used. ``cost_usd`` stays 0 so the user is never charged for a failure;
+    scripts/model_consumption.py re-prices it from the tokens. Never raises.
+    """
+    try:
+        if not slot or not slot_on_chain_v2(slot) or usage is None:
+            return
+        tokens_in = int(getattr(usage, "input_tokens", 0) or 0)
+        tokens_out = int(getattr(usage, "output_tokens", 0) or 0)
+        if not tokens_in and not tokens_out:
+            return
+        from agents.utils.usage_sink import record_call
+
+        details = getattr(usage, "details", None) or {}
+        record_call(
+            agent=stage,
+            model=fired_model(messages) or primary_model_of_slot(slot),
+            subtype="failed_run",
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            tokens_reasoning=int(details.get("reasoning_tokens", 0) or 0),
+            tokens_cached=int(getattr(usage, "cache_read_tokens", 0) or 0),
+            requests=int(getattr(usage, "requests", 0) or 0) or 1,
+            cost_usd=0.0,
+            outcome="error",
+        )
+    except Exception:
+        logger.debug("agent_models: recording a failed run failed", exc_info=True)
+
+
+def _reply_check(slot: str | None):
+    """A FallbackModel response handler for ``slot``: True sends the reply to
+    the next cell. pydantic-ai recognises a response handler by its first
+    parameter's annotation, which must resolve to exactly ``ModelResponse``."""
+
+    def reject_cut_or_empty(response: ModelResponse) -> bool:
+        reason = _rejection_reason(response)
+        if reason is None:
+            return False
+        _record_rejected(slot, response, reason)
+        return True
+
+    return reject_cut_or_empty
+
+
+def _cell_settings_v2(key: str, reasoning: Reasoning) -> dict | None:
+    """A v2 chain cell's settings: :func:`_cell_settings`, plus two things the
+    new OpenRouter/Alibaba cells need to behave like the Wafer/Baseten head.
+
+    * Thinking on at every level. Wafer and Baseten think at "default" too
+      (see _reasoning_settings); OpenRouter only thinks when asked.
+    * OpenRouter ``provider.require_parameters``: route only to endpoints that
+      honour every parameter sent (the 60k cap above all).
+    """
+    settings = _cell_settings(key, reasoning)
+    if get_model_config(key).provider != "openrouter":
+        return settings
+    settings = dict(settings or {})
+    extra = dict(settings.get("extra_body") or {})
+    extra.setdefault("reasoning", {"enabled": True})
+    extra["provider"] = {"require_parameters": True}
+    settings["extra_body"] = extra
+    return settings
+
+
 # Qwen-family thinking ceiling applied when reasoning="max". Qwen (and Kimi) are
 # the only DashScope families that honor ``thinking_budget``, and it is a CEILING
 # (max tokens the model MAY spend thinking), never a floor — no provider exposes
@@ -238,31 +459,78 @@ def _cell_settings(key: str, reasoning: Reasoning) -> dict | None:
     return settings
 
 
-def build_fallback_model(policy: ModelPolicy) -> FallbackModel:
+def build_fallback_model(
+    policy: ModelPolicy,
+    *,
+    slot: str | None = None,
+    after: str | None = None,
+) -> FallbackModel:
     """Build a Pydantic AI ``FallbackModel`` for a policy's 4-step chain.
 
     When ``policy.reasoning == "max"`` each cell is created with provider-specific
     reasoning settings baked on (see :func:`_reasoning_settings`); pydantic_ai
     merges those per-cell defaults under any agent/run-level ``model_settings``.
+
+    Under LLM_CHAIN_V2, a policy whose head is in MODEL_CHAINS gets the v2 chain
+    (:func:`resolve_chain_v2`), moves on from a cut-off or empty reply
+    (:func:`_reply_check`, rejected replies go to the ledger under ``slot``) and
+    makes ONE request per cell: the SDK's own retries (2 by default) would send
+    the request to the provider that just failed again. ``after`` (a registry
+    provider name, v2 only) drops every cell up to and including that
+    provider's, for an agent-level retry; see :func:`get_agent_model_after`.
     """
+    v2 = chain_v2_enabled() and chain_model_of(
+        policy.head or TIERS[policy.tier][policy.primary][policy.provider]
+    ) is not None
+    keys = resolve_chain_v2(policy) if v2 else resolve_chain(policy)
+    if v2 and after:
+        hosts = [get_model_config(key).provider for key in keys]
+        keys = keys[hosts.index(after) + 1:] if after in hosts else keys
+        if not keys:
+            raise NoProviderLeft(f"{slot or policy}: no provider after {after}")
     models = []
-    for key in resolve_chain(policy):
+    for key in keys:
+        settings = (_cell_settings_v2 if v2 else _cell_settings)(key, policy.reasoning)
         try:
-            models.append(
-                create_model(key, model_settings=_cell_settings(key, policy.reasoning))
-            )
+            model = create_model(key, model_settings=settings)
         except ValueError:
             # Missing API key for an optional provider (e.g. BASETEN_API_KEY or
             # WAFER_API_KEY unset) — drop that cell, the rest of the chain serves.
             provider = get_model_config(key).provider
-            if provider not in _OPTIONAL_PROVIDERS:
+            if provider not in (_OPTIONAL_PROVIDERS_V2 if v2 else _OPTIONAL_PROVIDERS):
                 raise
             logger.warning("agent_models: skipping %s (%s API key unset)", key, provider)
-    return FallbackModel(models[0], *models[1:])
+            continue
+        if v2:
+            _no_sdk_retries(model)
+        models.append(model)
+    if not models:
+        raise NoProviderLeft(f"{slot or policy}: every provider's API key is unset")
+    if not v2:
+        return FallbackModel(models[0], *models[1:])
+    return FallbackModel(
+        models[0], *models[1:], fallback_on=[ModelAPIError, _reply_check(slot)]
+    )
+
+
+class NoProviderLeft(RuntimeError):
+    """Raised when a v2 chain has no cell left to try (see ``after``)."""
+
+
+def _no_sdk_retries(model: object) -> None:
+    """One request per cell: the OpenAI SDK retries a 429/5xx/timeout twice on
+    the SAME host before FallbackModel ever sees the error. ``max_retries`` is
+    read per request, so setting it on the cell's client is enough."""
+    client = getattr(model, "client", None)
+    if client is not None and hasattr(client, "max_retries"):
+        client.max_retries = 0
 
 
 #: Hosts whose cells are skipped (not fatal) when their API key is unset.
 _OPTIONAL_PROVIDERS = ("baseten", "wafer")
+#: v2: OpenRouter and Alibaba too — a missing key drops that cell, the chain
+#: still serves from the rest.
+_OPTIONAL_PROVIDERS_V2 = ("baseten", "wafer", "openrouter", "alibaba")
 
 
 # slot -> policy -- THE per-agent control surface. Edit tiers/providers here.
@@ -595,7 +863,114 @@ def get_agent_model(
                 f"tier '{base.tier}' - agents are locked to their tier."
             )
         policy = override
-    return build_fallback_model(policy)
+    return build_fallback_model(policy, slot=slot)
+
+
+def get_agent_model_after(slot: str, failed: str | None) -> FallbackModel | None:
+    """The slot's chain for an AGENT-LEVEL retry: it starts after ``failed``
+    (the registry provider of the reply the failed attempt ended on, from
+    :func:`last_host`), so the retry never goes back to that provider.
+
+    Returns None when no provider is left: the caller degrades instead of
+    retrying. Off LLM_CHAIN_V2, or for a slot outside MODEL_CHAINS (the
+    rerankers), or with ``failed`` unknown, this is today's chain from the top.
+    """
+    base = AGENT_MODELS[slot]
+    if isinstance(base, FallbackModel):
+        return base
+    try:
+        return build_fallback_model(base, slot=slot, after=failed)
+    except NoProviderLeft:
+        return None
+
+
+@dataclass(frozen=True)
+class AgentRetry:
+    """What an agent-level retry does after a failed attempt (plan §5).
+
+    ``retry`` False: no provider is left to try, degrade instead. ``model``:
+    run the retry on this chain (``agent.run(model=...)``); None keeps the
+    agent's own model, today's behaviour. ``failed``: the provider the failed
+    attempt ended on, for the log line.
+    """
+
+    retry: bool
+    model: FallbackModel | None = None
+    failed: str | None = None
+
+
+def slot_on_chain_v2(slot: str) -> bool:
+    """True when LLM_CHAIN_V2 is on and ``slot``'s head is in MODEL_CHAINS."""
+    base = AGENT_MODELS.get(slot)
+    if not chain_v2_enabled() or not isinstance(base, ModelPolicy):
+        return False
+    return chain_model_of(base.head or TIERS[base.tier][base.primary][base.provider]) is not None
+
+
+def plan_agent_retry(
+    slot: str,
+    exc: BaseException,
+    messages: list | None,
+    used: FallbackModel | None = None,
+) -> AgentRetry:
+    """Decide an agent-level retry of ``slot`` after ``exc``.
+
+    ``messages`` is the failed attempt's ``capture_run_messages()`` list;
+    ``used`` the chain that attempt ran on when it was not the slot's own (an
+    earlier retry). Off LLM_CHAIN_V2 (or for a slot outside MODEL_CHAINS): retry
+    as today. On: a FallbackExceptionGroup means every provider already failed
+    this request, so nothing is left; otherwise retry on the chain after the
+    provider that served the last reply. With no reply at all (a timeout on
+    the first request), that is the head of the chain the attempt ran on.
+    """
+    if not slot_on_chain_v2(slot):
+        return AgentRetry(retry=True)
+    if isinstance(exc, FallbackExceptionGroup):
+        return AgentRetry(retry=False, failed="every provider")
+    failed = last_host(messages)
+    if failed is None and used is not None and used.models:
+        failed = _host_of_cell(used.models[0])
+    if failed is None:
+        failed = last_host(None, slot)
+    model = get_agent_model_after(slot, failed)
+    return AgentRetry(retry=model is not None, model=model, failed=failed)
+
+
+def _host_of_cell(cell: object) -> str | None:
+    """The registry provider a chain cell calls, from its base URL."""
+    url = str(getattr(cell, "base_url", "") or "").lower()
+    for fragment, host in _HOST_OF_URL:
+        if fragment in url:
+            return host
+    return None
+
+
+def fired_model(messages: list | None) -> str | None:
+    """Registry key of the cell that served the last reply in ``messages``
+    (``result.all_messages()``), for truthful labels (plan §6)."""
+    for message in reversed(messages or []):
+        if isinstance(message, ModelResponse):
+            return key_of_response(message)
+    return None
+
+
+def last_host(messages: list | None, slot: str | None = None) -> str | None:
+    """The provider that served the last reply in a run's messages (pass
+    ``capture_run_messages()``'s list, which survives an exception).
+
+    With no reply at all (the first request stalled into a timeout), and a
+    ``slot`` given, the slot's head provider: the request that never came back
+    was on it.
+    """
+    for message in reversed(messages or []):
+        if isinstance(message, ModelResponse):
+            return host_of_response(message)
+    if slot is None:
+        return None
+    try:
+        return get_model_config(primary_model_of_slot(slot)).provider
+    except Exception:
+        return None
 
 
 # =============================================================================

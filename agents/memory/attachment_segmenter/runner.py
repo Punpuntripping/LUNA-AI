@@ -37,8 +37,10 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
+from pydantic_ai import capture_run_messages
 from pydantic_ai.usage import RunUsage
 
+from agents.utils.agent_models import plan_agent_retry
 from agents.utils.segmenter_flags import segmenter_enabled
 from agents.utils.tracking import track_stage
 from agents.utils.usage_sink import collect_llm_calls, in_scope
@@ -288,9 +290,11 @@ def _outcome(span: Any, outcome: str) -> None:
 async def _call(plan: _CallPlan, paragraphs: Sequence[Paragraph], deps: SegmenterDeps) -> _CallOutcome:
     total = RunUsage()
     failure = ""
+    retry_chain = None  # LLM_CHAIN_V2: a re-attempt's chain starts after the provider that failed
     for attempt in range(1, MAX_ATTEMPTS + 1):
         agent = create_attachment_segmenter(plan.instructions)
         spent = RunUsage()
+        run_kwargs = {"model": retry_chain} if retry_chain is not None else {}
         with track_stage(
             "attachment_segmenter.run",
             conversation_id=deps.conversation_id,
@@ -301,10 +305,14 @@ async def _call(plan: _CallPlan, paragraphs: Sequence[Paragraph], deps: Segmente
             attempt=attempt,
         ) as span:
             try:
-                result = await asyncio.wait_for(
-                    agent.run(plan.message, deps=deps, usage_limits=SEGMENTER_LIMITS, usage=spent),
-                    timeout=CALL_TIMEOUT_S,
-                )
+                with capture_run_messages() as messages:
+                    result = await asyncio.wait_for(
+                        agent.run(
+                            plan.message, deps=deps, usage_limits=SEGMENTER_LIMITS, usage=spent,
+                            **run_kwargs,
+                        ),
+                        timeout=CALL_TIMEOUT_S,
+                    )
             except asyncio.CancelledError:
                 _record(span, SimpleNamespace(usage=lambda: spent))
                 raise
@@ -318,6 +326,10 @@ async def _call(plan: _CallPlan, paragraphs: Sequence[Paragraph], deps: Segmente
                     "attachment_segmenter: call failed item=%s part=%s attempt=%d (%s)",
                     deps.item_id, plan.part, attempt, type(exc).__name__,
                 )
+                retry = plan_agent_retry(MODEL_SLOT, exc, messages, used=retry_chain)
+                if not retry.retry:
+                    break
+                retry_chain = retry.model
                 continue
             _record(span, result)
             total.incr(spent)
@@ -330,6 +342,10 @@ async def _call(plan: _CallPlan, paragraphs: Sequence[Paragraph], deps: Segmente
                     "attachment_segmenter: invalid map item=%s part=%s attempt=%d (%s)",
                     deps.item_id, plan.part, attempt, exc,
                 )
+                retry = plan_agent_retry(MODEL_SLOT, exc, result.all_messages(), used=retry_chain)
+                if not retry.retry:
+                    break
+                retry_chain = retry.model
                 continue
             _set(span, **{f"repair.{k}": v for k, v in stats.as_dict().items()})
             return _CallOutcome(smap, stats, attempt, model=_model_name(result), usage=total)

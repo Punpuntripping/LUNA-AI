@@ -115,6 +115,7 @@ jobs:
             agents/tests/test_prior_report_reply.py \
             agents/tests/test_prior_check_flow.py \
             agents/tests/test_wafer_provider.py \
+            agents/tests/test_llm_chain_v2.py \
             agents/tests/test_helper_frame_orchestrator.py \
             agents/tests/test_router_helper_waits.py \
             agents/tool_repository/tests/test_citation_scan.py \

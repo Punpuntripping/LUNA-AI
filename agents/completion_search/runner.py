@@ -216,11 +216,15 @@ async def run_completion_search(
     code_first: bool = True,
     trace: list | None = None,
     source_text: str | None = None,
+    model: Any = None,
 ) -> CompletionResult:
     """Find what ``request`` names. Never raises for a lookup miss; a failed run sets ``error``.
 
     ``ctx.usage`` of the calling agent is deliberately NOT accepted: this run writes its
     own ledger row through ``run_tracked``, and sharing the usage object would bill it twice.
+
+    ``model``: run on this chain instead of the agent's own — a caller's retry that
+    starts after the provider that failed (LLM_CHAIN_V2, agent_models.plan_agent_retry).
     """
     from agents.utils.tracking import run_tracked
 
@@ -249,6 +253,7 @@ async def run_completion_search(
         slot=SLOT,
         agent_family=agent_family,
         usage_limits=LIMITS,
+        **({"model": model} if model is not None else {}),
     )
     if trace is not None:          # evaluation only: the run's messages
         trace.extend(run.all_messages())

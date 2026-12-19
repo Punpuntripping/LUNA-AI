@@ -40,8 +40,16 @@ import logging
 import time
 from typing import Any, overload
 
+from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.usage import RunUsage
 
+from agents.utils.agent_models import (
+    fired_model,
+    plan_agent_retry,
+    record_failed_run,
+    slot_on_chain_v2,
+)
 from agents.utils.tracking import track_stage
 
 from .agent import WRITER_LIMITS, create_writer_agent
@@ -289,15 +297,30 @@ async def _run_writer(
         subtype=subtype,
         input_obj=deps,
     ) as _t:
+        # LLM_CHAIN_V2: labels name the cell that answered (registry key), not
+        # the vestigial provenance strings. Off: as before.
+        truthful = slot_on_chain_v2("agent_writer")
+        messages: list = []  # rebound by capture_run_messages; kept if the run raises
+        spent = RunUsage()  # the run's usage, kept if it raises (record_failed_run)
         try:
             agent = create_writer_agent(deps, subtype=subtype, model_name=primary_model)
-            result = await agent.run(user_message, deps=deps, usage_limits=WRITER_LIMITS)
+            with capture_run_messages() as messages:
+                result = await agent.run(
+                    user_message, deps=deps, usage_limits=WRITER_LIMITS, usage=spent,
+                )
             _t.record_run(result, slot="agent_writer")
-            return _coerce_output(result), primary_model
+            label = (fired_model(result.all_messages()) if truthful else None) or primary_model
+            return _coerce_output(result), label
         except Exception as exc:
+            # LLM_CHAIN_V2: the failed attempt's finished requests go in the
+            # ledger at $0, and the retry starts after the provider it ended on
+            # (same model); none left → no retry.
+            record_failed_run("writer.execute", "agent_writer", spent, messages)
+            retry = plan_agent_retry("agent_writer", exc, messages)
             logger.warning(
                 "agent_writer: primary model %s failed (%s); falling back to %s",
-                primary_model, exc, fallback_model,
+                primary_model, exc,
+                f"after {retry.failed}" if retry.model is not None else fallback_model,
             )
             _t.set(primary_failed=True, primary_error=str(exc))
             try:
@@ -309,11 +332,27 @@ async def _run_writer(
                 # second attempt can plausibly fix.
                 if isinstance(exc, UsageLimitExceeded):
                     raise exc
+                if not retry.retry:
+                    logger.warning(
+                        "agent_writer: no retry: no provider left after %s", retry.failed,
+                    )
+                    raise exc
                 agent = create_writer_agent(deps, subtype=subtype, model_name=fallback_model)
-                result = await agent.run(user_message, deps=deps, usage_limits=WRITER_LIMITS)
+                run_kwargs = {"model": retry.model} if retry.model is not None else {}
+                spent = RunUsage()
+                with capture_run_messages() as messages:
+                    try:
+                        result = await agent.run(
+                            user_message, deps=deps, usage_limits=WRITER_LIMITS, usage=spent,
+                            **run_kwargs,
+                        )
+                    except Exception:
+                        record_failed_run("writer.execute", "agent_writer", spent, messages)
+                        raise
                 _t.record_run(result, slot="agent_writer")
                 _t.set(fallback_used=True)
-                return _coerce_output(result), fallback_model
+                label = (fired_model(result.all_messages()) if truthful else None) or fallback_model
+                return _coerce_output(result), label
             except Exception as exc2:
                 logger.error(
                     "agent_writer: fallback also failed: %s", exc2, exc_info=True

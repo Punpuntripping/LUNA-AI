@@ -35,6 +35,9 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
+from pydantic_ai import capture_run_messages
+
+from agents.completion_search.agent import SLOT as COMPLETION_SLOT
 from agents.completion_search.models import MAX_SEARCHES, SearchOutcome
 from agents.completion_search.prompts import ATTACHMENT_TEMPLATE
 from agents.memory.citation_pins.resolve import (
@@ -59,6 +62,7 @@ from agents.memory.citation_pins.resolve import (
     Citation,
     number_keys,
 )
+from agents.utils.agent_models import plan_agent_retry
 from agents.tool_repository.citation_scan import (
     BASIS_SAME_PHRASE,
     BASIS_SINGLE_LAW,
@@ -383,22 +387,29 @@ async def run_agent_step(
 
     async def one(request: str) -> Any:
         async with gate:
+            retry_chain = None  # LLM_CHAIN_V2: a retry starts after the provider that failed
             for _attempt in range(CHUNK_ATTEMPTS):
                 try:
-                    result = await asyncio.wait_for(
-                        run_completion_search(
-                            request, library=library, caller=CALLER, agent_family="memory",
-                            conversation_id=conversation_id, case_id=case_id, user_id=user_id,
-                            agent=agent, user_message=request, code_first=False, trace=trace,
-                        ),
-                        CHUNK_TIMEOUT_S,
-                    )
+                    with capture_run_messages() as messages:
+                        result = await asyncio.wait_for(
+                            run_completion_search(
+                                request, library=library, caller=CALLER, agent_family="memory",
+                                conversation_id=conversation_id, case_id=case_id, user_id=user_id,
+                                agent=agent, user_message=request, code_first=False, trace=trace,
+                                model=retry_chain,
+                            ),
+                            CHUNK_TIMEOUT_S,
+                        )
                     if not result.error:
                         return result
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — a failed request keeps code's rows
                     logger.warning("citation_pins: agent request failed (%s)", type(exc).__name__)
+                    retry = plan_agent_retry(COMPLETION_SLOT, exc, messages, used=retry_chain)
+                    if not retry.retry:
+                        return None
+                    retry_chain = retry.model
             return None
 
     jobs = [asyncio.create_task(one(r)) for r in requests]

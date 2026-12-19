@@ -576,6 +576,18 @@ async def run_tracked(
     through to ``agent.run`` untouched. Returns the raw ``AgentRunResult``.
     """
     run_kwargs.setdefault("deps", deps)
+    # LLM_CHAIN_V2: count the run's usage in an object we keep, so a run that
+    # raises still lands its finished requests in the ledger (at $0, see
+    # agent_models.record_failed_run). Off, or a caller passing its own usage:
+    # unchanged.
+    spent = None
+    if slot and "usage" not in run_kwargs:
+        from agents.utils.agent_models import slot_on_chain_v2
+
+        if slot_on_chain_v2(slot):
+            from pydantic_ai.usage import RunUsage
+
+            spent = run_kwargs["usage"] = RunUsage()
 
     async def _call() -> Any:
         if user_prompt is not None:
@@ -601,6 +613,10 @@ async def run_tracked(
             raise
         except Exception as e:
             handle._finalize(t0, "error", e)
+            if spent is not None:
+                from agents.utils.agent_models import record_failed_run
+
+                record_failed_run(stage, slot, spent)
             raise
         output = getattr(result, "output", None)
         usage = _usage_attrs(result, slot=slot)
