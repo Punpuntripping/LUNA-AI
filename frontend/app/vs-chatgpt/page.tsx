@@ -6,7 +6,7 @@ import { ogImageUrl } from "@/lib/seo/og";
 
 const TITLE = "ريحان مقابل ChatGPT — لماذا لا تكفي الأدوات العامة للقانون السعودي";
 const DESCRIPTION =
-  "مقارنة مباشرة بين ريحان والأدوات العامة مثل ChatGPT في العمل القانوني السعودي: دقّة المصادر، تغطية الأنظمة والأحكام، التخصّص للمحامي، واستخراج بيانات المستندات.";
+  "مقارنة مباشرة بين ريحان والأدوات العامة مثل ChatGPT في العمل القانوني السعودي: نص المادة كما هو في النظام تفتحه من الجواب نفسه، وتغطية الأنظمة والأحكام، والتخصّص لعمل المحامي، واستخراج بيانات المستندات.";
 const URL = "https://rayhanai.com/vs-chatgpt";
 const OG_IMAGE = ogImageUrl("ريحان مقابل الأدوات العامة");
 
@@ -34,6 +34,8 @@ export const metadata: Metadata = {
 // «عن ريحان» header menu and the footer. Full content (indexable, in the
 // sitemap's `static` section) — the highest-value item in the pitch menu and a
 // free SEO asset for «ChatGPT للمحامين» / «هل أستخدم ChatGPT في القانون» queries.
+// Since 2026-12-20 also a paid X ad's landing page: claims and counts are
+// documented in VsChatGptView's header — re-check them there before editing.
 // Registered in AuthGuard.PUBLIC_PREFIXES.
 // eslint-disable-next-line import/no-default-export
 export default function VsChatGptPage() {
@@ -42,6 +44,7 @@ export default function VsChatGptPage() {
     description: DESCRIPTION,
     url: URL,
     datePublished: "2026-07-23",
+    dateModified: "2026-12-20",
   });
 
   return (

@@ -6,8 +6,10 @@ import { STORE_URLS, type AppStore } from "@/lib/app-stores";
 
 /** Where the badges sat — the `surface` prop of `app_store_click`.
  *  `campaign_page` = the closing block of an ad landing page
- *  (`/learn/commercial-disputes`, `/learn/contracting-real-estate`). */
-export type StoreSurface = "top_bar" | "chat_card" | "app_page" | "campaign_page";
+ *  (`/learn/commercial-disputes`, `/learn/contracting-real-estate`,
+ *  `/vs-chatgpt`), via `StoreAppsCard`; `landing` = the same card under the
+ *  closing call of `/` and `/about_us`. */
+export type StoreSurface = "top_bar" | "chat_card" | "app_page" | "campaign_page" | "landing";
 
 /**
  * The official store badges, used UNMODIFIED (no recolour, crop or re-typeset —

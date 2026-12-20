@@ -1,7 +1,7 @@
 import { Check, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { BrandLockup } from "@/components/brand/BrandLockup";
-import { COMPARISON, COMPARISON_HEADER } from "./content";
+import { COMPARISON, COMPARISON_HEADER, type ComparisonRow } from "./content";
 
 /**
  * Head-to-head comparison: Rayhan vs. general-purpose AI tools.
@@ -13,13 +13,16 @@ import { COMPARISON, COMPARISON_HEADER } from "./content";
  * body rows so the columns stay aligned in RTL.
  *
  * The landing passes its own `header` and renders the sector evidence as
- * `children` beneath the table; /vs-chatgpt uses the defaults.
+ * `children` beneath the table; /vs-chatgpt keeps the default header and
+ * passes its own `rows` (paid-traffic page, counts re-read 2026-12-20).
  */
 export function ComparisonSection({
   header = COMPARISON_HEADER,
+  rows = COMPARISON,
   children,
 }: {
   header?: { title: string; subtitle: string };
+  rows?: readonly ComparisonRow[];
   children?: ReactNode;
 }) {
   return (
@@ -55,7 +58,7 @@ export function ComparisonSection({
 
         {/* One row per dimension. */}
         <div className="divide-y divide-border">
-          {COMPARISON.map((row) => {
+          {rows.map((row) => {
             const Icon = row.icon;
             return (
               <div

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { ArrowLeft, MessageCircle } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -12,12 +13,15 @@ import {
 
 /**
  * Closing call to action: join, or reach support on WhatsApp / email.
+ * `children` render under the green card (the landing puts the store apps there).
  */
 export function FinalCtaSection({
   headline = "ابدأ مع ريحان اليوم، واستغلّ العرض",
+  children,
 }: {
   /** The landing speaks to lawyers; /audiences passes a neutral headline. */
   headline?: string;
+  children?: ReactNode;
 }) {
   return (
     <section className="mx-auto max-w-4xl px-4 pb-20 pt-4">
@@ -74,6 +78,7 @@ export function FinalCtaSection({
           </div>
         </div>
       </div>
+      {children}
     </section>
   );
 }

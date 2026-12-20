@@ -19,7 +19,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
-import { StoreBadges } from "@/components/install/StoreBadges";
+import { StoreBadges, type StoreSurface } from "@/components/install/StoreBadges";
 import { DownloadQrTile } from "@/components/install/DownloadQrTile";
 import { cn } from "@/lib/utils";
 
@@ -522,6 +522,31 @@ export function ComprehensiveSection({
 // Closing call + the store apps.
 // ---------------------------------------------------------------------------
 
+/**
+ * «ريحان على جوالك» — the store card under an ad landing page's closing call:
+ * both badges (`app_store_click {surface: "campaign_page"}`, the event's `path`
+ * tells the pages apart) and, on a desktop only, the /download QR. Also on
+ * /vs-chatgpt, which takes the same paid X traffic, and under the landing's
+ * closing call (`surface="landing"`) — the top bar there can be dismissed.
+ */
+export function StoreAppsCard({ surface = "campaign_page" }: { surface?: StoreSurface }) {
+  return (
+    <div className="mx-auto mt-10 flex max-w-xl flex-col items-center gap-5 rounded-2xl border border-border bg-card p-5 text-center sm:flex-row sm:justify-between sm:text-start">
+      <div className="flex flex-col items-center gap-3 sm:items-start">
+        <p className="flex items-center gap-2 text-sm font-bold text-foreground">
+          <Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />
+          ريحان على جوالك
+        </p>
+        <p className="text-xs leading-6 text-muted-foreground">
+          متاح على آيفون وأندرويد، بحسابك نفسه.
+        </p>
+        <StoreBadges surface={surface} className="justify-center gap-3 sm:justify-start" />
+      </div>
+      <DownloadQrTile size={96} className="app-os-other-only" />
+    </div>
+  );
+}
+
 export function ClosingSection({ headline, muted = false }: { headline: string; muted?: boolean }) {
   return (
     <section className={cn(muted ? "border-t border-border bg-muted/20" : "border-t border-border")}>
@@ -542,19 +567,7 @@ export function ClosingSection({ headline, muted = false }: { headline: string; 
           </Link>
         </div>
 
-        <div className="mx-auto mt-10 flex max-w-xl flex-col items-center gap-5 rounded-2xl border border-border bg-card p-5 text-center sm:flex-row sm:justify-between sm:text-start">
-          <div className="flex flex-col items-center gap-3 sm:items-start">
-            <p className="flex items-center gap-2 text-sm font-bold text-foreground">
-              <Smartphone aria-hidden="true" className="h-4 w-4 text-primary" />
-              ريحان على جوالك
-            </p>
-            <p className="text-xs leading-6 text-muted-foreground">
-              متاح على آيفون وأندرويد، بحسابك نفسه.
-            </p>
-            <StoreBadges surface="campaign_page" className="justify-center gap-3 sm:justify-start" />
-          </div>
-          <DownloadQrTile size={96} className="app-os-other-only" />
-        </div>
+        <StoreAppsCard />
       </div>
     </section>
   );

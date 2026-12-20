@@ -1,18 +1,83 @@
 import Link from "next/link";
 import { Library, PenLine, ScanText, ShieldCheck } from "lucide-react";
 import { ComparisonSection } from "@/components/landing/ComparisonSection";
-import { HERO_TRUST } from "@/components/landing/content";
+import type { ComparisonRow } from "@/components/landing/content";
+import { StoreAppsCard } from "@/components/learn/campaign/CampaignBlocks";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 /**
- * «ريحان مقابل ChatGPT» — the head-to-head page that lives inside the
- * «عن ريحان» menu. An extension of the /about_us pitch, zoomed in on the one
- * question a lawyer asks before switching tools: *why can't I just use
- * ChatGPT?* Reuses the same `COMPARISON` data the landing page renders (via
- * `ComparisonSection`) so the claim set stays single-sourced, and frames it
- * with a dedicated hero, a why-it-matters strip, and a conversion CTA.
+ * «ريحان مقابل ChatGPT» — the head-to-head page in the «عن ريحان» menu, and
+ * since 2026-12-20 the landing page of a paid X ad: a chat tool writes an
+ * article wrong even when handed its number and link; close «ريحان، مصمم
+ * للأنظمة السعودية». So the page LEADS with the one thing a reader can check
+ * in the app: an article Rayhan cites carries an [n], and tapping it opens
+ * «عرض المصدر» with the article's own text (ReferencePanel → the regulation
+ * chunk / `article_full` view, never our commentary — source_viewer.py).
+ *
+ * CLAIMS — checked on master 2026-12-20; re-check before editing:
+ *   - Article citations only. A ruling's [n] opens its ملخص, a whole نظام's
+ *     opens a summary, and every reveal spends the plan's source allowance
+ *     (free: 10 per period). Never «كل رقم» / «كل مصدر».
+ *   - «فتح المصدر الرسمي» shows only when the row has an official URL. Never
+ *     «كل استشهاد مرفق برابطه الرسمي».
+ *   - الكاتب is paid plans only (shared/quota PAID_FEATURE_*); القضايا is off
+ *     (lib/features.ts CASES_ENABLED). Never «سير عمل القضية».
+ *   - No OCR accuracy figure (nothing measured one), no «بلا هلوسة» or «لا
+ *     يخترع» (absolutes the product cannot promise).
+ *   - The others column is headed «ChatGPT وأمثالها»: hedge every line about
+ *     it, and no invented ChatGPT answers or screenshots.
+ *
+ * COUNTS — live production rows on 2026-12-20, rounded DOWN:
+ *   cases 37,935 (37,138 searchable via case_topics) → «+37,000»
+ *   regulations_v2 in force (in_force 2,745 + in_force_amended 195) = 2,940
+ *     of 3,982; the rest are drafts, consultations and cancelled
+ *     → «+2,900» / «قرابة 3 آلاف نظام ولائحة سارية»
+ *   circulars 1,844 → «+1,800»
+ * Not the landing's HERO_TRUST / COMPARISON (2026-10-01 numbers, drafts
+ * counted). Re-count before changing a digit; never round up. Western digits
+ * with a baseline comma, never the Arabic separator U+066C (it sits raised).
  */
+
+const TRUST: readonly { value: string; label: string }[] = [
+  { value: "+2,900", label: "نظام ولائحة سارية" },
+  { value: "+37,000", label: "حكم قضائي" },
+  { value: "+1,800", label: "تعميم رسمي" },
+];
+
+/** The head-to-head table's rows — same dimensions as the landing's. */
+const ROWS: readonly ComparisonRow[] = [
+  {
+    icon: ShieldCheck,
+    dimension: "نص المادة ورقمها",
+    rayhan:
+      "المادة التي يستشهد بها تحمل رقماً في الجواب، تضغطه فيفتح لك نصها كما هو في النظام.",
+    others: "قد تكتب المادة برقم أو نص غير صحيح، ويبقى التحقق منها عليك.",
+  },
+  {
+    icon: Library,
+    dimension: "تغطية الأنظمة السعودية",
+    rayhan:
+      "قرابة 3 آلاف نظام ولائحة سارية، وأكثر من 37 ألف حكم قضائي، وأكثر من 1,800 تعميم.",
+    others:
+      "ليست لها مكتبة مخصّصة للأنظمة والأحكام السعودية، وقد تغيب عنها الأنظمة الأقل شهرة.",
+  },
+  {
+    icon: PenLine,
+    dimension: "التخصّص لعمل المحامي",
+    rayhan:
+      "وكيل بحث ووكيل صياغة متخصّصان، مع إمكانية إضافة قوالبك الخاصة.",
+    others: "أداة عامة لا تستهدف احتياجات المحامي ولا سير عمله.",
+  },
+  {
+    icon: ScanText,
+    dimension: "استخراج بيانات المستندات",
+    rayhan:
+      "يستخرج الأسماء والأرقام من مستنداتك، ومنها الملفات الممسوحة ضوئياً (OCR).",
+    others:
+      "تقرأ المستند، لكنها لا تبحث له في مكتبة مخصّصة للأنظمة والأحكام السعودية.",
+  },
+];
 
 interface Highlight {
   icon: typeof ShieldCheck;
@@ -23,23 +88,23 @@ interface Highlight {
 const HIGHLIGHTS: Highlight[] = [
   {
     icon: ShieldCheck,
-    title: "إجابة بلا هلوسة",
-    body: "لا يخترع ريحان مادة نظامية أو رقماً. كل استشهاد مرفق برابطه الرسمي لتتحقّق منه بنفسك — بينما قد تستشهد الأدوات العامة بأنظمة وأرقام لا وجود لها.",
+    title: "نص المادة كما هو في النظام",
+    body: "حين يستشهد ريحان بمادة نظامية يضع بجانبها رقماً، تضغطه فيفتح لك نص المادة كما هو في النظام، فتتحقق منها بنفسك قبل أن تبني عليها. أما الأدوات العامة فقد تكتب المادة برقم أو نص غير صحيح.",
   },
   {
     icon: Library,
     title: "تغطية المصادر السعودية",
-    body: "أكثر من 3,000 نظام ولائحة، و20,000 حكم قضائي، و1,000 تعميم رسمي — لا نظام العمل الشهير وحده.",
+    body: "قرابة 3 آلاف نظام ولائحة سارية، وأكثر من 37 ألف حكم قضائي، وأكثر من 1,800 تعميم رسمي — لا نظام العمل الشهير وحده.",
   },
   {
     icon: PenLine,
     title: "مبنيّ لعمل المحامي",
-    body: "وكيل بحث ووكيل صياغة متخصّصان، مع قوالبك الخاصة وسير عمل القضية — لا محادثة عامة لا تعرف احتياج المحامي.",
+    body: "وكيل بحث ووكيل صياغة متخصّصان، مع قوالبك الخاصة — لا محادثة عامة لا تعرف احتياج المحامي. والصياغة متاحة في الباقات المدفوعة.",
   },
   {
     icon: ScanText,
     title: "يقرأ مستنداتك",
-    body: "يستخرج الأسماء والأرقام من مستنداتك بدقة تصل إلى 99٪ للملفات الواضحة عبر تقنية OCR، ويبني إجابته على ما يخص قضيتك.",
+    body: "يستخرج الأسماء والأرقام من مستنداتك، ومنها الملفات الممسوحة ضوئياً عبر تقنية OCR، ويبني إجابته على ما يخص قضيتك.",
   },
 ];
 
@@ -55,16 +120,20 @@ export function VsChatGptView() {
           <h1 className="mt-5 text-3xl font-bold leading-tight tracking-tight text-foreground sm:text-4xl">
             لماذا لا تكفي الأدوات العامة للعمل القانوني السعودي؟
           </h1>
+          {/* The ad's point, first: the article as the law has it, one tap away. */}
           <p className="mx-auto mt-4 max-w-2xl text-base leading-relaxed text-muted-foreground">
-            أدوات مثل ChatGPT رائعة للأسئلة اليومية، لكنها لم تُصمَّم للقانون
-            السعودي. حين تكون الدقة والمصدر أساس عملك، الفرق ليس في جودة اللغة —
-            بل في أن تثق بالإجابة وترجع إلى مصدرها الرسمي. ريحان بُني لهذا تحديداً:
-            كل معلومة ورقم مربوطان بمصدرهما الرسمي ورابطه المباشر.
+            قد تكتب الأدوات العامة المادة النظامية برقم أو نص غير صحيح، ولو
+            أعطيتها رقم المادة ورابطها. أما ريحان فحين يستشهد بمادة يضع بجانبها
+            رقماً،{" "}
+            <span className="font-semibold text-foreground">
+              تضغطه فيفتح لك نص المادة كما هو في النظام
+            </span>
+            ، فتتحقق منها بنفسك.
           </p>
 
           {/* Corpus scale — the moat, front-loaded */}
           <div className="mx-auto mt-8 flex max-w-lg flex-wrap items-center justify-center gap-x-8 gap-y-3">
-            {HERO_TRUST.map((stat) => (
+            {TRUST.map((stat) => (
               <div key={stat.label} className="text-center">
                 <div className="text-2xl font-bold tabular-nums text-foreground">
                   {stat.value}
@@ -78,8 +147,8 @@ export function VsChatGptView() {
         </div>
       </section>
 
-      {/* The head-to-head table (shared with the landing page) */}
-      <ComparisonSection />
+      {/* The head-to-head table — the landing's component, this page's rows */}
+      <ComparisonSection rows={ROWS} />
 
       {/* Why the difference matters, one card per dimension */}
       <section className="border-t border-border bg-muted/20">
@@ -89,8 +158,8 @@ export function VsChatGptView() {
               الفرق العملي حين تسأل ريحان
             </h2>
             <p className="mt-3 text-base leading-relaxed text-muted-foreground">
-              نفس السؤال، لكن الإجابة مبنية على مصدر رسمي يمكنك الاستشهاد به أمام
-              الجهة أو المحكمة.
+              نفس السؤال، لكن الإجابة مبنية على مصادر رسمية تتحقق منها بنفسك قبل
+              أن تستشهد بها أمام الجهة أو المحكمة.
             </p>
           </div>
 
@@ -124,8 +193,8 @@ export function VsChatGptView() {
           جرّب الفرق بنفسك
         </h2>
         <p className="mx-auto mt-3 max-w-xl text-base leading-relaxed text-muted-foreground">
-          اطرح سؤالك القانوني على ريحان، وقارن الإجابة: مكتملة، ومربوطة بمصدرها
-          الرسمي ورابطه المباشر.
+          ريحان مصمَّم للأنظمة السعودية: اطرح سؤالك القانوني، ثم اضغط الرقم
+          بجانب المادة في الجواب لتقرأ نصها كما هو في النظام.
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <Link
@@ -147,6 +216,9 @@ export function VsChatGptView() {
             تعرّف أكثر على ريحان
           </Link>
         </div>
+
+        {/* The store apps — the same card the /learn campaign pages close on. */}
+        <StoreAppsCard />
       </section>
     </main>
   );

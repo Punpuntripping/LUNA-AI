@@ -11,6 +11,7 @@ import { LawyerFaqSection } from "@/components/landing/LawyerFaqSection";
 import { PricingSection } from "@/components/landing/PricingSection";
 import { FinalCtaSection } from "@/components/landing/FinalCtaSection";
 import { DIFFERENTIATOR_HEADER } from "@/components/landing/content";
+import { StoreAppsCard } from "@/components/learn/campaign/CampaignBlocks";
 
 /**
  * The full marketing-page section stack, shared verbatim by the anonymous
@@ -38,7 +39,10 @@ export function LandingPageBody() {
       <WhoBenefitsSection />
       <LawyerFaqSection />
       <PricingSection />
-      <FinalCtaSection />
+      {/* Store apps in the page itself — the top bar can be dismissed. */}
+      <FinalCtaSection>
+        <StoreAppsCard surface="landing" />
+      </FinalCtaSection>
     </main>
   );
 }
