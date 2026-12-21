@@ -4,9 +4,9 @@ import { ContractingRealEstateView } from "@/components/learn/ContractingRealEst
 import { buildArticle } from "@/lib/seo/schema";
 import { ogImageUrl } from "@/lib/seo/og";
 
-const TITLE = "ريحان والمقاولات والعقار: للمقاول ومن يبني بيته ومن اشترى عقاراً، بالنظام والأحكام";
+const TITLE = "ريحان والمقاولات والعقار: للمقاول والعقاري ومن يبني بيته، بالنظام والأحكام";
 const DESCRIPTION =
-  "مقاول لديك خلاف مع مالك المشروع، أو تبني بيتك، أو اشتريت عقاراً أو أرضاً؟ اكتب لريحان ما حدث: مستحقات متأخرة، أو شهادة إشغال معلّقة، أو مطوّر أخّر التسليم. يجيبك من نظام المعاملات المدنية وأنظمة البلديات والبناء والعقار ومن أحكام المحكمة التجارية وديوان المظالم، وكل نقطة بمصدرها.";
+  "مقاول أو مالك عقار، أو تبني بيتك؟ احكِ لريحان ما حدث: مستحقات متأخرة، أو مقاول باطن لم يصله أجره، أو شهادة إشغال معلّقة، أو عيب ظهر بعد السكن. يجيبك من نظام المعاملات المدنية وأنظمة البلديات والبناء والعقار ومن أحكام المحكمة التجارية وديوان المظالم، وكل نقطة بمصدرها.";
 const URL = "https://rayhanai.com/learn/contracting-real-estate";
 const OG_IMAGE = ogImageUrl("ريحان والمقاولات والعقار");
 
@@ -42,7 +42,7 @@ export default function ContractingRealEstatePage() {
     description: DESCRIPTION,
     url: URL,
     datePublished: "2026-12-19",
-    dateModified: "2026-12-19",
+    dateModified: "2026-12-21",
   });
 
   return (
