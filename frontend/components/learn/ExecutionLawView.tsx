@@ -43,7 +43,9 @@ import {
  * clean. NOT the topic page /blog/nzam-altnfydh: it also lists 6c7af244, which
  * carries an invented claim.
  *
- * COUNTS — /vs-chatgpt's, live production rows on 2026-12-20, rounded DOWN.
+ * COUNTS — live production rows, rounded DOWN: regulations_v2 3,982 → «+3,900»
+ * (all of them, so no «سارية»; owner 2026-12-21), judgments and circulars as
+ * /vs-chatgpt (2026-12-20).
  * Never: «يغنيك عن المحامي», «استشارة قانونية», guarantees, prices, the
  * trial's length.
  */
@@ -83,7 +85,7 @@ const CHANGED = "ما تغيّر";
 const READ_COMPARISON = "اقرأ المقارنة كاملة";
 
 const HERO_COUNTS: readonly HeroCount[] = [
-  { value: "+2,900", label: "نظام ولائحة سارية" },
+  { value: "+3,900", label: "نظام ولائحة" },
   { value: "+37,000", label: "حكم قضائي" },
   { value: "+1,800", label: "تعميم رسمي" },
 ];

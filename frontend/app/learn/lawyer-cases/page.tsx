@@ -4,11 +4,11 @@ import { LawyerCasesView } from "@/components/learn/LawyerCasesView";
 import { buildArticle } from "@/lib/seo/schema";
 import { ogImageUrl } from "@/lib/seo/og";
 
-const TITLE = "ريحان في قضاياك: المادة التي تحسم، والسابقة التي تشبهها";
+const TITLE = "تحديات المحامي في زمن الذكاء الاصطناعي، وكيف بنينا ريحان لمواجهتها";
 const DESCRIPTION =
-  "شرط جزائي، أو قرض بلا عقد، أو طلب منع سفر، أو فسخ إيجار لعيب، أو نظام جديد يسأل عنه موكلك: ريحان يجيبك من الأنظمة واللوائح ومن أكثر من 37 ألف حكم قضائي، وكل نقطة في جوابه بمصدرها.";
+  "إجابة واثقة بلا مصدر، وموكل ينتظر وسوابق بعشرات الآلاف، وأنظمة جديدة، وبيانات موكلك في أداة عامة: أربعة تحديات يواجهها المحامي اليوم، وما بنيناه في ريحان لكل منها، مع أمثلة من أجوبته بمصادرها.";
 const URL = "https://rayhanai.com/learn/lawyer-cases";
-const OG_IMAGE = ogImageUrl("ريحان في قضاياك");
+const OG_IMAGE = ogImageUrl("المحامي والذكاء الاصطناعي");
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -30,7 +30,7 @@ export const metadata: Metadata = {
   },
 };
 
-// «ريحان في قضاياك» — the landing page of the X campaign x2610w (the
+// «تحديات المحامي في زمن الذكاء الاصطناعي» — the landing page of the X campaign x2610w (the
 // @wal_k9 look-alike ads); every ad lands on an anchor (see LawyerCasesView's
 // header). Indexable and in the sitemap's `static` section, but NOT in the
 // «تعرّف على ريحان» menu: it is a campaign page.

@@ -34,7 +34,10 @@ import { cn } from "@/lib/utils";
  *   HowSection → ComprehensiveSection → ClosingSection
  *
  * A card may carry `compare` — an old text against a new one, both verbatim
- * from their official source (/learn/execution-law).
+ * from their official source (/learn/execution-law) — or `solution`: a
+ * situation as the heading, then how Rayhan solves it, step by step
+ * (/learn/lawyer-cases). A section may carry `answer`: the problem as its
+ * heading, then what we built for it, above the cards.
  *
  * Each page owns its words and counts; the blocks own the look, plus the two
  * sections whose copy must read the same on every page (`HowSection`,
@@ -304,16 +307,29 @@ export interface CompareSide {
   host: string;
 }
 
+/** One step of a card's `solution`: a lead in bold («تسأل ريحان:»,
+ *  «من النظام:») and what Rayhan does or finds there. */
+export interface SolutionStep {
+  lead: string;
+  text: string;
+}
+
 export interface CampaignCard {
   /** The ad's anchor, when an ad lands on this card — never rename. */
   id?: string;
-  /** The ad's hook, word for word (dialect). */
+  /** Shown above `hook` — «الموقف» on the situation → solution cards. */
+  hookLabel?: string;
+  /** The card's heading: the ad's hook word for word (dialect), or a
+   *  situation in the landing voice. */
   hook: string;
-  body: string;
+  body?: string;
   /** Shown above `body` — «ما ينظر فيه ريحان» on the situation cards. */
   bodyLabel?: string;
   /** The old text against the new, between the hook and `body`. */
   compare?: { before: CompareSide; after: CompareSide };
+  /** How Rayhan solves the situation in `hook`: numbered steps under
+   *  `label` («كيف يحلّها ريحان»). */
+  solution?: { label: string; steps: readonly SolutionStep[] };
   chips?: readonly SourceChipData[];
   /** A tinted line under the body (e.g. which plans carry a feature). */
   note?: string;
@@ -378,11 +394,44 @@ function CompareBox({ side, current }: { side: CompareSide; current: boolean }) 
   );
 }
 
+/** A section's answer to the problem its heading states — «كيف بنينا ريحان
+ *  لمواجهته» on /learn/lawyer-cases — shown between the heading and the cards. */
+export interface SectionAnswer {
+  label: string;
+  body: string;
+  links?: readonly { label: string; href: string }[];
+}
+
+function AnswerBox({ answer }: { answer: SectionAnswer }) {
+  return (
+    <div className="mx-auto mt-8 max-w-3xl rounded-2xl border border-primary/30 bg-primary/[0.04] p-6 sm:p-7">
+      <p className="text-sm font-bold text-primary">{answer.label}</p>
+      <p className="mt-2 text-base leading-8 text-foreground">{answer.body}</p>
+      {answer.links && answer.links.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+          {answer.links.map((l) => (
+            <Link
+              key={l.href}
+              href={l.href}
+              className="inline-flex items-center gap-1 text-sm font-semibold text-primary underline-offset-4 hover:underline"
+            >
+              {l.label}
+              <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CardsSection({
   id,
   eyebrow,
   title,
   intro,
+  answer,
+  cardsLabel,
   cards,
   columns = 2,
   muted = false,
@@ -391,6 +440,9 @@ export function CardsSection({
   eyebrow?: string;
   title: string;
   intro?: string;
+  answer?: SectionAnswer;
+  /** A small heading over the cards, when `answer` sits above them. */
+  cardsLabel?: string;
   cards: readonly CampaignCard[];
   columns?: 2 | 3;
   /** Shaded band, to alternate with the sections around it. */
@@ -403,9 +455,19 @@ export function CardsSection({
           {intro && <p>{intro}</p>}
         </SectionHeading>
 
+        {answer && <AnswerBox answer={answer} />}
+
+        {cardsLabel && cards.length > 0 && (
+          <p className="mt-10 text-center text-sm font-semibold text-muted-foreground">
+            {cardsLabel}
+          </p>
+        )}
+
+        {cards.length > 0 && (
         <ul
           className={cn(
-            "mt-10 grid gap-4 sm:grid-cols-2",
+            "grid gap-4 sm:grid-cols-2",
+            cardsLabel ? "mt-4" : "mt-10",
             columns === 3 && "lg:grid-cols-3",
           )}
         >
@@ -415,6 +477,9 @@ export function CardsSection({
               id={card.id}
               className="scroll-mt-20 flex flex-col rounded-2xl border border-border bg-card p-6 shadow-sm target:border-primary target:ring-2 target:ring-primary/30"
             >
+              {card.hookLabel && (
+                <p className="mb-1 text-xs font-semibold text-muted-foreground">{card.hookLabel}</p>
+              )}
               <h3 className="text-lg font-bold leading-8 text-foreground">{card.hook}</h3>
               {card.compare && (
                 <div className="mt-4 flex flex-col gap-2">
@@ -425,14 +490,38 @@ export function CardsSection({
               {card.bodyLabel && (
                 <p className="mt-3 text-xs font-semibold text-muted-foreground">{card.bodyLabel}</p>
               )}
-              <p
-                className={cn(
-                  "flex-1 text-sm leading-7",
-                  card.bodyLabel ? "mt-1 text-foreground/90" : "mt-2 text-muted-foreground",
-                )}
-              >
-                {card.body}
-              </p>
+              {card.body && (
+                <p
+                  className={cn(
+                    "text-sm leading-7",
+                    !card.solution && "flex-1",
+                    card.bodyLabel ? "mt-1 text-foreground/90" : "mt-2 text-muted-foreground",
+                  )}
+                >
+                  {card.body}
+                </p>
+              )}
+              {card.solution && (
+                <div className="mt-4 flex-1 border-t border-border pt-4">
+                  <p className="text-xs font-bold text-primary">{card.solution.label}</p>
+                  <ol className="mt-3 flex flex-col gap-3">
+                    {card.solution.steps.map((step, i) => (
+                      <li key={step.lead + step.text} className="flex gap-3">
+                        <span
+                          aria-hidden="true"
+                          className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary"
+                        >
+                          {i + 1}
+                        </span>
+                        <p className="text-sm leading-7 text-foreground/90">
+                          <span className="font-semibold text-foreground">{step.lead}</span>{" "}
+                          {step.text}
+                        </p>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
               {card.chips && card.chips.length > 0 && (
                 <div className="mt-4 flex flex-wrap gap-2">
                   {card.chips.map((chip) => (
@@ -457,6 +546,7 @@ export function CardsSection({
             </li>
           ))}
         </ul>
+        )}
       </div>
     </section>
   );
