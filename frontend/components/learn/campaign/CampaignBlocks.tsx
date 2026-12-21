@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowUpLeft,
   Building2,
   ChevronDown,
   Files,
@@ -25,11 +26,15 @@ import { cn } from "@/lib/utils";
 
 /**
  * The blocks of the X-campaign landing pages under /learn
- * (`/learn/commercial-disputes`, `/learn/contracting-real-estate`), laid out
- * like /learn/deep-search (owner 2026-12-19: "mimic deep-search"):
+ * (`/learn/commercial-disputes`, `/learn/contracting-real-estate`,
+ * `/learn/execution-law`, `/learn/lawyer-cases`), laid out like
+ * /learn/deep-search (owner 2026-12-19: "mimic deep-search"):
  *
  *   CampaignHero → SourcesSection → CardsSection (one per reader) →
  *   HowSection → ComprehensiveSection → ClosingSection
+ *
+ * A card may carry `compare` — an old text against a new one, both verbatim
+ * from their official source (/learn/execution-law).
  *
  * Each page owns its words and counts; the blocks own the look, plus the two
  * sections whose copy must read the same on every page (`HowSection`,
@@ -279,6 +284,26 @@ export function SourcesSection({
 // ad's landing anchor.
 // ---------------------------------------------------------------------------
 
+/** One side of a before/after card. */
+export interface CompareSide {
+  /** «قبل 28 أكتوبر 2026» / «من 28 أكتوبر 2026». */
+  label: string;
+  /** The document and article, e.g. «نظام التنفيذ (القديم) · المادة 46». */
+  source: string;
+  /** VERBATIM from the official source, «…» at every cut. Omit when the old
+   *  text is silent on the point, and write `note` instead. */
+  text?: string;
+  /** Substrings of `text` to highlight (the new side only: a highlight on the
+   *  old side would read as "this ended"). */
+  marks?: readonly string[];
+  /** Our words, shown without quotation marks — for an absence ("the list
+   *  does not name …"), which no quote can show. */
+  note?: string;
+  /** The official page of the text, and its hostname for the link. */
+  url: string;
+  host: string;
+}
+
 export interface CampaignCard {
   /** The ad's anchor, when an ad lands on this card — never rename. */
   id?: string;
@@ -287,10 +312,70 @@ export interface CampaignCard {
   body: string;
   /** Shown above `body` — «ما ينظر فيه ريحان» on the situation cards. */
   bodyLabel?: string;
+  /** The old text against the new, between the hook and `body`. */
+  compare?: { before: CompareSide; after: CompareSide };
   chips?: readonly SourceChipData[];
   /** A tinted line under the body (e.g. which plans carry a feature). */
   note?: string;
   link?: { label: string; href: string };
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function withMarks(text: string, marks?: readonly string[]): ReactNode {
+  if (!marks || marks.length === 0) return text;
+  const parts = text.split(new RegExp(`(${marks.map(escapeRegExp).join("|")})`, "g"));
+  return parts.map((part, i) =>
+    marks.includes(part) ? (
+      <mark key={i} className="rounded bg-primary/15 px-0.5 font-semibold text-foreground">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
+function CompareBox({ side, current }: { side: CompareSide; current: boolean }) {
+  return (
+    <div
+      className={cn(
+        "rounded-xl border p-4",
+        current ? "border-primary/60 bg-card shadow-sm" : "border-border bg-muted/40",
+      )}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p className={cn("text-xs font-bold", current ? "text-primary" : "text-muted-foreground")}>
+          {side.label}
+        </p>
+        <p className="text-xs text-muted-foreground">{side.source}</p>
+      </div>
+      {side.text && (
+        <p
+          className={cn(
+            "mt-2 text-sm leading-7",
+            current ? "text-foreground" : "text-muted-foreground",
+          )}
+        >
+          «{withMarks(side.text, side.marks)}»
+        </p>
+      )}
+      {side.note && (
+        <p className="mt-2 text-sm font-medium leading-7 text-muted-foreground">{side.note}</p>
+      )}
+      <a
+        href={side.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+      >
+        المصدر: {side.host}
+        <ArrowUpLeft aria-hidden="true" className="h-3.5 w-3.5" />
+      </a>
+    </div>
+  );
 }
 
 export function CardsSection({
@@ -331,6 +416,12 @@ export function CardsSection({
               className="scroll-mt-20 flex flex-col rounded-2xl border border-border bg-card p-6 shadow-sm target:border-primary target:ring-2 target:ring-primary/30"
             >
               <h3 className="text-lg font-bold leading-8 text-foreground">{card.hook}</h3>
+              {card.compare && (
+                <div className="mt-4 flex flex-col gap-2">
+                  <CompareBox side={card.compare.before} current={false} />
+                  <CompareBox side={card.compare.after} current />
+                </div>
+              )}
               {card.bodyLabel && (
                 <p className="mt-3 text-xs font-semibold text-muted-foreground">{card.bodyLabel}</p>
               )}

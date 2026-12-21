@@ -186,6 +186,10 @@ export function getStaticUrls(): SitemapUrl[] {
     "/learn/commercial-disputes",
     // «ريحان والمقاولات والعقار» — the contractors campaign's landing page (not in the menu).
     "/learn/contracting-real-estate",
+    // «نظام التنفيذ الجديد: ما الذي تغيّر؟» — the x2604t landing page (not in the menu).
+    "/learn/execution-law",
+    // «ريحان في قضاياك» — the x2610w landing page (not in the menu).
+    "/learn/lawyer-cases",
     // «ريحان على جوالك» — the static install guide (install_app_nudge.md §C).
     "/about_us/app",
     "/blog",
