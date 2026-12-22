@@ -103,14 +103,15 @@ def _rows(db):
     )
 
 
-def test_the_list_gives_the_writers_questions_only_to_who_asks(monkeypatch, on):
+def test_every_client_lists_the_writers_questions_and_the_web_gets_who_asked(monkeypatch, on):
     db = fu._DB()
     _rows(db)
     db.tables["writer_sessions"] = [{
         "conversation_id": fu.CONV, "user_id": fu.ME, "held": True, "notes_md": "", "last_item_id": None,
         "pending_request": {**REQUEST, "words": ["لخص"], "question_ids": ["q1"]}}]
     plain = fu._client(db).get(fu._url()).json()
-    assert [q["seq"] for q in plain["questions"]] == [1] and set(plain["questions"][0]) == fu._PUBLIC_KEYS
+    assert [q["seq"] for q in plain["questions"]] == [1, 2]
+    assert all(set(q) == fu._PUBLIC_KEYS for q in plain["questions"])
     assert "writer_requests" not in plain
     full = fu._client(db).get(fu._url(), params={"include": "writer"}).json()
     assert [(q["seq"], q["asked_by"], q["multi"]) for q in full["questions"]] == [

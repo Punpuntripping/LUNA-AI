@@ -139,7 +139,10 @@ Reuse `conversation_questions`, its sheet and its answer flow. Migration adds:
 - `record_answers` parks every open question on any new message. That stays: a parked writer
   question is still answerable from «الأسئلة المعلقة».
 - `GET /questions` returns writer questions only to clients that ask for them, and the send declares
-  `client_features: ["writer_questions"]`. Without it (today's app) the planner asks in plain text.
+  `client_features: ["writer_questions"]`. A client with only
+  `follow_up_sheet` (the app) gets them in its ordinary sheet; with neither, as plain text.
+- Owner, 2026-12-23: same settings as the search's questions. The sheet sends the same message,
+  «السؤال من ريحان: …» / «الجواب من المستخدم: …», whoever asked.
 
 ### 3.5b Answered questions reach the planner and the writer in full (owner, 2026-12-22)
 
@@ -220,7 +223,7 @@ Replay the lawyer's conversation with invented data:
 9. Both writer attempts fail → no document; the old one is intact.
 10. "Write a memo and a letter" → two threads; one failing does not lose the other.
 11. Another user's `open_item_id` → ignored.
-12. Today's app: every draft opens, and writer questions arrive as text.
+12. Today's app: every draft opens, and writer questions open in its question sheet.
 
 13. A long answer with several instructions (use all the arguments, file before a date, avoid harsh
     wording, stress one point) → reaches planner and writer word for word, also after compaction,

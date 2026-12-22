@@ -85,11 +85,11 @@ def test_the_sheets_answers_start_the_kept_request(monkeypatch):
     _answer(desk.db, ids[1], choice=None, text="صفحة واحدة")
     seen = Planner(("final_result", {"status": "no_change", "change_summary": "لا"}))
     with editor.editor_agent.override(model=FunctionModel(seen.__call__)):
-        desk.run("إجاباتي للكاتب:\n…", turn={**SHEET, "question_ids": ids})
+        desk.run("السؤال من ريحان: …", turn={**SHEET, "question_ids": ids})
     prompt = desk.planner.prompts[-1]
     assert "picked: الطلبات | الوقائع" in prompt and "لخّص المذكرة" in prompt.split("<pending_request>\n")[1]
     asked = str(seen.messages[0])
-    assert "لخّص المذكرة" in asked and "صفحة واحدة" in asked and "إجاباتي للكاتب" not in asked
+    assert "لخّص المذكرة" in asked and "صفحة واحدة" in asked and "السؤال من ريحان" not in asked
     assert desk.session["pending_request"] is None
 
 
@@ -263,3 +263,14 @@ def test_the_planner_is_told_which_choices_are_over(monkeypatch):
     clean = Desk(monkeypatch, _db(), decide("answer", reply_ar="تمام"))
     clean.run("أعد كتابة المذكرة كاملة")
     assert "# Finished choices" not in clean.planner.prompts[0]
+
+
+@pytest.mark.parametrize("features, sheet", [
+    (["follow_up_sheet"], True), (["follow_up_sheet", "writer_questions"], True), ([], False), (None, False),
+])
+def test_the_apps_sheet_shows_the_writers_questions(monkeypatch, features, sheet):
+    desk, out = _asked(monkeypatch, turn={"client_features": features})
+    events = out.result.follow_up_events or []
+    assert [len(e["questions"]) for e in events] == ([2] if sheet else [])
+    assert ("كم الطول؟" in out.result.chat_summary) is not sheet
+    assert {q["status"] for q in desk.db.rows("conversation_questions")} == ({"open"} if sheet else {"pending"})

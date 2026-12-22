@@ -152,8 +152,9 @@ export interface UpdateFollowUpQuestionsResponse {
 export const FOLLOW_UP_SHEET_FEATURE = "follow_up_sheet";
 
 /** Declared the same way by a client that shows «أسئلة الكاتب» with several
- *  choices, the wait and «اكتب مباشرة». Without it the writer's questions come
- *  as the reply's text. */
+ *  choices, the wait and «اكتب مباشرة». A client with only
+ *  {@link FOLLOW_UP_SHEET_FEATURE} gets them in its ordinary sheet; with neither,
+ *  they come as the reply's text. */
 export const WRITER_QUESTIONS_FEATURE = "writer_questions";
 
 /** How long the writer waits for the answers. After that nothing is written and
@@ -216,8 +217,6 @@ export const WRITER_QUESTIONS_COPY = {
   line: "الكاتب ينتظر إجاباتك قبل أن يكتب",
   writeNow: "اكتب مباشرة",
   send: "أرسل وابدأ الكتابة",
-  /** First line of the message the sheet sends. */
-  replyIntro: "إجاباتي للكاتب:",
 } as const;
 
 const WRITER_BEFORE_AR: Record<WriterRequestBefore, string> = {
@@ -418,22 +417,22 @@ export function isFollowUpAnswered(answer: FollowUpAnswer | undefined | null): b
   );
 }
 
-function answerLine(answer: FollowUpAnswer, separator = " — "): string {
+function answerLine(answer: FollowUpAnswer): string {
   const parts: string[] = [];
   const choice = (answer.choice ?? "").trim();
   const text = (answer.text ?? "").trim();
-  if (answer.choices && answer.choices.length > 0) parts.push(...answer.choices);
+  if (answer.choices && answer.choices.length > 0) parts.push(answer.choices.join("، "));
   else if (choice) parts.push(choice);
   if (text) parts.push(text);
   const files = (answer.document_names ?? []).map((n) => n.trim()).filter(Boolean);
   if (answer.document_ids && answer.document_ids.length > 0) {
     parts.push(files.length > 0 ? `أرفقت: ${files.join("، ")}` : "أرفقت المستند");
   }
-  return parts.join(separator);
+  return parts.join(" — ");
 }
 
 /**
- * The user message the sheet sends: one «السؤال من ريحان: …» /
+ * The user message the sheet sends, whoever asked (the search or the writer): one «السؤال من ريحان: …» /
  * «الجواب من المستخدم: …» block per answered question ({@link followUpReplyBlock}),
  * in the order given, a blank line between blocks. Unanswered entries are left
  * out (they go to `skipped_question_ids`). Returns "" when nothing was answered.
@@ -451,23 +450,6 @@ export function buildFollowUpReply(
     blocks.push(followUpReplyBlock(q.text, answerLine(a as FollowUpAnswer)));
   }
   return blocks.join(FOLLOW_UP_REPLY_SEPARATOR);
-}
-
-/**
- * The user message the writer's sheet sends: «إجاباتي للكاتب:», then each answered
- * question with its answer under it. "" when nothing was answered.
- */
-export function buildWriterReply(
-  questions: FollowUpQuestion[],
-  answers: Record<string, FollowUpAnswer | undefined>,
-): string {
-  const blocks = questions.flatMap((q) => {
-    const a = answers[q.question_id];
-    return isFollowUpAnswered(a) ? [`${q.text}\n${answerLine(a as FollowUpAnswer, "، ")}`] : [];
-  });
-  return blocks.length === 0
-    ? ""
-    : `${WRITER_QUESTIONS_COPY.replyIntro}\n${blocks.join(FOLLOW_UP_REPLY_SEPARATOR)}`;
 }
 
 /** `question_answers` for the send payload (drops display-only names). */

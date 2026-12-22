@@ -51,7 +51,6 @@ import {
 import type { Attachment } from "@/types";
 import {
   WRITER_QUESTIONS_COPY,
-  buildWriterReply,
   writerWaitLeft,
   type WriterRequest,
 } from "@/lib/contracts/follow-up-questions";
@@ -504,9 +503,8 @@ export function FollowUpQuestionsSheet({
 
     // Nothing answered on the writer's sheet means «اكتب مباشرة» as well.
     const goOn = isWriter && (writeNow || answeredIds.size === 0);
-    const content = isWriter
-      ? buildWriterReply(items, merged) || WRITER_QUESTIONS_COPY.writeNow
-      : buildFollowUpReply(items, merged);
+    // One format whoever asked; nothing answered = «اكتب مباشرة».
+    const content = buildFollowUpReply(items, merged) || WRITER_QUESTIONS_COPY.writeNow;
     if (content.length > MAX_MESSAGE_CHARS) {
       setSheetError(COPY.tooLong);
       setWriteNow(false);

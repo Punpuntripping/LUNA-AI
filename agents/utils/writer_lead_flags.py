@@ -22,6 +22,7 @@ from typing import Any
 
 from shared.config import get_settings
 
+from .follow_up_flags import FOLLOW_UP_SHEET_FEATURE
 from .segmenter_flags import _on_for
 
 #: The feature name a client sends in ``SendMessageRequest.client_features``.
@@ -82,8 +83,11 @@ def set_writer_turn(
     """Record what this send carried for the writer planner."""
     try:
         turn = WriterTurn(
-            client_questions=WRITER_QUESTIONS_FEATURE
-            in {str(f) for f in (client_features or [])},
+            # The writer's questions use the search's sheet, so a client that has
+            # it (the app) shows them too.
+            client_questions=bool(
+                {WRITER_QUESTIONS_FEATURE, FOLLOW_UP_SHEET_FEATURE} & {str(f) for f in (client_features or [])}
+            ),
             open_item_id=str(open_item_id) if open_item_id else None,
             write_now=writer_choice == WRITE_NOW,
             question_ids=tuple(str(q) for q in (question_ids or [])),

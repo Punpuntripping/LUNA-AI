@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import {
   WRITER_WAIT_MS,
-  buildWriterReply,
+  buildFollowUpReply,
   parseFollowUpQuestions,
   parseWriterRequest,
   parseWriterRequests,
@@ -90,7 +90,7 @@ test("the message and the answers: every choice, and the user's own words uncut"
   const answers = {
     w1: { question_id: "w1", choice: "الأول", choices: ["الأول", "الثاني"], text: long },
   };
-  assert.equal(buildWriterReply(questions, answers), `إجاباتي للكاتب:\nسؤال w1\nالأول، الثاني، ${long}`);
+  assert.equal(buildFollowUpReply(questions, answers), `السؤال من ريحان: سؤال w1\nالجواب من المستخدم: الأول، الثاني — ${long}`);
   assert.deepEqual(toQuestionAnswers(questions, answers), [answers.w1]);
-  assert.equal(buildWriterReply(questions, {}), "");
+  assert.equal(buildFollowUpReply(questions, {}), "");
 });

@@ -131,8 +131,8 @@ def list_questions(
     ``seq``; at most :data:`MAX_LIST`. Raises a 500 (Arabic) on a failed read.
 
     «أسئلة الكاتب» (writer_lead_drafts.md §3.5): with the feature on for the user,
-    ``writer`` — this client shows them — adds them; without it they are left out,
-    so an app that cannot show them never lists them. Feature off = today's query."""
+    ``writer`` adds who asked, «several choices» and the request to each row. The rows
+    are the same for every client: the app shows them all in its one sheet."""
     writer_lead = writer_lead_enabled(user_id)
     wanted = [s for s in _unique(statuses) if s in QUESTION_STATUSES] or list(DEFAULT_LIST_STATUSES)
     try:
@@ -145,8 +145,6 @@ def list_questions(
         )
         if message_id:
             query = query.eq("message_id", message_id)
-        if writer_lead and not writer:
-            query = query.eq("asked_by", "search")
         # The NEWEST rows when there are more than MAX_LIST (the latest reply's
         # questions must not be the ones cut), served oldest first.
         rows = _data(query.order("created_at", desc=True).order("seq", desc=True).limit(MAX_LIST).execute())
