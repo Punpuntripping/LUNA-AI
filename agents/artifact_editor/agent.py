@@ -277,8 +277,8 @@ DRAFT_VALUES_NOTE = """\
 ## The draft's own values stay
 This draft is one of several. Keep every number, date, amount and name exactly as \
 THIS document has it, also inside the text you rewrite, even where the conversation \
-memory or the user's answers hold another value — unless the request itself asks to \
-change that value. A value changed in one place contradicts the rest of the document. \
+memory, the user's answers or the note above hold another value or call this one a \
+mistake — unless the user's own request asks to change that value. A value changed in one place contradicts the rest of the document. \
 When a value the request touches differs from one the user gave later, leave the \
 document's value and end `assumptions` with one short question naming both, for \
 example: «في هذه المسودة 30 يوماً، وذكرتَ لاحقاً 35. هل أحدّثه في المستند كله؟»
@@ -321,7 +321,8 @@ def inject_artifact(ctx: RunContext[EditorDeps]) -> str:
     if note:
         memory = f"\n{_PLANNER_NOTE_HEADING}\n{note}\n{memory}"
     if ctx.deps.copy_only:
-        memory = f"\n{_SECTION_REWRITE_NOTE}\n{DRAFT_VALUES_NOTE}{memory}"
+        # The values rule closes the prompt: what it overrides stands above it.
+        memory = f"\n{_SECTION_REWRITE_NOTE}{memory}\n{DRAFT_VALUES_NOTE}"
     return f"""
 ## The target document
 item_id: {ctx.deps.item_id}

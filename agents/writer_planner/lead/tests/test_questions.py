@@ -240,6 +240,7 @@ def test_choices_made_for_an_earlier_request_do_not_lead_this_one():
         assert all(t in block for t in ("حاسمة", "45 يوماً", "هل وُجّه إنذار؟", "النصف"))
         assert block.count(f" {mark}>") == 2
     edit = render_answered(items, planner=False, current="now", for_edit=True)
+    assert "wins over" not in edit and "do not correct the draft" in edit
     assert "حاسمة" not in edit and all(t in edit for t in ("45 يوماً", "هل وُجّه إنذار؟", "النصف"))
 
 

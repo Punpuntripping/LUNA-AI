@@ -328,7 +328,7 @@ def inject_artifact(ctx: RunContext[SummarizerDeps]) -> str:
     memory_note = DRAFT_MEMORY_NOTE if ctx.deps.as_draft else _MEMORY_CONTEXT_NOTE
     memory = f"\n{memory_note}\n{memory_md}\n" if memory_md else ""
     if ctx.deps.as_draft:
-        memory = f"\n{DRAFT_VALUES_NOTE}{memory}"
+        memory = f"{memory}\n{DRAFT_VALUES_NOTE}"
     answers = (ctx.deps.answers_md or "").strip()
     if answers:
         memory = f"\n{_ANSWERS_HEADING}\n{answers}\n{memory}"

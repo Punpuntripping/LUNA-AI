@@ -38,6 +38,12 @@ _EARLIER_NOTE = (
     "or what to keep for THAT document only: do not apply those choices now. Facts of the "
     "case in it still hold."
 )
+_EDIT_NOTE = (
+    "Questions the user has answered in this conversation, in full, oldest first. They say what "
+    "the user wants from this change; follow every part that is about it. They do not correct the "
+    "draft: a value here that differs from the draft's is not a request to change the draft. "
+    "Never mention the questions or the answers themselves in the document."
+)
 _WRITER_NOTE = (
     "Every question the user has answered in this conversation, in full, oldest "
     "first. This is the user's own word and binds the document as <plan> does: an "
@@ -216,7 +222,7 @@ def render_answered(
         kept.append(block)
         size += len(block)
     dropped = len(blocks) - len(kept)
-    lines = ["<answered_questions>", _PLANNER_NOTE if planner else _WRITER_NOTE]
+    lines = ["<answered_questions>", _PLANNER_NOTE if planner else _EDIT_NOTE if for_edit else _WRITER_NOTE]
     if any(a.is_earlier(current) for a in items):
         lines.append(_EARLIER_NOTE)
     if dropped:

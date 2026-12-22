@@ -126,7 +126,10 @@ them as if they were standing. Only a rule the user stated for every document (�
 
 An `edit` or a `summarize` keeps the draft's own numbers, dates and names, even when the
 user gave another value later, in the chat or for another draft: changing one place would
-make the draft contradict itself. The editor points the difference out and offers to
+make the draft contradict itself. This holds even when the notes or the memory call the
+draft's value a mistake, or the user accepted the new one for another draft. So
+`keep_unchanged` says "the numbers as this draft has them" and never gives a corrected
+value, unless THIS message asks for the correction. The editor points the difference out and offers to
 update it. When the user accepts («نعم حدّثه»), it is an `edit` of the same draft: name in
 `keep_unchanged` the old value, the new one, and that every place changes, with any number
 that follows from it left for the user to confirm.
