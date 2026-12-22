@@ -221,6 +221,18 @@ class QuestionAnswer(BaseModel):
     text: Optional[str] = Field(None, max_length=4_000)
     # Files attached to a document question (also sent in ``attachment_ids``).
     document_ids: Optional[list[str]] = Field(None, max_length=10)
+    # A question that takes several choices («اختر ما ينطبق»): all of them, the
+    # first also in ``choice``. Absent for a single choice.
+    choices: Optional[list[str]] = Field(None, max_length=10)
+
+    @field_validator("choices")
+    @classmethod
+    def check_choices(cls, v):
+        for c in v or []:
+            if len(c) > 300:
+                raise ValueError("الاختيار أطول من المسموح")
+            _reject_null_bytes(c)
+        return v
 
     @field_validator("question_id", mode="before")
     @classmethod
@@ -256,6 +268,25 @@ class SendMessageRequest(BaseModel):
     # absent on a typed message.
     question_answers: Optional[list[QuestionAnswer]] = Field(None, max_length=10)
     skipped_question_ids: Optional[list[str]] = Field(None, max_length=30)
+    # The draft open on the user's screen (writer_lead_drafts.md §3.6): what a
+    # writing request in this message applies to. A hint: the planner looks it up
+    # among the user's own drafts of this conversation, so any other id is ignored.
+    open_item_id: Optional[str] = None
+    # «اكتب مباشرة» on the writer's questions: go on without the answers.
+    writer_choice: Optional[Literal["write_now"]] = None
+
+    @field_validator("open_item_id", mode="before")
+    @classmethod
+    def check_open_item_id(cls, v):
+        return v if v is None else _canonical_uuid(v, _MSG_BAD_DOCUMENT_ID)
+
+    @field_validator("writer_choice", mode="before")
+    @classmethod
+    def check_writer_choice(cls, v):
+        # Ahead of the Literal check, so the refusal reads in Arabic.
+        if v not in (None, "write_now"):
+            raise ValueError("الاختيار غير صالح")
+        return v
 
     @field_validator("content", mode="before")
     @classmethod

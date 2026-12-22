@@ -79,6 +79,9 @@ async def send_message(
             client_features=body.client_features,
             question_answers=body.question_answers,
             skipped_question_ids=body.skipped_question_ids,
+            # The writer planner (writer_lead_drafts.md §3.6).
+            open_item_id=body.open_item_id,
+            writer_choice=body.writer_choice,
         ),
         media_type="text/event-stream",
         headers={

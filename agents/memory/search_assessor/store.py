@@ -27,6 +27,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
+from agents.utils.writer_lead_flags import writer_lead_enabled
+
 from .models import ThreadAssessment, ThreadCard
 
 logger = logging.getLogger(__name__)
@@ -67,14 +69,22 @@ def write_assessment(supabase: Any, row: Mapping[str, Any]) -> bool:
 def load_conversation_questions(supabase: Any, conversation_id: str, user_id: str) -> list[dict]:
     """The conversation's questions already put to the user — open, pending and
     answered — newest first, at most :data:`MAX_OPEN_QUESTIONS`. ``[]`` on failure
-    (the model then may repeat one; code drops exact repeats)."""
+    (the model then may repeat one; code drops exact repeats).
+
+    The writer's own questions are not a search's to see or close
+    (writer_lead_drafts.md §3.5); the column is read only while that feature is on."""
     try:
-        return _data(
+        query = (
             supabase.table(QUESTIONS_TABLE)
             .select("question_id, text, status, answer, created_at")
             .eq("conversation_id", conversation_id)
             .eq("user_id", user_id)
             .in_("status", list(_SEEN_STATUSES))
+        )
+        if writer_lead_enabled(user_id):
+            query = query.eq("asked_by", "search")
+        return _data(
+            query
             .order("created_at", desc=True)
             .limit(MAX_OPEN_QUESTIONS)
             .execute()

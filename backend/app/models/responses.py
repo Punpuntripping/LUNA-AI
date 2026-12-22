@@ -193,11 +193,43 @@ class FollowUpQuestionOut(BaseModel):
     seq: int = 0
     status: str                        # open | pending | answered | closed
     created_at: Optional[str] = None   # ISO, passed through as stored
+    # «أسئلة الكاتب» (writer_lead_drafts.md §3.5). Absent from the JSON unless the
+    # client asked for the writer's questions and the feature is on for the user.
+    asked_by: Optional[str] = None     # search | writer
+    multi: Optional[bool] = None       # several choices can be picked
+    request_id: Optional[str] = None   # the writer request that waits for it
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler: SerializerFunctionWrapHandler):
+        return _without_none(handler(self), ("asked_by", "multi", "request_id"))
+
+
+def _without_none(data, keys: tuple[str, ...]):
+    if isinstance(data, dict):
+        for key in keys:
+            if data.get(key) is None:
+                data.pop(key, None)
+    return data
+
+
+class WriterRequestOut(BaseModel):
+    """A writing request waiting for the answers to its questions."""
+    request_id: str
+    before: str                        # summarize | expand | rewrite | edit | new_document
+    asked_at: str
+    item_id: Optional[str] = None      # the draft it is about
+    draft_no: Optional[int] = None
+    question_ids: list[str] = []
 
 
 class FollowUpQuestionsResponse(BaseModel):
     """GET /api/v1/conversations/{conversation_id}/questions"""
     questions: list[FollowUpQuestionOut]
+    writer_requests: Optional[list[WriterRequestOut]] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent(self, handler: SerializerFunctionWrapHandler):
+        return _without_none(handler(self), ("writer_requests",))
 
 
 class UpdateQuestionsResponse(BaseModel):
@@ -410,6 +442,12 @@ class WorkspaceItemResponse(BaseModel):
     # Attachments only, and only when True (files_service.reattach_advised):
     # «ننصح بإعادة إرفاق هذا الملف». Absent from the JSON otherwise.
     reattach_advised: Optional[bool] = None
+    # Drafts as threads (migration 257, writer_lead_drafts.md §3.6). Absent from
+    # the JSON for an item that is not a draft, and while the feature is off.
+    draft_thread_id: Optional[str] = None
+    draft_no: Optional[int] = None
+    based_on_item_id: Optional[str] = None
+    change_label: Optional[str] = None
 
     @model_serializer(mode="wrap")
     def _omit_absent_preview(self, handler: SerializerFunctionWrapHandler):
@@ -422,7 +460,10 @@ class WorkspaceItemResponse(BaseModel):
         # serializes exactly as before the field existed.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("preview", "summary_preview", "reattach_advised"):
+            for key in (
+                "preview", "summary_preview", "reattach_advised",
+                "draft_thread_id", "draft_no", "based_on_item_id", "change_label",
+            ):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data

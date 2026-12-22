@@ -34,6 +34,8 @@ from fastapi import APIRouter, Depends, File, Path, Query, Request, Response, Up
 from pydantic import BaseModel, Field
 from supabase import Client as SupabaseClient
 
+from agents.utils.writer_lead_flags import writer_lead_enabled
+from agents.writer.drafts import draft_event_fields
 from backend.app.deps import get_current_user, get_supabase, validate_uuid
 from backend.app.errors import ErrorCode, LunaHTTPException, library_refusal_response
 from shared.observability import get_logfire
@@ -187,6 +189,7 @@ def _to_response(
         preview=preview_block,
         summary_preview=summary_preview,
         reattach_advised=reattach_advised,
+        **(draft_event_fields(data) if writer_lead_enabled(data["user_id"]) else {}),
     )
 
 

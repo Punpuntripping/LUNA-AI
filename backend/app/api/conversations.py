@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from supabase import Client as SupabaseClient
 
+from agents.utils.writer_lead_flags import writer_lead_enabled
 from backend.app.deps import get_current_user, get_supabase, validate_uuid
 from backend.app.errors import ErrorCode, LunaHTTPException
 from backend.app.models.requests import (
@@ -248,6 +249,9 @@ async def list_follow_up_questions(
         None, description="Comma list of open,pending,answered,closed (default open,pending)",
     ),
     message_id: Optional[str] = Query(None, description="Only the questions this reply asked"),
+    include: Optional[str] = Query(
+        None, description="``writer``: this client shows the writer's questions too",
+    ),
     current_user: AuthUser = Depends(get_current_user),
     supabase: SupabaseClient = Depends(get_supabase),
 ):
@@ -266,8 +270,14 @@ async def list_follow_up_questions(
         user_id=user_id,
         statuses=statuses,
         message_id=wanted_message_id,
+        **({"writer": True} if include == "writer" else {}),
     )
-    return FollowUpQuestionsResponse(questions=questions)
+    requests = None
+    if include == "writer" and writer_lead_enabled(user_id):
+        requests = await run_db(
+            question_service.list_writer_requests, supabase, conversation_id=conversation_id, user_id=user_id,
+        )
+    return FollowUpQuestionsResponse(questions=questions, writer_requests=requests)
 
 
 @router.patch("/{conversation_id}/questions", response_model=UpdateQuestionsResponse)

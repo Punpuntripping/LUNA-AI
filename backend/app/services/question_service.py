@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from supabase import Client as SupabaseClient
 
+from agents.utils.writer_lead_flags import writer_lead_enabled
 from backend.app.errors import ErrorCode, LunaHTTPException
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ MAX_LIST = 100
 #: The ONLY columns read for the client (why_open / thread / answer / closed_by
 #: are never selected).
 PUBLIC_COLUMNS = "question_id, message_id, text, kind, priority, options, document, seq, status, created_at"
+#: Read as well for a client that shows the writer's questions (migration 257).
+WRITER_COLUMNS = ", asked_by, multi, request_id"
 #: A question can be answered from the sheet (open) or later from the pill (pending).
 _ANSWERABLE = ["open", "pending"]
 
@@ -93,6 +96,12 @@ def _public_row(row: Mapping[str, Any]) -> dict:
         "seq": _int(row.get("seq"), 0),
         "status": str(row.get("status") or "open"),
         "created_at": str(created) if created else None,
+        # Selected only for a client that shows the writer's questions.
+        **({
+            "asked_by": str(row.get("asked_by") or "search"),
+            "multi": bool(row.get("multi")),
+            "request_id": str(row["request_id"]) if row.get("request_id") else None,
+        } if "asked_by" in row else {}),
     }
 
 
@@ -115,21 +124,29 @@ def list_questions(
     user_id: str,
     statuses: Optional[Iterable[str]] = None,
     message_id: Optional[str] = None,
+    writer: bool = False,
 ) -> list[dict]:
     """The conversation's questions in ``statuses`` (default open + pending),
     optionally only those asked by ``message_id``. Oldest reply first, then
-    ``seq``; at most :data:`MAX_LIST`. Raises a 500 (Arabic) on a failed read."""
+    ``seq``; at most :data:`MAX_LIST`. Raises a 500 (Arabic) on a failed read.
+
+    «أسئلة الكاتب» (writer_lead_drafts.md §3.5): with the feature on for the user,
+    ``writer`` — this client shows them — adds them; without it they are left out,
+    so an app that cannot show them never lists them. Feature off = today's query."""
+    writer_lead = writer_lead_enabled(user_id)
     wanted = [s for s in _unique(statuses) if s in QUESTION_STATUSES] or list(DEFAULT_LIST_STATUSES)
     try:
         query = (
             supabase.table(QUESTIONS_TABLE)
-            .select(PUBLIC_COLUMNS)
+            .select(PUBLIC_COLUMNS + (WRITER_COLUMNS if writer_lead and writer else ""))
             .eq("conversation_id", conversation_id)
             .eq("user_id", user_id)
             .in_("status", wanted)
         )
         if message_id:
             query = query.eq("message_id", message_id)
+        if writer_lead and not writer:
+            query = query.eq("asked_by", "search")
         # The NEWEST rows when there are more than MAX_LIST (the latest reply's
         # questions must not be the ones cut), served oldest first.
         rows = _data(query.order("created_at", desc=True).order("seq", desc=True).limit(MAX_LIST).execute())
@@ -138,6 +155,22 @@ def list_questions(
         logger.warning("follow-up questions: list failed (%s)", type(exc).__name__)
         raise LunaHTTPException(status_code=500, code=ErrorCode.INTERNAL_ERROR, detail=MSG_LIST_FAILED) from None
     return [_public_row(r) for r in rows if isinstance(r, Mapping) and r.get("question_id") and r.get("text")]
+
+
+def list_writer_requests(supabase: SupabaseClient, *, conversation_id: str, user_id: str) -> list[dict]:
+    """The writing requests still waiting for answers, for the sheet's header and
+    clock. Never raises (``load_session`` and ``load_threads`` answer empty)."""
+    from agents.writer.drafts import load_threads
+    from agents.writer_planner.lead.runner import public_request
+    from agents.writer_planner.lead.session import load_session
+
+    ids = {"user_id": user_id, "conversation_id": conversation_id}
+    session = load_session(supabase, **ids)
+    waiting = [r for r in (session.pending, *session.older) if r is not None and not r.plan]
+    if not waiting:
+        return []
+    threads = load_threads(supabase, **ids)
+    return [public_request(r, threads) for r in waiting]
 
 
 # --------------------------------------------------------------------------- writes
@@ -185,9 +218,14 @@ def _answer_fields(answer: Any, attached: Optional[set[str]] = None) -> Optional
     choice = str(answer.get("choice") or "").strip() or None
     text = str(answer.get("text") or "").strip() or None
     document_ids = [i for i in _unique(answer.get("document_ids")) if attached and i in attached]
+    choices = [c for c in _unique(answer.get("choices")) if c]
+    choice = choice or (choices[0] if choices else None)
     if not qid or not (choice or text or document_ids):
         return None
-    return qid, {"choice": choice, "text": text, "document_ids": document_ids}
+    return qid, {
+        "choice": choice, "text": text, "document_ids": document_ids,
+        **({"choices": choices} if len(choices) > 1 else {}),
+    }
 
 
 def record_answers(
@@ -270,6 +308,7 @@ __all__ = [
     "QUESTIONS_TABLE",
     "QUESTION_STATUSES",
     "list_questions",
+    "list_writer_requests",
     "mark_pending",
     "record_answers",
 ]

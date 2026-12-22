@@ -35,6 +35,7 @@ from agents.utils.follow_up_flags import (
     follow_up_questions_enabled,
     set_client_follow_up_sheet,
 )
+from agents.utils.writer_lead_flags import WRITE_NOW, set_writer_turn, writer_lead_enabled
 from agents.utils import turn_deadline
 from shared import quota
 from shared.config import get_settings
@@ -715,7 +716,12 @@ def _merged_message_metadata(
 _FOLLOW_UP_QUESTION_KEYS = (
     "question_id", "message_id", "text", "kind", "priority",
     "options", "document", "seq", "status", "created_at",
+    # «أسئلة الكاتب»: present on the writer's rows only.
+    "asked_by", "multi", "request_id",
 )
+#: The waiting request on the same event, and the writer planner's progress line.
+_WRITER_REQUEST_KEYS = ("request_id", "before", "asked_at", "item_id", "draft_no", "question_ids")
+_DRAFT_KEYS = ("draft_thread_id", "draft_no", "based_on_item_id", "change_label")
 
 
 def _follow_up_question_payload(raw: Any) -> dict | None:
@@ -740,7 +746,11 @@ def _touches_follow_up_questions(
     carries answers / skips, or the feature is on for the user (then ANY message
     parks the open questions). False = no DB call, no thread hop — today's path.
     Cheap: settings + allowlist only."""
-    return bool(question_answers or skipped_question_ids) or follow_up_questions_enabled(user_id)
+    return (
+        bool(question_answers or skipped_question_ids)
+        or follow_up_questions_enabled(user_id)
+        or writer_lead_enabled(user_id)
+    )
 
 
 def _plan_choice_dict(plan_choice: Any) -> dict:
@@ -777,6 +787,8 @@ async def send_message_stream(
     client_features: list[str] | None = None,
     question_answers: list[Any] | None = None,
     skipped_question_ids: list[str] | None = None,
+    open_item_id: str | None = None,
+    writer_choice: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Main message pipeline. Yields SSE-formatted strings.
@@ -792,6 +804,10 @@ async def send_message_stream(
     ``question_answers`` (``requests.QuestionAnswer`` or dicts) and
     ``skipped_question_ids`` are applied to ``conversation_questions`` after the
     user message is saved and before the AI call. All None = today's call.
+
+    ``open_item_id`` (the draft on the user's screen) and ``writer_choice``
+    («اكتب مباشرة») are published for the writer planner the same way
+    (``writer_lead_flags.set_writer_turn``); nothing else reads them.
 
     1. Save user message + assistant placeholder in ONE atomic insert
        (BEFORE AI call — crash-safe)
@@ -1144,6 +1160,9 @@ async def send_message_stream(
     # answer_message_id = this message), every other open row → pending. No DB
     # call when nothing was answered / skipped and the feature is off for the
     # user. Never fails the send.
+    # Published to the writer planner only once stored: when the write fails, the
+    # message is read as typed text and no answer is lost.
+    answered_question_ids: list[str] = []
     if _touches_follow_up_questions(user_id, question_answers, skipped_question_ids):
         try:
             await run_db(
@@ -1156,6 +1175,12 @@ async def send_message_stream(
                 skipped_question_ids=skipped_question_ids,
                 attached_ids=linked_attachment_ids,
             )
+            answered_question_ids = [
+                str(a["question_id"] if isinstance(a, dict) else a.question_id) for a in question_answers or []
+            ]
+            if writer_choice == WRITE_NOW:
+                # They name the request to go on with when it is not the last one.
+                answered_question_ids += list(skipped_question_ids or [])
         except Exception as e:  # noqa: BLE001
             logger.warning(
                 "follow-up questions: recording answers failed for message %s (%s)",
@@ -1348,6 +1373,7 @@ async def send_message_stream(
                         }
                         if event.get("subtype") is not None:
                             payload["subtype"] = event["subtype"]
+                        payload.update({k: event[k] for k in _DRAFT_KEYS if event.get(k) is not None})
                         await queue.put(_sse_event("workspace_item_created", payload))
 
                     elif event_type == "workspace_item_updated":
@@ -1364,6 +1390,14 @@ async def send_message_stream(
                             captured_artifact_ids.append(updated_id)
                         await queue.put(_sse_event("workspace_item_updated", {
                             "item_id": updated_id,
+                            # An earlier draft the user asked to see again.
+                            **({"open": True} if event.get("open") else {}),
+                        }))
+
+                    elif event_type == "writer_progress":
+                        await queue.put(_sse_event("writer_progress", {
+                            "phase": event.get("phase"),
+                            **({"draft_no": event["draft_no"]} if event.get("draft_no") else {}),
                         }))
 
                     elif event_type == "workspace_item_locked":
@@ -1560,7 +1594,11 @@ async def send_message_stream(
                         ]
                         if questions:
                             captured_follow_up_questions[:] = [
-                                {"question_id": q["question_id"], "text": q["text"]}
+                                {
+                                    "question_id": q["question_id"], "text": q["text"],
+                                    # Who is waiting for it, not who first asked it.
+                                    **({"asked_by": "writer"} if event.get("writer_request") else {}),
+                                }
                                 for q in questions
                             ]
                             # After the LAST token: flush the decode tail first
@@ -1571,6 +1609,9 @@ async def send_message_stream(
                             await queue.put(_sse_event("follow_up_questions", {
                                 "message_id": str(event.get("message_id") or assistant_msg_id),
                                 "questions": questions,
+                                **({"writer_request": {
+                                    k: request_info.get(k) for k in _WRITER_REQUEST_KEYS
+                                }} if (request_info := event.get("writer_request")) else {}),
                             }))
 
                     elif event_type == "follow_up_questions_pending":
@@ -1845,12 +1886,17 @@ async def send_message_stream(
     # no await in between: the copy is taken, and this request's own context
     # does not keep the value.
     _sheet_token = set_client_follow_up_sheet(client_features)
+    _writer_token = set_writer_turn(
+        client_features=client_features, open_item_id=open_item_id,
+        writer_choice=writer_choice, question_ids=answered_question_ids,
+    )
     try:
         heartbeat_task = asyncio.create_task(heartbeat_producer())
         pipeline_task = asyncio.create_task(pipeline_producer())
     finally:
         try:
             _sheet_token.var.reset(_sheet_token)
+            _writer_token.var.reset(_writer_token)
         except Exception:  # noqa: BLE001
             pass
 
