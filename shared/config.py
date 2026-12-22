@@ -700,6 +700,17 @@ class Settings(BaseSettings):
     FOLLOW_UP_QUESTIONS_ENABLED: bool = False
     FOLLOW_UP_QUESTIONS_USERS: Optional[str] = None
 
+    # ── Writer planner owns all writing; drafts are threads — writer_lead_drafts.md
+    # On: the writer planner takes every request about a written document (small
+    # edit, summary, rewrite, new section), holds the conversation between
+    # messages, asks up to 3 questions first, and never overwrites or deletes a
+    # draft. Migration 257 must be applied first. Off: today's behaviour,
+    # including the revision that replaces the old document. *_USERS:
+    # comma-separated users.user_id; empty = everyone. Env var name == field name
+    # (no validation_alias).
+    WRITER_LEAD_ENABLED: bool = False
+    WRITER_LEAD_USERS: Optional[str] = None
+
     # ── «البحث التكميلي» — .claude/plans/supplementary_search.md ──────────────
     # On: when the planner names earlier reports the new message builds on, the
     # deep search runs in completion mode (graded earlier sub-queries, carried

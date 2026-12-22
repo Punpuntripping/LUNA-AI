@@ -117,6 +117,7 @@ from agents.utils.prior_coverage import NEW_FILE_MAX_CHARS, analyzer_enabled, fi
 from agents.utils.reading_corrections import with_corrections
 from agents.utils.reply_guard import ReplyGuard, scrub_reply
 from agents.utils.usage_sink import bind_run_id, collect_llm_calls, record_call
+from agents.utils.writer_lead_flags import bind_writer_lead, writer_lead_on
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
 from shared.observability import get_logfire
@@ -132,7 +133,8 @@ _logfire = get_logfire()
 
 # Workspace item kinds counted toward the per-conversation cap.
 # ⚠ The DB trigger enforce_artifact_cap() holds its own copy of this number
-# (migration 236) — change both together, DB first when raising.
+# (migration 236; 257 counts a draft thread once) — change both together, DB
+# first when raising.
 _CAP_KINDS = ("agent_search", "agent_writing", "note")
 _WORKSPACE_CAP = 45
 
@@ -269,11 +271,16 @@ def _count_artifact_kinds(supabase: SupabaseClient, conversation_id: str) -> int
     in the per-conversation cap. The count is done Python-side (no ``count=exact``)
     because the memo exclusion keys on a JSON field whose NULL semantics make a
     PostgREST ``neq`` filter unsafe (NULL <> 'memo' is NULL, not true).
+
+    With drafts as threads on for this turn (``writer_lead_on``) a thread counts
+    once, as in enforce_artifact_cap() since migration 257.
     """
+    threads_on = writer_lead_on()
+    columns = "item_id, kind, metadata" + (", draft_thread_id" if threads_on else "")
     try:
         result = (
             supabase.table("workspace_items")
-            .select("item_id, kind, metadata")
+            .select(columns)
             .eq("conversation_id", conversation_id)
             .in_("kind", list(_CAP_KINDS))
             .is_("deleted_at", "null")
@@ -285,10 +292,16 @@ def _count_artifact_kinds(supabase: SupabaseClient, conversation_id: str) -> int
         return 0
 
     count = 0
+    seen_threads: set[str] = set()
     for row in rows:
         md = row.get("metadata") or {}
         if row.get("kind") == NOTE_KIND and isinstance(md, dict) and md.get("subtype") == MEMO_SUBTYPE:
             continue  # pinned memo — exempt from the cap
+        thread = row.get("draft_thread_id") if threads_on else None
+        if thread:
+            if thread in seen_threads:
+                continue  # another draft of a counted thread
+            seen_threads.add(thread)
         count += 1
     return count
 
@@ -3233,6 +3246,8 @@ async def handle_message(
     _codec_token = set_active_codec(codec)
     # Set even when None: a turn must never inherit another turn's gate.
     _gate_token = _quota.set_deep_search_gate(deep_search_gate)
+    # writer_lead_drafts.md: resolved once for the turn (never for a headless pin).
+    bind_writer_lead(None if pinned_plan is not None else user_id)
     try:
         with collect_llm_calls(
             supabase,
