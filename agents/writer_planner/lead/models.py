@@ -95,7 +95,7 @@ class WriterLeadDecision(BaseModel):
     ))
     notes_md: str | None = Field(default=None, description=(
         "Your notes for the next turns of this conversation: what was written, what the user insisted on, "
-        "what is open. Replaces the notes shown in <your_notes>. Null keeps them."
+        "what is open. Leave out the length, tone and what-to-keep choices of a finished request. Replaces the notes shown in <your_notes>. Null keeps them."
     ))
     rationale: str = Field(default="", description="One line, for the logs.")
 

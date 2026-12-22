@@ -269,7 +269,9 @@ DRAFT_MEMORY_NOTE = """\
 ## Conversation memory (context only)
 Use the block below only to read this request correctly: who a name refers to, \
 what the user means. It is not a request to edit, and its values may come from \
-another draft.
+another draft. A tone, a length or a what-to-keep choice in it was made for an \
+earlier document: follow one only when the request itself asks for it. A section \
+rewritten without a named tone keeps the tone the document already has.
 """
 DRAFT_VALUES_NOTE = """\
 ## The draft's own values stay
