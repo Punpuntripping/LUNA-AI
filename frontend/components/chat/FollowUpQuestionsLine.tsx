@@ -46,7 +46,10 @@ export const FollowUpQuestionsLine = memo(function FollowUpQuestionsLine({
   const request = requests?.find((r) =>
     questions.some((q) => q.asked_by === "writer" && q.request_id === r.request_id),
   );
-  const waits = questions.some((q) => q.status === "open");
+  const waits = request !== undefined && questions.some((q) => q.status === "open");
+  // Its request was served and this question was left unanswered: still the
+  // writer's, whoever answers it later.
+  const byWriter = request !== undefined || questions.some((q) => q.asked_by === "writer");
 
   const handleOpen = useCallback(() => {
     openSheet(
@@ -78,20 +81,20 @@ export const FollowUpQuestionsLine = memo(function FollowUpQuestionsLine({
         aria-hidden="true"
         className={cn(
           "flex h-4 w-4 shrink-0 items-center justify-center rounded-full",
-          request ? "bg-info" : "bg-primary/20",
+          byWriter ? "bg-info" : "bg-primary/20",
         )}
       >
-        <span className={cn("h-2 w-2 rounded-full", request ? "bg-info-fg" : "bg-primary")} />
+        <span className={cn("h-2 w-2 rounded-full", byWriter ? "bg-info-fg" : "bg-primary")} />
       </span>
       <span className="min-w-0">
-        {!request
+        {!byWriter
           ? FOLLOW_UP_COPY.line
           : waits
             ? WRITER_QUESTIONS_COPY.line
             : WRITER_QUESTIONS_COPY.title}
       </span>
       <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-semibold tabular-nums text-foreground">
-        {questions.length}
+        {request?.question_ids.length ?? questions.length}
       </span>
       <ChevronLeft
         className="h-4 w-4 shrink-0 transition-transform group-hover:-translate-x-0.5"

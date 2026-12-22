@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type CSSProperties } from "react";
 import { useParams } from "next/navigation";
 import { PanelRightOpen } from "lucide-react";
 import { Sidebar } from "@/components/sidebar/Sidebar";
@@ -271,6 +271,13 @@ export function ChatLayoutClient({ children }: ChatLayoutClientProps) {
             paddingTop: "env(safe-area-inset-top)",
             // The dock below carries the inset itself.
             paddingBottom: docked ? undefined : "env(safe-area-inset-bottom)",
+            // The draft's own action bar is `fixed`: it sits on top of the dock.
+            ...(docked
+              ? ({
+                  "--action-bar-bottom": `var(${CHAT_DOCK_HEIGHT_VAR}, 0px)`,
+                  "--action-bar-inset": "0px",
+                } as CSSProperties)
+              : {}),
             paddingLeft: "env(safe-area-inset-left)",
             paddingRight: "env(safe-area-inset-right)",
           }}

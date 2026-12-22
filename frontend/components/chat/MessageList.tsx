@@ -124,7 +124,8 @@ export function MessageList({
           : (item.metadata as { subtype?: string } | undefined)?.subtype,
         // Migration 052 alias: lets the chips echo the «WI-1» the reply text
         // cites, so the sentence and the button name the same thing.
-        wi_seq: item.wi_seq,
+        // A draft goes by its number in the thread, not by a «WI-1».
+        wi_seq: isThreadDraft(item) ? undefined : item.wi_seq,
         // «من مستنداتك» under the button: only a report whose (visible) body
         // carries a file tag can have file refs — the others are never asked.
         hasFileRefs:

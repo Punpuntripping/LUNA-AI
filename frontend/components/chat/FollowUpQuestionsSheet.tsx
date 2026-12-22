@@ -52,6 +52,7 @@ import type { Attachment } from "@/types";
 import {
   WRITER_QUESTIONS_COPY,
   buildWriterReply,
+  writerWaitLeft,
   type WriterRequest,
 } from "@/lib/contracts/follow-up-questions";
 import {
@@ -193,6 +194,11 @@ export function FollowUpQuestionsSheet({
   className,
 }: FollowUpQuestionsSheetProps) {
   const isWriter = writerRequest !== undefined;
+  /** The writer is waiting on this sheet. Reopened after the wait, it can be
+   *  left with ✕ like any other: nothing hangs on it. */
+  const [writerWaits] = useState(
+    () => writerRequest !== undefined && writerWaitLeft(writerRequest, Date.now()) > 0,
+  );
   /** «اكتب مباشرة» was pressed. */
   const [writeNow, setWriteNow] = useState(false);
   const [items] = useState(() => questions);
@@ -273,13 +279,13 @@ export function FollowUpQuestionsSheet({
   // (only `open` rows need the PATCH); the unsent answers are dropped.
   const closeSheet = useCallback(() => {
     // The writer's sheet ends by answering, by «اكتب مباشرة» or with its clock.
-    if (isWriter) return;
+    if (writerWaits) return;
     onClose(
       items
         .filter((q) => q.status === "open" && skippedIds.includes(q.question_id))
         .map((q) => q.question_id),
     );
-  }, [isWriter, items, skippedIds, onClose]);
+  }, [writerWaits, items, skippedIds, onClose]);
 
   // The wait is over: nothing is written, and the questions stay open under
   // «الأسئلة المعلقة».
@@ -633,7 +639,9 @@ export function FollowUpQuestionsSheet({
       >
         {named && (
           <SheetHeader
+            byWriter={isWriter || question.asked_by === "writer"}
             request={writerRequest}
+            closable={!writerWaits}
             step={
               isWriter && showCounter && phase === "asking"
                 ? { index, total, onBack: goBack, counterId, backLabel: COPY.previous }
@@ -641,7 +649,7 @@ export function FollowUpQuestionsSheet({
             }
           />
         )}
-        {!isWriter && (
+        {!writerWaits && (
         <button
           type="button"
           onClick={closeSheet}

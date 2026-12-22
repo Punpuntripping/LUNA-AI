@@ -17,11 +17,17 @@ import {
  * to do, or «أسئلة المتابعة من البحث» (writer_lead_drafts.md §3.7).
  */
 export function SheetHeader({
+  byWriter,
   request,
+  closable,
   step,
 }: {
-  /** Set on the writer's sheet. */
+  /** Who asked the question on screen. */
+  byWriter: boolean;
+  /** Set while the writer waits for the answers. */
   request: WriterRequest | undefined;
+  /** The sheet draws its own ✕ over the strip's end. */
+  closable: boolean;
   /** «2 من 3» with the way back (the writer's sheet; the search's has its own). */
   step: {
     index: number;
@@ -31,19 +37,20 @@ export function SheetHeader({
     backLabel: string;
   } | null;
 }) {
-  const Icon = request ? PenLine : MessageCircleQuestion;
+  const Icon = byWriter ? PenLine : MessageCircleQuestion;
   return (
     <div
       data-testid="follow-up-owner"
       className={cn(
         "flex shrink-0 items-center gap-2 px-4 py-2 sm:px-5",
-        request ? "bg-info text-info-fg" : "min-h-12 bg-brand-soft pe-12 text-brand-soft-fg",
+        byWriter ? "bg-info text-info-fg" : "bg-brand-soft text-brand-soft-fg",
+        closable && "min-h-12 pe-12 sm:pe-12",
       )}
     >
       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
       <div className="min-w-0 flex-1 leading-normal">
         <p className="text-sm font-bold">
-          {request ? WRITER_QUESTIONS_COPY.title : WRITER_QUESTIONS_COPY.searchTitle}
+          {byWriter ? WRITER_QUESTIONS_COPY.title : WRITER_QUESTIONS_COPY.searchTitle}
         </p>
         {request && <p className="text-xs tabular-nums">{writerRequestLine(request)}</p>}
       </div>

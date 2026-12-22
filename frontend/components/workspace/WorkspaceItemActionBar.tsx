@@ -196,8 +196,9 @@ export function WorkspaceItemActionBar({
         className={cn(
           dockedBar
             ? // Full-width dock at the viewport bottom, above the overlay's own
-              // chrome and padded for the home indicator.
-              "fixed inset-x-0 bottom-0 z-30 flex h-[calc(3rem+env(safe-area-inset-bottom))] select-none items-center gap-1 overflow-x-auto border-t bg-background/95 px-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_3px_rgba(0,0,0,0.08)] backdrop-blur supports-[backdrop-filter]:bg-background/90"
+              // chrome and padded for the home indicator. Over an open draft the
+              // chat's message box is below it (ChatLayoutClient sets the two vars).
+              "fixed inset-x-0 bottom-[var(--action-bar-bottom,0px)] z-30 flex h-[calc(3rem+var(--action-bar-inset,env(safe-area-inset-bottom)))] select-none items-center gap-1 overflow-x-auto border-t bg-background/95 px-2 pb-[var(--action-bar-inset,env(safe-area-inset-bottom))] shadow-[0_-1px_3px_rgba(0,0,0,0.08)] backdrop-blur supports-[backdrop-filter]:bg-background/90"
             : floating
               ? "absolute z-20 flex select-none items-center gap-1 rounded-lg border bg-background/95 px-1.5 py-1 shadow-md backdrop-blur supports-[backdrop-filter]:bg-background/80"
               : "mt-6 flex items-center gap-1.5 border-t pt-3",
