@@ -141,6 +141,25 @@ Reuse `conversation_questions`, its sheet and its answer flow. Migration adds:
 - `GET /questions` returns writer questions only to clients that ask for them, and the send declares
   `client_features: ["writer_questions"]`. Without it (today's app) the planner asks in plain text.
 
+### 3.5b Answered questions reach the planner and the writer in full (owner, 2026-12-22)
+
+Gap today: the planner sees an answer only inside the chat history, so after the conversation is
+compacted it gets a summary of it. The writer never gets the answer: it works from the planner's
+`intent_ar` and `plan_md`. A long answer loses its conditions on the way.
+
+- Load every `answered` row of `conversation_questions` for the conversation, search and writer
+  alike, from the table and not from the chat. Compaction then cannot remove it.
+- New block `<answered_questions>` for the planner AND the writer: who asked, the question, the
+  choices offered, the choice picked, the user's own words, names of attached files, date.
+  The planner also gets `why_open`. Nothing is cut or reworded.
+- Prompt rule: an answer often says more than was asked (facts, deadlines, what to stress, wording
+  to avoid). Use every part of it. Later statements win over earlier ones. If two parts truly
+  conflict and it changes the document, ask.
+- Do not ask again what an answer already settles.
+- Encoded with the active codec before any model reads it. Reads filter on user and conversation.
+- If a very long conversation needs a bound, drop whole oldest answers from the block and leave a
+  line saying so; never shorten one.
+
 ### 3.6 API
 
 - `SendMessageRequest`: optional `open_item_id` (ownership checked) and `writer_choice` (`write_now`).
@@ -203,7 +222,11 @@ Replay the lawyer's conversation with invented data:
 11. Another user's `open_item_id` → ignored.
 12. Today's app: every draft opens, and writer questions arrive as text.
 
-Run 1–6 several times each on the production writer model, since prompt behaviour varies.
+13. A long answer with several instructions (use all the arguments, file before a date, avoid harsh
+    wording, stress one point) → reaches planner and writer word for word, also after compaction,
+    and the document follows each instruction.
+
+Run 1–6 and 13 several times each on the production writer model, since prompt behaviour varies.
 
 ## 6. Risks
 
