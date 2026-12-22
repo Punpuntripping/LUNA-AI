@@ -203,12 +203,12 @@ def _render_one(item: AnsweredQuestion, n: int, *, planner: bool, current: str |
 
 
 def finished_choices(items: list[AnsweredQuestion], current: str | None) -> str:
-    """The choices picked for earlier writing requests, one line each, encoded."""
+    """What was picked or typed for earlier writing requests, one line each, encoded."""
     from backend.app.services.masking_service import encode_active
 
     return encode_active("\n".join(
-        f"- {' / '.join(a.questions)} → {'، '.join(a.choices)}"
-        for a in items if a.is_earlier(current) and a.choices
+        f"- {' / '.join(a.questions)} → {' '.join('، '.join((*a.choices, a.text)).split())[:300]}"
+        for a in items if a.is_earlier(current)
     ))
 
 

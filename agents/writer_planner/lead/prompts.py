@@ -352,14 +352,6 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
             f"Open on the user's screen now: {open_draft.alias} (المسودة {open_draft.no}). A request that names no "
             "draft is about this one, whatever the chat last opened or discussed.", "",
         ]
-    finished = finished_choices(ctx.answered, ctx.current_request)
-    if finished:
-        parts += [
-            "Picked for EARLIER writing requests, which are done:", finished,
-            "Those about tone, style, length, structure or what to keep are over. They settle nothing now: leave "
-            "them out of plan_md, intent_ar and change_label, and ask again where a question is due. With no "
-            "answer now, the document keeps the tone of the draft it is built on. Facts among them still hold.", "",
-        ]
     parts += [
         "# Templates — the user's own (خاص) + ours (عام), titles only", "",
         "<templates_catalog>", base._render_templates_catalog(deps.user_templates), "</templates_catalog>", "",
@@ -368,6 +360,17 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
         f" | Plan settled: {'yes' if ctx.plan_settled else 'no'}"
         f" | Questions already asked for this request: {'yes' if ctx.questions_spent else 'no'}",
     ]
+    finished = finished_choices(ctx.answered, ctx.current_request)
+    if finished:
+        # Last, so it is read after the chat, the memory and the notes that repeat them.
+        parts += [
+            "", "# Finished choices", "",
+            "The user said this for EARLIER writing requests, which are done:", finished,
+            "The tone, style, length, structure and what-to-keep in it are over, also where the chat, the memory or "
+            "your notes repeat them. This request names its own, or has none. When it has none, first ask where a "
+            "question is due; if the user wants no questions, the tone is that of the draft in based_on, and "
+            "plan_md says so («النبرة: نبرة المسودة المبنية عليها كما هي»). Facts of the case above still hold.",
+        ]
     return "\n".join(parts)
 
 
