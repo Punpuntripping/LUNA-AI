@@ -136,6 +136,12 @@ agents/router/tests/*
 !agents/router/tests/test_wi_preview_lock.py
 !agents/router/tests/test_attachment_agent_router.py
 !agents/router/tests/test_analyzer_files_router.py
+!agents/router/tests/test_writer_lead_router.py
+# the writer planner owns all writing (writer_lead_drafts.md §5): a lost draft, an
+# answer the writer never read, or a flag-off query of a column that does not exist
+# yet all fail silently
+!agents/writer_planner/lead/tests/
+!backend/tests/test_writer_lead_api.py
 !agents/memory/ocr_extractor/tests/
 !agents/deep_search_v4/tests/
 agents/deep_search_v4/tests/*

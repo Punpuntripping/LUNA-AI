@@ -151,7 +151,10 @@ jobs:
             agents/tests/test_router_reply_chips.py \
             agents/tests/test_artifact_analyzer_files.py \
             agents/tests/test_analyzer_files_gate.py \
-            agents/router/tests/test_analyzer_files_router.py
+            agents/router/tests/test_analyzer_files_router.py \
+            agents/router/tests/test_writer_lead_router.py \
+            agents/writer_planner/lead/tests/ \
+            backend/tests/test_writer_lead_api.py
 
   frontend:
     name: Frontend
