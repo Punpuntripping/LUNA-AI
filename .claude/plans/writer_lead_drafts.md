@@ -244,3 +244,11 @@ Run 1–6 and 13 several times each on the production writer model, since prompt
   Owner said no on 2026-12-22.
 - The masked-numbers leak (another session has it).
 - Misread files and the strategy debate from the same conversation.
+
+## Added 2026-12-23 (owner)
+
+- Rewriting one section is an edit: next draft of the same document, the other sections word for word. Expanding it with new arguments or research is still a new writer.
+- A draft that is edited or summarized keeps its own numbers, dates and names. When the user gave another value later, the reply names both and offers to update it everywhere.
+- Length, tone and what-to-keep answers belong to the request they were asked for. Facts in answers still reach every writing task in full.
+- A plan put by the old planner before the switch is finished by the old planner.
+- On for every user since 2026-12-23. Rollback: `WRITER_LEAD_ENABLED=false`.
