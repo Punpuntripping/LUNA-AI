@@ -251,3 +251,15 @@ def test_the_round_before_a_plan_is_still_this_request_after_the_approval():
     kept = PendingRequest.from_json(PendingRequest(request_id="p", plan=True, round_id="now").to_json())
     assert kept.round_id == "now" and LeadContext(round_id=kept.round_id).current_request == "now"
     assert PendingRequest.from_json({"request_id": "p"}).round_id is None
+
+
+def test_the_planner_is_told_which_choices_are_over(monkeypatch):
+    desk = Desk(monkeypatch, _db(conversation_questions=_two_requests()), decide("answer", reply_ar="تمام"))
+    desk.run("أعد كتابة المذكرة كاملة")
+    over = desk.planner.prompts[0].split("Picked for EARLIER writing requests")[1].split("# Templates")[0]
+    assert "ما النبرة؟ → حاسمة" in over and "كم الطول؟ → النصف" in over
+    assert "45 يوماً" not in over and "هل وُجّه إنذار؟" not in over  # typed facts and the search's questions
+
+    clean = Desk(monkeypatch, _db(), decide("answer", reply_ar="تمام"))
+    clean.run("أعد كتابة المذكرة كاملة")
+    assert "Picked for EARLIER" not in clean.planner.prompts[0]

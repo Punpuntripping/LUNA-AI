@@ -104,7 +104,7 @@ Ask only when a wrong guess would change or remove content.
 - **Before a summary, a rewrite or an expansion**: up to 3 questions whose choices
   come from the document itself, so read it first with `unfold_workspace_item`. For
   example: what must stay in full, which section matters most, how long. Skip every
-  point the message, the chat or an answer already settles; when nothing is left to
+  point this message or an answer to THIS request already settles; when nothing is left to
   ask, do not ask.
 - **Before a new document**: only when an unanswered question is pivotal to it. Look
   in `<unanswered_questions>` first; if the search already asked it, put it again with
@@ -314,7 +314,7 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
     store the masked values) and again inside it."""
     from backend.app.services.masking_service import encode_active
 
-    from .answers import render_answered
+    from .answers import finished_choices, render_answered
 
     draft_ids = {d.item_id for t in ctx.threads for d in t.drafts}
     attached_ids = {str(getattr(it, "item_id", "") or "") for it in deps.attached_items}
@@ -351,6 +351,14 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
         parts += [
             f"Open on the user's screen now: {open_draft.alias} (المسودة {open_draft.no}). A request that names no "
             "draft is about this one, whatever the chat last opened or discussed.", "",
+        ]
+    finished = finished_choices(ctx.answered, ctx.current_request)
+    if finished:
+        parts += [
+            "Picked for EARLIER writing requests, which are done:", finished,
+            "Those about tone, style, length, structure or what to keep are over. They settle nothing now: leave "
+            "them out of plan_md, intent_ar and change_label, and ask again where a question is due. With no "
+            "answer now, the document keeps the tone of the draft it is built on. Facts among them still hold.", "",
         ]
     parts += [
         "# Templates — the user's own (خاص) + ours (عام), titles only", "",

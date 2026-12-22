@@ -35,8 +35,9 @@ _PLANNER_NOTE = (
 )
 _EARLIER_NOTE = (
     "An answer marked for=\"an earlier writing request\" chose the length, tone, structure "
-    "or what to keep for THAT document only: do not apply those choices now. Facts of the "
-    "case in it still hold."
+    "or what to keep for THAT document only: do not apply those choices now, even where the "
+    "conversation memory repeats them. When nothing asked for now names a tone, keep the tone of "
+    "the document this one is built on. Facts of the case in it still hold."
 )
 _EDIT_NOTE = (
     "Questions the user has answered in this conversation, in full, oldest first. They say what "
@@ -201,6 +202,16 @@ def _render_one(item: AnsweredQuestion, n: int, *, planner: bool, current: str |
     return "\n".join(lines)
 
 
+def finished_choices(items: list[AnsweredQuestion], current: str | None) -> str:
+    """The choices picked for earlier writing requests, one line each, encoded."""
+    from backend.app.services.masking_service import encode_active
+
+    return encode_active("\n".join(
+        f"- {' / '.join(a.questions)} → {'، '.join(a.choices)}"
+        for a in items if a.is_earlier(current) and a.choices
+    ))
+
+
 def render_answered(
     items: list[AnsweredQuestion], *, planner: bool, current: str | None = None, for_edit: bool = False,
     max_chars: int = MAX_CHARS,
@@ -233,4 +244,4 @@ def render_answered(
     return encode_active("\n".join(lines))
 
 
-__all__ = ["AnsweredQuestion", "MAX_CHARS", "load_answered", "render_answered"]
+__all__ = ["AnsweredQuestion", "MAX_CHARS", "finished_choices", "load_answered", "render_answered"]
