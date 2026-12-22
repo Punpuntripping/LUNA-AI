@@ -2,6 +2,8 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { Lock, AlertTriangle } from "lucide-react";
+import { DraftBar } from "@/components/workspace/DraftBar";
+import { isThreadDraft } from "@/lib/contracts/draft-threads";
 import { MarkdownDocEditor } from "@/components/workspace/MarkdownDocEditor";
 import { ReferencePanel } from "@/components/workspace/ReferencePanel";
 import { ShareArtifactDialog } from "@/components/workspace/ShareArtifactDialog";
@@ -267,8 +269,12 @@ export function NoteEditor({ item }: NoteEditorProps) {
     }
   };
 
+  // A draft of a thread: the pane's header has its title, this bar the rest.
+  const isDraft = isThreadDraft(item) && !!item.conversation_id;
+
   const headerSlot = (
     <>
+      {isDraft && <DraftBar conversationId={item.conversation_id as string} />}
       {isLocked && (
         <div className="flex items-center gap-2 border-b bg-warning px-4 py-2 text-xs text-warning-fg">
           <Lock className="h-3.5 w-3.5" />
@@ -355,6 +361,7 @@ export function NoteEditor({ item }: NoteEditorProps) {
         bodyPlaceholder={
           item.kind === "note" ? "اكتب ملاحظاتك هنا..." : "محتوى المسودة..."
         }
+        hideTitle={isDraft}
         headerSlot={headerSlot}
         footerSlot={footerSlot}
         onShare={isShareable ? () => setShareOpen(true) : undefined}

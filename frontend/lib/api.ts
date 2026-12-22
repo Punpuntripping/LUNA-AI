@@ -82,7 +82,10 @@ import type {
   WorkspaceItemFileRefsResponse,
   WorkspaceItemReferencesResponse,
 } from "@/lib/contracts";
-import { FOLLOW_UP_SHEET_FEATURE } from "@/lib/contracts/follow-up-questions";
+import {
+  FOLLOW_UP_SHEET_FEATURE,
+  WRITER_QUESTIONS_FEATURE,
+} from "@/lib/contracts/follow-up-questions";
 import { supabase } from "@/lib/supabase";
 import { loginHref } from "@/lib/safe-next";
 import { getLastAuthIdentity } from "@/lib/auth-identity";
@@ -754,6 +757,10 @@ export const messagesApi = {
       question_answers?: FollowUpAnswer[];
       /** «أسئلة المتابعة» sheet: the questions skipped in the same sheet. */
       skipped_question_ids?: string[];
+      /** The draft on screen (SendMessagePayload.open_item_id). */
+      open_item_id?: string;
+      /** «اكتب مباشرة» (SendMessagePayload.writer_choice). */
+      writer_choice?: "write_now";
     }
   ): Promise<Response> => {
     const url = `${API_BASE}${API_PREFIX}/conversations/${conversationId}/messages`;
@@ -770,7 +777,7 @@ export const messagesApi = {
       // one place the web POSTs a message, so no caller can forget it.
       const body: Record<string, unknown> = {
         content,
-        client_features: [FOLLOW_UP_SHEET_FEATURE],
+        client_features: [FOLLOW_UP_SHEET_FEATURE, WRITER_QUESTIONS_FEATURE],
       };
       if (options?.attachment_ids?.length) body.attachment_ids = options.attachment_ids;
       if (options?.plan_choice) body.plan_choice = options.plan_choice;
@@ -780,6 +787,8 @@ export const messagesApi = {
       if (options?.skipped_question_ids?.length) {
         body.skipped_question_ids = options.skipped_question_ids;
       }
+      if (options?.open_item_id) body.open_item_id = options.open_item_id;
+      if (options?.writer_choice) body.writer_choice = options.writer_choice;
       return fetch(url, {
         method: "POST",
         headers,
@@ -814,7 +823,11 @@ export const followUpQuestionsApi = {
    * (the late path's poll).
    */
   list: (conversationId: string, opts?: { messageId?: string }) => {
-    const searchParams = new URLSearchParams({ status: "open,pending" });
+    const searchParams = new URLSearchParams({
+      status: "open,pending",
+      // This client shows «أسئلة الكاتب» too.
+      include: "writer",
+    });
     if (opts?.messageId) searchParams.set("message_id", opts.messageId);
     return api.get<FollowUpQuestionsResponse>(
       `/conversations/${encodeURIComponent(conversationId)}/questions?${searchParams.toString()}`,

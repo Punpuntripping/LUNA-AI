@@ -9,6 +9,9 @@ export interface CreatedCard {
   item_id: string;
   kind: string;
   subtype?: string | null;
+  /** Set on a draft of a thread (lib/contracts/draft-threads). */
+  draft_thread_id?: string | null;
+  draft_no?: number | null;
 }
 
 /** What a run remembers between its cards and its `done`. */

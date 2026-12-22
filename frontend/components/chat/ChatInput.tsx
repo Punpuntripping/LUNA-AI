@@ -103,6 +103,8 @@ interface ChatInputProps {
    * read-only demo conversation.
    */
   topSlot?: ReactNode;
+  /** The hint in the empty box, when a draft is open. */
+  placeholder?: string;
 }
 
 /**
@@ -137,6 +139,7 @@ export function ChatInput({
   conversationId,
   onRequireConversation,
   topSlot,
+  placeholder = "اكتب رسالتك هنا...",
 }: ChatInputProps) {
   const [content, setContent] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -1386,7 +1389,7 @@ export function ChatInput({
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           onFocus={handleTextareaFocus}
-          placeholder="اكتب رسالتك هنا..."
+          placeholder={placeholder}
           minRows={1}
           maxRows={6}
           readOnly={isStreaming}

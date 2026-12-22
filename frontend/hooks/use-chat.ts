@@ -48,6 +48,9 @@ import {
   trackRunPaused,
   trackWiCreated,
 } from "@/components/analytics/run-tracker";
+import { openDraftId } from "@/hooks/use-open-draft";
+import { flushPendingEdits } from "@/lib/pending-edits";
+import { isThreadDraft } from "@/lib/contracts/draft-threads";
 import { useRunVisibility } from "@/components/analytics/useRunVisibility";
 import type {
   Attachment,
@@ -71,6 +74,7 @@ import type {
   SSEAgentResumed,
   SSEWorkspaceItemCreated,
   SSEWorkspaceItemUpdated,
+  SSEWriterProgress,
   SSEWorkspaceItemLocked,
   SSEWorkspaceItemUnlocked,
   SSEReferencedExistingItem,
@@ -112,6 +116,8 @@ export interface FollowUpSendPayload {
   attachmentIds: string[];
   /** The same files, for the optimistic bubble. */
   attachments: Attachment[];
+  /** «اكتب مباشرة» on the writer's questions. */
+  writerChoice?: "write_now";
 }
 
 /**
@@ -416,8 +422,12 @@ export function useSendMessage(): UseSendMessageReturn {
       // assistant bubble renders its «افتح البحث العميق …» button the moment
       // the run seals.
       const autoOpenCard = (card: CreatedCard) => {
-        if (isMobileViewport()) return;
         const chat = useChatStore.getState();
+        // On a phone only over an open draft: the user is already in the pane,
+        // and the new draft takes the place of the one they asked to change.
+        if (isMobileViewport() && !(isThreadDraft(card) && openDraftId(qc, conversationId))) {
+          return;
+        }
         const paneWasOpen =
           chat.workspaceByConversation[conversationId]?.isOpen ?? false;
         // A legal analysis or «بحث شامل» gets the room: chat at 40%, pane 60%
@@ -455,11 +465,36 @@ export function useSendMessage(): UseSendMessageReturn {
       // cached row's metadata at `done`, like `liveNextSteps`.
       let liveTemplatesUsed: TemplateUsed[] | undefined;
 
+      // The draft on screen: what a change asked for here applies to. Its hand
+      // edits are saved first, so the writer builds on what the user sees. When
+      // they cannot be saved nothing is sent — a new draft without them would
+      // look like they were lost.
+      const openItemId = openDraftId(qc, conversationId);
+      if (openItemId && !(await flushPendingEdits(openItemId))) {
+        noteRunAborted(analyticsRunToken);
+        followUpByOptimisticId.delete(optimisticId);
+        removeOptimisticMessage(qc, conversationId, optimisticId);
+        if (content && !planChoice && !followUp) {
+          useChatStore.getState().injectComposerText(content, conversationId);
+        }
+        setError(conversationId, "تعذّر حفظ تعديلاتك على المسودة المفتوحة، فلم تُرسل رسالتك. حاول مرة أخرى.");
+        return;
+      }
+      // Phone: the open draft covers the thread. Once this run is over, a reply
+      // that brought no draft and no questions is under it — uncover it.
+      let writerShowed = false;
+      const uncoverReply = () => {
+        if (!openItemId || writerShowed || !isMobileViewport()) return;
+        useChatStore.getState().closeWorkspace(conversationId);
+      };
+
       const sendOptions = {
         attachment_ids: attachmentIds.length ? attachmentIds : undefined,
         plan_choice: planChoice ?? undefined,
         question_answers: followUp?.questionAnswers,
         skipped_question_ids: followUp?.skippedQuestionIds,
+        open_item_id: openItemId ?? undefined,
+        writer_choice: followUp?.writerChoice,
       };
 
       // Retry loop: attempt SSE connection up to (1 + maxReconnectAttempts) times.
@@ -997,6 +1032,7 @@ export function useSendMessage(): UseSendMessageReturn {
               }
               // Clear streaming state without aborting the fetch
               useChatStore.getState().finishStreaming(conversationId);
+              uncoverReply();
               // «بحث شامل» run that filed reports but no merged answer: its
               // first report opens now, the way the merged answer would have
               // (owner Q3). Every other run: nothing more to open.
@@ -1038,6 +1074,7 @@ export function useSendMessage(): UseSendMessageReturn {
               const decision = onCardCreated(runAutoOpen, payload, inShamilRun);
               runAutoOpen = decision.state;
               if (decision.open) autoOpenCard(payload);
+              if (isThreadDraft(payload)) writerShowed = true;
               break;
             }
             case "agent_run_started": {
@@ -1102,6 +1139,17 @@ export function useSendMessage(): UseSendMessageReturn {
               void qc.invalidateQueries({
                 queryKey: workspaceKeys.detail(payload.item_id),
               });
+              if (payload.open) {
+                // «ارجع للمسودة الأولى»: the user asked to see it.
+                writerShowed = true;
+                useChatStore.getState().openWorkspaceItem(conversationId, payload.item_id);
+              }
+              break;
+            }
+            case "writer_progress": {
+              useChatStore
+                .getState()
+                .setWriterProgress(conversationId, data as SSEWriterProgress);
               break;
             }
             case "workspace_item_locked": {
@@ -1180,7 +1228,9 @@ export function useSendMessage(): UseSendMessageReturn {
                 conversationId,
                 followUpReplyId(payload.message_id, assistantMessageId),
                 payload.questions,
+                { writerRequest: payload.writer_request },
               );
+              if (payload.writer_request) writerShowed = true;
               break;
             }
             case "follow_up_questions_pending": {

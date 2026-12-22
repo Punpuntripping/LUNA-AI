@@ -105,6 +105,7 @@ function stream(patch: Partial<StreamState>): StreamState {
     extractingStage: null,
     extractingStartedAt: null,
     extractingStageStarts: {},
+    writerProgress: null,
     ...patch,
   };
 }

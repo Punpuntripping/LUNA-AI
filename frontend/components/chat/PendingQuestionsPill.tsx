@@ -7,10 +7,12 @@ import { useChatStore, useIsConversationRunning } from "@/stores/chat-store";
 import {
   FOLLOW_UP_SHEET_MAX_QUESTIONS,
   useFollowUpQuestions,
+  useWriterRequests,
 } from "@/hooks/use-follow-up-questions";
 import {
   FOLLOW_UP_COPY,
   pendingFollowUpQuestions,
+  pendingSheetIds,
 } from "@/lib/contracts/follow-up-questions";
 
 interface PendingQuestionsPillProps {
@@ -28,6 +30,7 @@ interface PendingQuestionsPillProps {
 export function PendingQuestionsPill({ conversationId, className }: PendingQuestionsPillProps) {
   const { questions } = useFollowUpQuestions(conversationId);
   const pending = useMemo(() => pendingFollowUpQuestions(questions), [questions]);
+  const requests = useWriterRequests(conversationId);
   const openSheet = useChatStore((s) => s.openFollowUpSheet);
   // Answers sent into a running turn would be absorbed: wait for it to end.
   const isRunning = useIsConversationRunning(conversationId);
@@ -35,10 +38,10 @@ export function PendingQuestionsPill({ conversationId, className }: PendingQuest
   const handleOpen = useCallback(() => {
     openSheet(
       conversationId,
-      pending.slice(0, FOLLOW_UP_SHEET_MAX_QUESTIONS).map((q) => q.question_id),
+      pendingSheetIds(pending, requests ?? []).slice(0, FOLLOW_UP_SHEET_MAX_QUESTIONS),
       "pill",
     );
-  }, [openSheet, conversationId, pending]);
+  }, [openSheet, conversationId, pending, requests]);
 
   if (pending.length === 0) return null;
 

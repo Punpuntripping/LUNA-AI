@@ -11,8 +11,11 @@ import {
   FOLLOW_UP_POLL_MAX_MS,
   FOLLOW_UP_POLL_MS,
   parseFollowUpQuestions,
+  parseWriterRequest,
+  parseWriterRequests,
   sortFollowUpQuestions,
   type FollowUpQuestion,
+  type WriterRequest,
 } from "@/lib/contracts/follow-up-questions";
 
 /**
@@ -35,6 +38,9 @@ import {
 export const followUpKeys = {
   all: ["follow-up-questions"] as const,
   list: (conversationId: string) => [...followUpKeys.all, conversationId] as const,
+  /** «أسئلة الكاتب»: the writing requests waiting for answers (null = feature
+   *  off for this user). Filled by the same GET and by the live event. */
+  writer: (conversationId: string) => ["writer-requests", conversationId] as const,
 };
 
 /**
@@ -53,13 +59,14 @@ const EMPTY: FollowUpQuestion[] = [];
  * read as "no questions", never as an error the chat has to show.
  */
 async function fetchFollowUpQuestions(
+  qc: QueryClient,
   conversationId: string,
-  messageId?: string,
 ): Promise<FollowUpQuestion[]> {
   try {
-    const res = await followUpQuestionsApi.list(
-      conversationId,
-      messageId ? { messageId } : undefined,
+    const res = await followUpQuestionsApi.list(conversationId);
+    qc.setQueryData(
+      followUpKeys.writer(conversationId),
+      parseWriterRequests(res?.writer_requests),
     );
     return parseFollowUpQuestions(res?.questions);
   } catch (err) {
@@ -92,6 +99,7 @@ export function useFollowUpQuestions(
   conversationId: string | null | undefined,
   options: UseFollowUpQuestionsOptions = {},
 ) {
+  const qc = useQueryClient();
   const awaitMessageId = options.awaitReplyId ?? null;
   // When the wait for `awaitMessageId` began. Declared before `useQuery` so
   // this effect has run by the time the query's own effect reads the interval.
@@ -102,7 +110,7 @@ export function useFollowUpQuestions(
 
   const query = useQuery({
     queryKey: followUpKeys.list(conversationId ?? ""),
-    queryFn: () => fetchFollowUpQuestions(conversationId as string),
+    queryFn: () => fetchFollowUpQuestions(qc, conversationId as string),
     enabled: !!conversationId && (options.enabled ?? true),
     refetchInterval: (q) => {
       if (!conversationId || !awaitMessageId) return false;
@@ -121,6 +129,22 @@ export function useFollowUpQuestions(
       failureCount < 1,
   });
   return { ...query, questions: query.data ?? EMPTY };
+}
+
+/**
+ * The writing requests waiting for answers, the last one first; null while the
+ * writer's questions are off for this user. Reads the cache only — the
+ * questions' own GET fills it.
+ */
+export function useWriterRequests(
+  conversationId: string | null | undefined,
+): WriterRequest[] | null {
+  const { data } = useQuery<WriterRequest[] | null>({
+    queryKey: followUpKeys.writer(conversationId ?? ""),
+    queryFn: () => null,
+    enabled: false,
+  });
+  return data ?? null;
 }
 
 /** Refetch the conversation's questions (after any send, after a skip). */
@@ -171,15 +195,27 @@ export function receiveLiveFollowUpQuestions(
   conversationId: string,
   messageId: string | null,
   rawQuestions: unknown,
-  options: { open?: boolean } = {},
+  options: { open?: boolean; writerRequest?: unknown } = {},
 ): number {
   const rows = rowsForReply(rawQuestions, messageId);
   if (rows.length === 0) return 0;
   mergeFollowUpQuestions(qc, conversationId, rows);
+  const request = parseWriterRequest(options.writerRequest);
+  if (request) {
+    qc.setQueryData<WriterRequest[] | null>(followUpKeys.writer(conversationId), (old) => [
+      request,
+      ...(old ?? []).filter((r) => r.request_id !== request.request_id),
+    ]);
+  }
   if (options.open === false) return rows.length;
   // Only what is still waiting for an answer opens the sheet. (A row that is
   // already `pending` was parked by a message sent from another tab.)
   const open = rows.filter((q) => q.status === "open");
+  // The writer's are walked through in the order it asked them.
+  if (request) {
+    const at = (q: FollowUpQuestion) => request.question_ids.indexOf(q.question_id);
+    open.sort((a, b) => at(a) - at(b));
+  }
   if (open.length > 0) {
     useChatStore
       .getState()

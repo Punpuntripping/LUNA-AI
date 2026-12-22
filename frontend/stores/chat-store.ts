@@ -16,6 +16,7 @@ import type {
   SSEPaidFeatureGated,
   SSEParallelLimit,
   SSEQuotaExceeded,
+  SSEWriterProgress,
   TemplateUsed,
 } from "@/types";
 import type { ExtraUsageNotice } from "@/lib/extra-usage";
@@ -323,6 +324,8 @@ export interface StreamState {
   extractingStartedAt: number | null;
   /** When each step was first seen — the origin of that step's bar creep. */
   extractingStageStarts: Partial<Record<OcrStage, number>>;
+  /** What the writer is doing (``writer_progress``) — the composer's line. */
+  writerProgress: SSEWriterProgress | null;
 }
 
 /**
@@ -657,6 +660,7 @@ interface ChatState {
     subtype?: string | null,
   ) => void;
   finishAgentRun: (conversationId: string) => void;
+  setWriterProgress: (conversationId: string, progress: SSEWriterProgress) => void;
   /** ``ocr_progress``: a step on the files started (true, with its stage —
    *  OCR when absent) or every step ended (false). */
   setExtractingDocuments: (
@@ -735,6 +739,7 @@ function newStreamState(sendId: number): StreamState {
     extractingStage: null,
     extractingStartedAt: null,
     extractingStageStarts: {},
+    writerProgress: null,
   };
 }
 
@@ -1321,6 +1326,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
           deepSearchProgress: null,
           deepSearchSealable: cur.deepSearchProgress ?? cur.deepSearchSealable,
         })) ?? state,
+    ),
+
+  setWriterProgress: (conversationId, progress) =>
+    set(
+      (state) =>
+        patchStream(state.streams, conversationId, () => ({ writerProgress: progress })) ?? state,
     ),
 
   startReconnect: (conversationId, attempts) =>

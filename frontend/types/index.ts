@@ -976,6 +976,7 @@ export type {
   SSEAgentResumed,
   SSEWorkspaceItemCreated,
   SSEWorkspaceItemUpdated,
+  SSEWriterProgress,
   SSEWorkspaceItemLocked,
   SSEWorkspaceItemUnlocked,
   SSEReferencedExistingItem,

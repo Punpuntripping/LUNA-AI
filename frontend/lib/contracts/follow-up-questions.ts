@@ -64,6 +64,30 @@ export interface FollowUpQuestion {
   seq: number;
   status: FollowUpQuestionStatus;
   created_at?: string;
+  /** «أسئلة الكاتب» (writer_lead_drafts.md §3.5) — who first asked it. Absent on
+   *  a backend without the feature: a question of the search. */
+  asked_by?: "search" | "writer";
+  /** Several choices can apply together («اختر ما ينطبق»). */
+  multi?: boolean;
+  /** The writing request that waits for this answer. Set on the writer's own
+   *  questions and on a search question it asks again. */
+  request_id?: string;
+}
+
+/** What the writer was asked to do when it stopped to ask. */
+export type WriterRequestBefore = "summarize" | "expand" | "rewrite" | "edit" | "new_document";
+
+/** A writing request waiting for the answers to its questions. */
+export interface WriterRequest {
+  request_id: string;
+  before: WriterRequestBefore;
+  /** ISO time the questions were asked: the wait counts from here. */
+  asked_at: string;
+  /** The draft it is about; null for a new document. */
+  item_id: string | null;
+  draft_no: number | null;
+  /** In the order asked. */
+  question_ids: string[];
 }
 
 /** One answer, as sent on `SendMessagePayload.question_answers`. */
@@ -71,6 +95,8 @@ export interface FollowUpAnswer {
   question_id: string;
   /** The picked choice's label. */
   choice?: string | null;
+  /** Every picked label of a `multi` question (the first also in `choice`). */
+  choices?: string[];
   /** «أخرى» free text (or the text answer of a fact question). */
   text?: string | null;
   /** Files attached to a document question (also listed in `attachment_ids`). */
@@ -86,6 +112,8 @@ export interface FollowUpAnswer {
 export interface SSEFollowUpQuestions {
   message_id: string;
   questions: FollowUpQuestion[];
+  /** Present when the writer asks: the request that waits for these answers. */
+  writer_request?: WriterRequest | null;
 }
 
 /** `event: follow_up_questions_pending` — the questions are still being drafted;
@@ -100,6 +128,9 @@ export interface SSEFollowUpQuestionsPending {
 /** `GET /api/v1/conversations/{id}/questions?status=open,pending[&message_id=]` */
 export interface FollowUpQuestionsResponse {
   questions: FollowUpQuestion[];
+  /** With `include=writer`, and only while the writer's questions are on for the
+   *  user: the requests still waiting, the last one first. */
+  writer_requests?: WriterRequest[];
 }
 
 /** `PATCH /api/v1/conversations/{id}/questions` — «تخطي» without sending anything
@@ -119,6 +150,15 @@ export interface UpdateFollowUpQuestionsResponse {
  *  (`SendMessagePayload.client_features`). Without it the responder keeps
  *  asking its own question in the bubble (old app builds). */
 export const FOLLOW_UP_SHEET_FEATURE = "follow_up_sheet";
+
+/** Declared the same way by a client that shows «أسئلة الكاتب» with several
+ *  choices, the wait and «اكتب مباشرة». Without it the writer's questions come
+ *  as the reply's text. */
+export const WRITER_QUESTIONS_FEATURE = "writer_questions";
+
+/** How long the writer waits for the answers. After that nothing is written and
+ *  the questions stay under «الأسئلة المعلقة». */
+export const WRITER_WAIT_MS = 10 * 60_000;
 
 export const FOLLOW_UP_POLL_MS = 3_000;
 export const FOLLOW_UP_POLL_MAX_MS = 120_000;
@@ -162,6 +202,54 @@ export const FOLLOW_UP_COPY = {
   critical: "حاسم",
   close: "إغلاق",
 } as const;
+
+export const WRITER_QUESTIONS_COPY = {
+  title: "أسئلة الكاتب",
+  /** The header of the search's own sheet, once two agents can ask. */
+  searchTitle: "أسئلة المتابعة من البحث",
+  /** On a search question the writer asks again. */
+  reused: "سؤال من البحث لم تُجب عنه، والمستند يتوقف عليه",
+  multi: "اختر ما ينطبق",
+  own: "أو اكتب إجابتك",
+  waiting: "الكاتب ينتظر إجاباتك",
+  /** The line under the reply that asked. */
+  line: "الكاتب ينتظر إجاباتك قبل أن يكتب",
+  writeNow: "اكتب مباشرة",
+  send: "أرسل وابدأ الكتابة",
+  /** First line of the message the sheet sends. */
+  replyIntro: "إجاباتي للكاتب:",
+} as const;
+
+const WRITER_BEFORE_AR: Record<WriterRequestBefore, string> = {
+  summarize: "قبل التلخيص",
+  expand: "قبل التوسيع",
+  rewrite: "قبل إعادة الصياغة",
+  edit: "قبل التعديل",
+  new_document: "قبل كتابة المستند",
+};
+
+/** «قبل التلخيص، عن المسودة 1» — the line under «أسئلة الكاتب». */
+export function writerRequestLine(request: WriterRequest): string {
+  const before = WRITER_BEFORE_AR[request.before];
+  return request.draft_no === null ? before : `${before}، عن المسودة ${request.draft_no}`;
+}
+
+/** Milliseconds left of the wait; 0 once it is over (or the time is unreadable). */
+export function writerWaitLeft(request: WriterRequest, now: number): number {
+  const asked = Date.parse(request.asked_at);
+  if (!Number.isFinite(asked)) return 0;
+  // A clock running behind the server's never shows more than the whole wait.
+  return Math.min(WRITER_WAIT_MS, Math.max(0, asked + WRITER_WAIT_MS - now));
+}
+
+/** «بقي نحو 10 دقائق». */
+export function writerWaitLabel(leftMs: number): string {
+  if (leftMs < 60_000) return "بقي أقل من دقيقة";
+  const m = Math.ceil(leftMs / 60_000);
+  if (m === 1) return "بقي نحو دقيقة";
+  if (m === 2) return "بقي نحو دقيقتين";
+  return `بقي نحو ${m} ${m > 10 ? "دقيقة" : "دقائق"}`;
+}
 
 // ── Parsing ────────────────────────────────────────────────────────────────
 
@@ -214,7 +302,64 @@ function parseQuestion(item: unknown, index: number): FollowUpQuestion | null {
     seq: Number.isFinite(seqRaw) && seqRaw > 0 ? seqRaw : index + 1,
     status,
     ...(typeof item.created_at === "string" ? { created_at: item.created_at } : {}),
+    ...(item.asked_by === "writer" || item.asked_by === "search" ? { asked_by: item.asked_by } : {}),
+    ...(item.multi === true && options.length > 1 ? { multi: true } : {}),
+    ...(typeof item.request_id === "string" && item.request_id ? { request_id: item.request_id } : {}),
   };
+}
+
+/** One waiting request of the SSE event or the GET response; null when malformed. */
+export function parseWriterRequest(raw: unknown): WriterRequest | null {
+  if (!isZodLikeObject(raw)) return null;
+  const request_id = trimmedNonEmpty(raw.request_id);
+  const question_ids = Array.isArray(raw.question_ids)
+    ? raw.question_ids.filter((id): id is string => typeof id === "string" && id !== "")
+    : [];
+  if (request_id === null || question_ids.length === 0) return null;
+  const draftNo = Number(raw.draft_no);
+  return {
+    request_id,
+    before: (typeof raw.before === "string" && raw.before in WRITER_BEFORE_AR
+      ? raw.before
+      : "new_document") as WriterRequestBefore,
+    asked_at: typeof raw.asked_at === "string" ? raw.asked_at : "",
+    item_id: trimmedNonEmpty(raw.item_id),
+    draft_no: Number.isInteger(draftNo) && draftNo > 0 ? draftNo : null,
+    question_ids,
+  };
+}
+
+/** The `writer_requests` of the GET response. null when the key is absent: the
+ *  writer's questions are off for this user. */
+export function parseWriterRequests(raw: unknown): WriterRequest[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.flatMap((r) => parseWriterRequest(r) ?? []);
+}
+
+/** The request a sheet on `questionIds` answers; undefined for a search's sheet. */
+export function writerRequestOf(
+  requests: readonly WriterRequest[],
+  questionIds: readonly string[],
+): WriterRequest | undefined {
+  if (questionIds.length === 0) return undefined;
+  return requests.find((r) => questionIds.every((id) => r.question_ids.includes(id)));
+}
+
+/**
+ * What a tap on «الأسئلة المعلقة» opens: the last writing request's questions if
+ * any are waiting, else the search's. One owner per sheet, so its header always
+ * says who asks.
+ */
+export function pendingSheetIds(
+  questions: readonly FollowUpQuestion[],
+  requests: readonly WriterRequest[],
+): string[] {
+  const pending = questions.filter((q) => q.status === "pending").map((q) => q.question_id);
+  for (const r of requests) {
+    const own = r.question_ids.filter((id) => pending.includes(id));
+    if (own.length > 0) return own;
+  }
+  return pending;
 }
 
 /**
@@ -273,17 +418,18 @@ export function isFollowUpAnswered(answer: FollowUpAnswer | undefined | null): b
   );
 }
 
-function answerLine(answer: FollowUpAnswer): string {
+function answerLine(answer: FollowUpAnswer, separator = " — "): string {
   const parts: string[] = [];
   const choice = (answer.choice ?? "").trim();
   const text = (answer.text ?? "").trim();
-  if (choice) parts.push(choice);
+  if (answer.choices && answer.choices.length > 0) parts.push(...answer.choices);
+  else if (choice) parts.push(choice);
   if (text) parts.push(text);
   const files = (answer.document_names ?? []).map((n) => n.trim()).filter(Boolean);
   if (answer.document_ids && answer.document_ids.length > 0) {
     parts.push(files.length > 0 ? `أرفقت: ${files.join("، ")}` : "أرفقت المستند");
   }
-  return parts.join(" — ");
+  return parts.join(separator);
 }
 
 /**
@@ -305,6 +451,23 @@ export function buildFollowUpReply(
     blocks.push(followUpReplyBlock(q.text, answerLine(a as FollowUpAnswer)));
   }
   return blocks.join(FOLLOW_UP_REPLY_SEPARATOR);
+}
+
+/**
+ * The user message the writer's sheet sends: «إجاباتي للكاتب:», then each answered
+ * question with its answer under it. "" when nothing was answered.
+ */
+export function buildWriterReply(
+  questions: FollowUpQuestion[],
+  answers: Record<string, FollowUpAnswer | undefined>,
+): string {
+  const blocks = questions.flatMap((q) => {
+    const a = answers[q.question_id];
+    return isFollowUpAnswered(a) ? [`${q.text}\n${answerLine(a as FollowUpAnswer, "، ")}`] : [];
+  });
+  return blocks.length === 0
+    ? ""
+    : `${WRITER_QUESTIONS_COPY.replyIntro}\n${blocks.join(FOLLOW_UP_REPLY_SEPARATOR)}`;
 }
 
 /** `question_answers` for the send payload (drops display-only names). */

@@ -1,20 +1,25 @@
 "use client";
 
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
 import type { FollowUpSendPayload } from "@/hooks/use-chat";
 import {
   useFollowUpQuestions,
   useParkFollowUpQuestions,
+  useWriterRequests,
 } from "@/hooks/use-follow-up-questions";
 import { useIsDemoConversation } from "@/hooks/use-demo-conversation";
+import { CHAT_SHARE_FOR_SEARCH } from "@/lib/workspace-split";
 import { trackChatSend } from "@/components/analytics/run-tracker";
 import {
   FollowUpQuestionsSheet,
   type FollowUpSheetResult,
 } from "@/components/chat/FollowUpQuestionsSheet";
-import type { FollowUpQuestion } from "@/lib/contracts/follow-up-questions";
+import { writerRequestOf, type FollowUpQuestion } from "@/lib/contracts/follow-up-questions";
+
+/** Set on <html>: how tall the composer (or the sheet over it) is now. */
+export const CHAT_DOCK_HEIGHT_VAR = "--chat-dock-height";
 
 interface FollowUpDockProps {
   conversationId: string;
@@ -77,6 +82,36 @@ export function FollowUpDock({ conversationId, onSendAnswers, children }: Follow
   }, [sheet, questions]);
 
   const sheetNonce = sheet?.nonce;
+  // «أسئلة الكاتب»: null while the writer's questions are off for this user.
+  const requests = useWriterRequests(conversationId);
+  const writerRequest = sheet && writerRequestOf(requests ?? [], sheet.questionIds);
+
+  // Beside an open draft the chat may be a narrow column (25%): give it the
+  // room a sheet needs, as a search's sheet has.
+  const asksWriter = writerRequest !== undefined;
+  useEffect(() => {
+    const chat = useChatStore.getState();
+    if (asksWriter && chat.splitRatio < CHAT_SHARE_FOR_SEARCH) {
+      chat.requestChatShare(CHAT_SHARE_FOR_SEARCH);
+    }
+  }, [asksWriter]);
+
+  // On a phone an open draft covers the chat down to this dock, so its height is
+  // published for the overlay (ChatLayoutClient).
+  const dockRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const dock = dockRef.current;
+    if (!dock || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => {
+      root.style.setProperty(CHAT_DOCK_HEIGHT_VAR, `${dock.offsetHeight}px`);
+    });
+    observer.observe(dock);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty(CHAT_DOCK_HEIGHT_VAR);
+    };
+  }, []);
 
   // The sheet goes away without a message — ✕ / Esc, or every question
   // skipped. What it names moves to «الأسئلة المعلقة» with one PATCH (the
@@ -107,6 +142,7 @@ export function FollowUpDock({ conversationId, onSendAnswers, children }: Follow
         skippedQuestionIds: result.skippedQuestionIds,
         attachmentIds: result.attachmentIds,
         attachments: result.attachments,
+        writerChoice: result.writerChoice,
       });
     },
     [conversationId, sheetNonce, onSendAnswers],
@@ -115,7 +151,7 @@ export function FollowUpDock({ conversationId, onSendAnswers, children }: Follow
   const isSheetOpen = sheet !== undefined;
 
   return (
-    <div className="relative grid shrink-0 grid-cols-1">
+    <div ref={dockRef} className="relative grid shrink-0 grid-cols-1">
       <div
         className={cn("col-start-1 row-start-1 min-w-0 self-end", isSheetOpen && "invisible")}
         // Covered by the sheet: out of the tab order and the accessibility tree.
@@ -130,6 +166,8 @@ export function FollowUpDock({ conversationId, onSendAnswers, children }: Follow
           questions={sheetQuestions}
           onClose={handleClose}
           onSubmit={handleSubmit}
+          writerRequest={writerRequest}
+          nameSearch={requests !== null}
           className="col-start-1 row-start-1 min-w-0 self-end"
         />
       )}

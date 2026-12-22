@@ -4,9 +4,13 @@ import { memo, useCallback } from "react";
 import { ChevronLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useChatStore, useIsConversationRunning } from "@/stores/chat-store";
-import { FOLLOW_UP_SHEET_MAX_QUESTIONS } from "@/hooks/use-follow-up-questions";
+import {
+  FOLLOW_UP_SHEET_MAX_QUESTIONS,
+  useWriterRequests,
+} from "@/hooks/use-follow-up-questions";
 import {
   FOLLOW_UP_COPY,
+  WRITER_QUESTIONS_COPY,
   type FollowUpQuestion,
 } from "@/lib/contracts/follow-up-questions";
 
@@ -36,13 +40,21 @@ export const FollowUpQuestionsLine = memo(function FollowUpQuestionsLine({
   // line waits (dimmed) until the conversation is idle again.
   const isRunning = useIsConversationRunning(conversationId);
 
+  // The writer asked: its questions, in its order. Once its wait is over they
+  // are ordinary pending questions, so the line stops saying it waits.
+  const requests = useWriterRequests(conversationId);
+  const request = requests?.find((r) =>
+    questions.some((q) => q.asked_by === "writer" && q.request_id === r.request_id),
+  );
+  const waits = questions.some((q) => q.status === "open");
+
   const handleOpen = useCallback(() => {
     openSheet(
       conversationId,
-      questions.slice(0, FOLLOW_UP_SHEET_MAX_QUESTIONS).map((q) => q.question_id),
+      (request?.question_ids ?? questions.map((q) => q.question_id)).slice(0, FOLLOW_UP_SHEET_MAX_QUESTIONS),
       "line",
     );
-  }, [openSheet, conversationId, questions]);
+  }, [openSheet, conversationId, questions, request]);
 
   if (questions.length === 0) return null;
 
@@ -64,11 +76,20 @@ export const FollowUpQuestionsLine = memo(function FollowUpQuestionsLine({
     >
       <span
         aria-hidden="true"
-        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/20"
+        className={cn(
+          "flex h-4 w-4 shrink-0 items-center justify-center rounded-full",
+          request ? "bg-info" : "bg-primary/20",
+        )}
       >
-        <span className="h-2 w-2 rounded-full bg-primary" />
+        <span className={cn("h-2 w-2 rounded-full", request ? "bg-info-fg" : "bg-primary")} />
       </span>
-      <span className="min-w-0">{FOLLOW_UP_COPY.line}</span>
+      <span className="min-w-0">
+        {!request
+          ? FOLLOW_UP_COPY.line
+          : waits
+            ? WRITER_QUESTIONS_COPY.line
+            : WRITER_QUESTIONS_COPY.title}
+      </span>
       <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-semibold tabular-nums text-foreground">
         {questions.length}
       </span>

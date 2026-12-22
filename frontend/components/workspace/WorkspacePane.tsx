@@ -28,6 +28,8 @@ import {
   hasPartialReadNote,
   type AttachmentMetadata,
 } from "./AttachmentRenderer";
+import { useDraftNavigationLocked } from "./DraftBar";
+import { groupDraftThreads, isThreadDraft } from "@/lib/contracts/draft-threads";
 import { NoteEditor } from "./NoteEditor";
 import { AgentSearchViewer } from "./AgentSearchViewer";
 import { ConvoContextViewer } from "./ConvoContextViewer";
@@ -125,6 +127,7 @@ function WorkspacePaneBody({ conversationId }: WorkspacePaneProps) {
   const isDemo = isDemoConversation(convData?.conversation);
 
   const inDetailMode = openItemId !== null;
+  const draftLocked = useDraftNavigationLocked(conversationId);
   // Full page on a list view: centre it (see FULL_LIST_COLUMN).
   const fullList = expanded && !isMobile && !inDetailMode;
 
@@ -228,6 +231,7 @@ function WorkspacePaneBody({ conversationId }: WorkspacePaneProps) {
         item={inDetailMode ? item ?? null : null}
         inDetailMode={inDetailMode}
         onBack={() => closeWorkspaceItem(conversationId)}
+        backDisabled={draftLocked && isThreadDraft(item)}
         onClose={() => closeWorkspace(conversationId)}
         // Phones: the pane is already a full-screen overlay. «توسيع» on an
         // opened item and on the «الملفات» tab; «تصغير» wherever it is on.
@@ -251,7 +255,7 @@ function WorkspacePaneBody({ conversationId }: WorkspacePaneProps) {
             <TabsList className={cn("grid h-9 w-full grid-cols-2", fullList && "mx-auto max-w-md")}>
               <TabsTrigger value="items" className="h-7 gap-1.5">
                 {FILES_COPY.paneItemsTab}
-                <TabCount n={otherItems?.length} />
+                <TabCount n={otherItems && countCards(otherItems)} />
               </TabsTrigger>
               <TabsTrigger value="files" className="h-7 gap-1.5">
                 {FILES_COPY.paneFilesTab}
@@ -352,6 +356,11 @@ type PaneTab = "items" | "files";
  *  their side-by-side room). */
 const FULL_LIST_COLUMN = "mx-auto w-full max-w-6xl";
 
+/** A document counts once, however many drafts it has. */
+function countCards(items: WorkspaceItem[]): number {
+  return items.filter((i) => !isThreadDraft(i)).length + groupDraftThreads(items).length;
+}
+
 function TabCount({ n }: { n: number | undefined }) {
   if (n === undefined) return null;
   return <span className="text-xs font-normal tabular-nums text-muted-foreground">{n}</span>;
@@ -361,6 +370,7 @@ function PaneHeader({
   item,
   inDetailMode,
   onBack,
+  backDisabled,
   onClose,
   expanded,
   onToggleExpanded,
@@ -370,6 +380,8 @@ function PaneHeader({
   item: WorkspaceItem | null;
   inDetailMode: boolean;
   onBack: () => void;
+  /** The writer is working on the open draft, or asks about it. */
+  backDisabled: boolean;
   onClose: () => void;
   /** Full page state of the opened item; null = no button (list, phones). */
   expanded: boolean | null;
@@ -398,6 +410,7 @@ function PaneHeader({
           data-tour="pane-back"
           className="h-8 w-8 max-md:h-10 max-md:w-10 shrink-0"
           onClick={onBack}
+          disabled={backDisabled}
           aria-label="رجوع إلى قائمة العناصر"
         >
           {/* RTL: ArrowRight points "back" toward the list (start side) */}
@@ -411,7 +424,7 @@ function PaneHeader({
           of the item the user just opened. Its dedicated tour step is RETIRED —
           the five-step script explains WI-1 in a line of the مخرج step — but the
           `wi-badge` anchor is still emitted. */}
-      {inDetailMode && (
+      {inDetailMode && !isThreadDraft(item) && (
         <WiBadge seq={item?.wi_seq} className="me-1" dataTour="wi-badge" />
       )}
       {expanded !== null && (

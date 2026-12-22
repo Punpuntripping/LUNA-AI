@@ -20,6 +20,7 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  MessageCircleQuestion,
   Paperclip,
   Pencil,
   X,
@@ -48,6 +49,15 @@ import {
   type FollowUpQuestion,
 } from "@/lib/contracts/follow-up-questions";
 import type { Attachment } from "@/types";
+import {
+  WRITER_QUESTIONS_COPY,
+  buildWriterReply,
+  type WriterRequest,
+} from "@/lib/contracts/follow-up-questions";
+import {
+  SheetHeader,
+  WriterClock,
+} from "@/components/chat/FollowUpSheetParts";
 
 /** What the sheet hands over after its last question (one user message). */
 export interface FollowUpSheetResult {
@@ -60,6 +70,8 @@ export interface FollowUpSheetResult {
   attachmentIds: string[];
   /** The same files, for the optimistic bubble. */
   attachments: Attachment[];
+  /** The writer goes on without the rest of the answers. */
+  writerChoice?: "write_now";
 }
 
 interface FollowUpQuestionsSheetProps {
@@ -81,6 +93,15 @@ interface FollowUpQuestionsSheetProps {
   onClose: (parkQuestionIds: string[]) => void;
   /** After the last question, with at least one answer. */
   onSubmit: (result: FollowUpSheetResult) => void;
+  /**
+   * «أسئلة الكاتب» (writer_lead_drafts.md §3.5): the writing request that waits
+   * for these answers. The sheet then has the writer's header and clock, takes
+   * several choices beside a typed answer, and ends with «اكتب مباشرة» /
+   * «أرسل وابدأ الكتابة» instead of ✕ and «تخطي».
+   */
+  writerRequest?: WriterRequest;
+  /** Two agents can ask: name the search on its own sheet. */
+  nameSearch?: boolean;
   className?: string;
 }
 
@@ -90,6 +111,8 @@ interface FollowUpQuestionsSheetProps {
 const MAX_MESSAGE_CHARS = 10_000;
 /** One typed answer (`QuestionAnswer.text` takes 4,000; this leaves the message room). */
 const MAX_ANSWER_CHARS = 2_000;
+/** The writer's questions are few: the whole `QuestionAnswer.text`. */
+const MAX_WRITER_ANSWER_CHARS = 4_000;
 /** `QuestionAnswer.choice` limit: a longer one would fail the WHOLE send (422). */
 const MAX_CHOICE_CHARS = 300;
 
@@ -165,8 +188,13 @@ export function FollowUpQuestionsSheet({
   questions,
   onClose,
   onSubmit,
+  writerRequest,
+  nameSearch = false,
   className,
 }: FollowUpQuestionsSheetProps) {
+  const isWriter = writerRequest !== undefined;
+  /** «اكتب مباشرة» was pressed. */
+  const [writeNow, setWriteNow] = useState(false);
   const [items] = useState(() => questions);
   const total = items.length;
 
@@ -227,7 +255,10 @@ export function FollowUpQuestionsSheet({
   const isDocument = question?.kind === "document";
   const hasChoices = (question?.options.length ?? 0) > 0;
   const draft = drafts[questionId] ?? "";
-  const selectedChoice = answers[questionId]?.choice ?? null;
+  const selectedChoices = useMemo(() => {
+    const answer = answers[questionId];
+    return answer?.choices ?? (answer?.choice ? [answer.choice] : []);
+  }, [answers, questionId]);
   const questionFiles = useMemo(
     () => files.filter((f) => f.questionId === questionId),
     [files, questionId],
@@ -241,12 +272,21 @@ export function FollowUpQuestionsSheet({
   // ✕ / Esc: no message. What was skipped so far goes to «الأسئلة المعلقة»
   // (only `open` rows need the PATCH); the unsent answers are dropped.
   const closeSheet = useCallback(() => {
+    // The writer's sheet ends by answering, by «اكتب مباشرة» or with its clock.
+    if (isWriter) return;
     onClose(
       items
         .filter((q) => q.status === "open" && skippedIds.includes(q.question_id))
         .map((q) => q.question_id),
     );
-  }, [items, skippedIds, onClose]);
+  }, [isWriter, items, skippedIds, onClose]);
+
+  // The wait is over: nothing is written, and the questions stay open under
+  // «الأسئلة المعلقة».
+  const handleWaitOver = useCallback(() => {
+    if (handedOverRef.current) return;
+    onClose(items.filter((q) => q.status === "open").map((q) => q.question_id));
+  }, [items, onClose]);
 
   // ── Focus ────────────────────────────────────────────────────────────────
   // Into the sheet when it opens and on every question: the answer field when
@@ -325,9 +365,36 @@ export function FollowUpQuestionsSheet({
     [questionId, answers, advance],
   );
 
+  /** A writer's question: a tap marks the choice, «التالي» moves on. */
+  const toggleChoice = useCallback(
+    (label: string) => {
+      if (!question) return;
+      const on = selectedChoices.includes(label);
+      const picked = question.multi
+        ? question.options.map((o) => o.label).filter((l) => (l === label ? !on : selectedChoices.includes(l)))
+        : on
+          ? []
+          : [label];
+      setSheetError(null);
+      setAnswers((all) => ({
+        ...all,
+        [question.question_id]: {
+          question_id: question.question_id,
+          ...(picked.length > 0 ? { choice: picked[0] } : {}),
+          ...(picked.length > 1 ? { choices: picked } : {}),
+        },
+      }));
+    },
+    [question, selectedChoices],
+  );
+
   /** «أخرى» (Enter / arrow) and a document question's «التالي». */
   const submitTyped = useCallback(() => {
     if (!questionId) return;
+    if (isWriter) {
+      advance(answers);
+      return;
+    }
     const text = draft.trim();
     if (!text && questionFiles.length === 0) return;
     setSkippedIds((ids) => ids.filter((id) => id !== questionId));
@@ -335,7 +402,13 @@ export function FollowUpQuestionsSheet({
       ...answers,
       [questionId]: { question_id: questionId, ...(text ? { text } : {}) },
     });
-  }, [questionId, draft, questionFiles.length, answers, advance]);
+  }, [questionId, isWriter, draft, questionFiles.length, answers, advance]);
+
+  const writeDirectly = useCallback(() => {
+    setWriteNow(true);
+    setIgnoreFailed(false);
+    setPhase("finishing");
+  }, []);
 
   const skip = useCallback(() => {
     if (!questionId) return;
@@ -378,7 +451,10 @@ export function FollowUpQuestionsSheet({
     const attachments: Attachment[] = [];
     const seenItems = new Set<string>();
     for (const q of items) {
-      const base = answers[q.question_id];
+      const typed = isWriter ? (drafts[q.question_id] ?? "").trim() : "";
+      const base = typed
+        ? { ...(answers[q.question_id] ?? { question_id: q.question_id }), text: typed }
+        : answers[q.question_id];
       const done = files.filter(
         (f) => f.questionId === q.question_id && f.status === "completed" && f.itemId,
       );
@@ -386,6 +462,7 @@ export function FollowUpQuestionsSheet({
       merged[q.question_id] = {
         question_id: q.question_id,
         ...(base?.choice ? { choice: base.choice } : {}),
+        ...(base?.choices ? { choices: base.choices } : {}),
         ...(base?.text ? { text: base.text } : {}),
         ...(done.length > 0
           ? {
@@ -412,16 +489,21 @@ export function FollowUpQuestionsSheet({
     const answeredIds = new Set(
       items.filter((q) => isFollowUpAnswered(merged[q.question_id])).map((q) => q.question_id),
     );
-    if (answeredIds.size === 0) {
+    if (answeredIds.size === 0 && !isWriter) {
       // Everything skipped: nothing to send. Only `open` rows need parking.
       handedOverRef.current = true;
       onClose(items.filter((q) => q.status === "open").map((q) => q.question_id));
       return;
     }
 
-    const content = buildFollowUpReply(items, merged);
+    // Nothing answered on the writer's sheet means «اكتب مباشرة» as well.
+    const goOn = isWriter && (writeNow || answeredIds.size === 0);
+    const content = isWriter
+      ? buildWriterReply(items, merged) || WRITER_QUESTIONS_COPY.writeNow
+      : buildFollowUpReply(items, merged);
     if (content.length > MAX_MESSAGE_CHARS) {
       setSheetError(COPY.tooLong);
+      setWriteNow(false);
       setPhase("asking");
       return;
     }
@@ -434,6 +516,7 @@ export function FollowUpQuestionsSheet({
         .map((q) => q.question_id),
       attachmentIds: answerAttachmentIds(merged),
       attachments,
+      ...(goOn ? { writerChoice: "write_now" as const } : {}),
     });
   }, [
     phase,
@@ -441,6 +524,9 @@ export function FollowUpQuestionsSheet({
     askingAboutFailed,
     items,
     answers,
+    drafts,
+    isWriter,
+    writeNow,
     files,
     onSubmit,
     onClose,
@@ -454,6 +540,7 @@ export function FollowUpQuestionsSheet({
       : total - 1;
     setDirection("back");
     setIndex(at >= 0 ? at : total - 1);
+    setWriteNow(false);
     setPhase("asking");
   }, [files, items, total]);
 
@@ -466,10 +553,10 @@ export function FollowUpQuestionsSheet({
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= question.options.length) {
         e.preventDefault();
-        pickChoice(question.options[n - 1].label);
+        (isWriter ? toggleChoice : pickChoice)(question.options[n - 1].label);
       }
     },
-    [phase, question, pickChoice],
+    [phase, question, isWriter, toggleChoice, pickChoice],
   );
 
   const handleDraftChange = useCallback(
@@ -510,9 +597,10 @@ export function FollowUpQuestionsSheet({
 
   if (!question) return null;
 
-  const isCritical = question.priority === 3;
+  const named = isWriter || nameSearch;
+  const isCritical = question.priority === 3 && !isWriter;
   const showCounter = total > 1;
-  const showMeta = phase === "asking" && (showCounter || isCritical);
+  const showMeta = phase === "asking" && !isWriter && (showCounter || isCritical);
   const canStepBack = index > 0;
   const canStepForward = index < maxVisited;
   const hasTyped = draft.trim().length > 0;
@@ -538,11 +626,22 @@ export function FollowUpQuestionsSheet({
         onKeyDown={handleSheetKeyDown}
         className={cn(
           "relative mx-auto flex w-full max-w-3xl flex-col overflow-hidden",
-          "max-h-[min(26rem,calc(100dvh-10rem))]",
+          named ? "max-h-[min(470px,62dvh)]" : "max-h-[min(26rem,calc(100dvh-10rem))]",
           "rounded-2xl border bg-card text-card-foreground shadow-md outline-none",
           "animate-follow-up-sheet-in motion-reduce:animate-none",
         )}
       >
+        {named && (
+          <SheetHeader
+            request={writerRequest}
+            step={
+              isWriter && showCounter && phase === "asking"
+                ? { index, total, onBack: goBack, counterId, backLabel: COPY.previous }
+                : null
+            }
+          />
+        )}
+        {!isWriter && (
         <button
           type="button"
           onClick={closeSheet}
@@ -556,6 +655,7 @@ export function FollowUpQuestionsSheet({
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
+        )}
 
         {phase === "finishing" ? (
           <FinishingView
@@ -618,25 +718,36 @@ export function FollowUpQuestionsSheet({
                     : "slide-in-from-right-3",
                 )}
               >
+                {isWriter && question.asked_by === "search" && (
+                  <p className="mb-1 flex w-fit items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-semibold text-brand-soft-fg">
+                    <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {WRITER_QUESTIONS_COPY.reused}
+                  </p>
+                )}
                 <h2
                   id={titleId}
                   className={cn(
                     "text-base font-semibold leading-7 text-foreground [text-wrap:pretty]",
-                    !showMeta && "pe-8",
+                    !showMeta && !named && "pe-8",
                   )}
                 >
                   {question.text}
                 </h2>
 
+                {isWriter && question.multi && (
+                  <p className="text-xs text-muted-foreground">{WRITER_QUESTIONS_COPY.multi}</p>
+                )}
+
                 {hasChoices && (
                   <ol className="mt-1.5 divide-y divide-border/70" aria-label={COPY.choices}>
                     {question.options.map((option, i) => {
-                      const selected = selectedChoice === option.label;
+                      const selected = selectedChoices.includes(option.label);
+                      const box = isWriter && question.multi;
                       return (
                         <li key={option.label}>
                           <button
                             type="button"
-                            onClick={() => pickChoice(option.label)}
+                            onClick={() => (isWriter ? toggleChoice : pickChoice)(option.label)}
                             aria-pressed={selected}
                             aria-keyshortcuts={String(i + 1)}
                             data-testid="follow-up-choice"
@@ -656,10 +767,16 @@ export function FollowUpQuestionsSheet({
                                 "text-xs font-semibold tabular-nums transition-colors",
                                 selected
                                   ? "bg-primary text-primary-foreground"
-                                  : "bg-muted text-muted-foreground [@media(hover:hover)]:group-hover:bg-surface-3 [@media(hover:hover)]:group-hover:text-foreground",
+                                  : box
+                                    ? "border-[1.5px] border-border-strong"
+                                    : "bg-muted text-muted-foreground [@media(hover:hover)]:group-hover:bg-surface-3 [@media(hover:hover)]:group-hover:text-foreground",
                               )}
                             >
-                              {i + 1}
+                              {isWriter && selected ? (
+                                <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                              ) : box ? null : (
+                                i + 1
+                              )}
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="block text-sm font-bold leading-6 text-foreground">
@@ -763,9 +880,15 @@ export function FollowUpQuestionsSheet({
                   onChange={handleDraftChange}
                   onKeyDown={handleDraftKeyDown}
                   onFocus={handleDraftFocus}
-                  placeholder={hasChoices ? FOLLOW_UP_COPY.other : FOLLOW_UP_COPY.otherPlaceholder}
+                  placeholder={
+                    !hasChoices
+                      ? FOLLOW_UP_COPY.otherPlaceholder
+                      : isWriter
+                        ? WRITER_QUESTIONS_COPY.own
+                        : FOLLOW_UP_COPY.other
+                  }
                   aria-label={COPY.otherLabel}
-                  maxLength={MAX_ANSWER_CHARS}
+                  maxLength={isWriter ? MAX_WRITER_ANSWER_CHARS : MAX_ANSWER_CHARS}
                   minRows={1}
                   maxRows={4}
                   enterKeyHint={isLast ? "send" : "next"}
@@ -776,6 +899,7 @@ export function FollowUpQuestionsSheet({
                   )}
                 />
                 {canMoveOn &&
+                  !isWriter &&
                   (isDocument ? (
                     <button
                       type="button"
@@ -805,6 +929,7 @@ export function FollowUpQuestionsSheet({
                       <ArrowUp className="h-4 w-4" aria-hidden="true" />
                     </button>
                   ))}
+                {!isWriter && (
                 <button
                   type="button"
                   onClick={skip}
@@ -817,7 +942,32 @@ export function FollowUpQuestionsSheet({
                 >
                   {FOLLOW_UP_COPY.skip}
                 </button>
+                )}
               </div>
+              {writerRequest && (
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <WriterClock request={writerRequest} onOver={handleWaitOver} />
+                  <button
+                    type="button"
+                    onClick={writeDirectly}
+                    data-testid="writer-write-now"
+                    className={cn(
+                      WRITER_BUTTON,
+                      "border border-border-strong text-foreground hover:bg-accent",
+                    )}
+                  >
+                    {WRITER_QUESTIONS_COPY.writeNow}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={submitTyped}
+                    data-testid="follow-up-next"
+                    className={cn(WRITER_BUTTON, "bg-primary text-primary-foreground hover:bg-primary-hover")}
+                  >
+                    {isLast ? WRITER_QUESTIONS_COPY.send : FOLLOW_UP_COPY.next}
+                  </button>
+                </div>
+              )}
               {error && (
                 <p role="alert" className="mt-2 text-xs text-destructive">
                   {error}
@@ -830,6 +980,11 @@ export function FollowUpQuestionsSheet({
     </div>
   );
 }
+
+const WRITER_BUTTON = cn(
+  "h-8 whitespace-nowrap rounded-full px-3.5 text-sm font-semibold transition-colors max-md:h-10 max-md:flex-1",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+);
 
 const ATTACH_BUTTON = cn(
   "inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-sm font-semibold text-foreground",

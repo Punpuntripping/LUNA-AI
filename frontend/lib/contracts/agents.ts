@@ -104,6 +104,18 @@ export interface WorkspaceItem {
    * than the file. The UI advises and gives no reason.
    */
   reattach_advised?: boolean | null;
+  /**
+   * Drafts as threads (.claude/plans/writer_lead_drafts.md §3.6) — ADDED,
+   * optional. `agent_writing` only, and only while the feature is on for the
+   * user; absent = an ordinary card. Read them through `./draft-threads`.
+   */
+  draft_thread_id?: string | null;
+  /** 1-based number inside the thread. */
+  draft_no?: number | null;
+  /** The draft this one was built on (of this thread or another). */
+  based_on_item_id?: string | null;
+  /** What changed, e.g. «ملخّصة إلى النصف». */
+  change_label?: string | null;
 }
 
 /** `WorkspaceItem.preview` — mirror of backend `WorkspaceItemPreview`. */

@@ -45,7 +45,7 @@ export interface MessageMetadata {
    * only — the rows themselves (status, choices) come from
    * ``GET /conversations/{id}/questions``.
    */
-  follow_up_questions?: { question_id: string; text: string }[];
+  follow_up_questions?: { question_id: string; text: string; asked_by?: "writer" }[];
   /** The reply went out before its questions were ready (late path). */
   follow_up_questions_pending?: boolean;
   /**
@@ -195,11 +195,17 @@ export interface SendMessagePayload {
   plan_choice?: PlanChoicePayload | null;
   /**
    * What this client can show — ``["follow_up_sheet"]`` (FOLLOW_UP_SHEET_FEATURE)
-   * makes the responder stop asking in the bubble. Send on EVERY message.
+   * makes the responder stop asking in the bubble; ``"writer_questions"``
+   * (WRITER_QUESTIONS_FEATURE) that it shows «أسئلة الكاتب» too — without it the
+   * writer asks in the reply's text. Send on EVERY message.
    */
   client_features?: string[] | null;
   /** Answers from the «أسئلة المتابعة» sheet (``content`` = buildFollowUpReply). */
   question_answers?: FollowUpAnswer[] | null;
   /** Questions skipped in the sheet on this send → pending. */
   skipped_question_ids?: string[] | null;
+  /** The draft open on screen: what a change asked for in this message applies to. */
+  open_item_id?: string | null;
+  /** «اكتب مباشرة» on the writer's questions: go on without the rest of the answers. */
+  writer_choice?: "write_now" | null;
 }

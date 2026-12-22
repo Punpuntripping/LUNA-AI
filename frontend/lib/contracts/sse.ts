@@ -4,6 +4,7 @@
 
 import type { AgentFamily, WorkspaceCreator, WorkspaceItemKind } from "./agents";
 import type { NextStep, TemplateUsed } from "./messages";
+import type { SSEWriterProgress } from "./draft-threads";
 import type { SSEFollowUpQuestions, SSEFollowUpQuestionsPending } from "./follow-up-questions";
 
 // ==========================================
@@ -344,10 +345,17 @@ export interface SSEWorkspaceItemCreated {
   title: string;
   created_by: WorkspaceCreator;
   subtype?: string;
+  /** Drafts as threads (./draft-threads) — a new draft, with the feature on. */
+  draft_thread_id?: string;
+  draft_no?: number;
+  based_on_item_id?: string;
+  change_label?: string;
 }
 
 export interface SSEWorkspaceItemUpdated {
   item_id: string;
+  /** The user asked to see this draft again: open it. */
+  open?: boolean;
 }
 
 export interface SSEWorkspaceItemLocked {
@@ -455,11 +463,12 @@ export interface SSEEventMap {
   extra_usage: SSEExtraUsage;
   follow_up_questions: SSEFollowUpQuestions;
   follow_up_questions_pending: SSEFollowUpQuestionsPending;
+  writer_progress: SSEWriterProgress;
 }
 
 export type SSEEventName = keyof SSEEventMap;
 
-/** Runtime list of {@link SSEEventName} (29 names) — for name guards. */
+/** Runtime list of {@link SSEEventName} (30 names) — for name guards. */
 export const SSE_EVENT_NAMES = [
   "message_start",
   "token",
@@ -490,6 +499,7 @@ export const SSE_EVENT_NAMES = [
   "extra_usage",
   "follow_up_questions",
   "follow_up_questions_pending",
+  "writer_progress",
 ] as const satisfies readonly SSEEventName[];
 
 /** Compile-time check: the runtime list covers every key of the map. */

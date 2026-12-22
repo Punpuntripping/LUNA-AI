@@ -13,6 +13,7 @@ import { ArtifactPreview } from "@/components/workspace/ArtifactPreview";
 import { WorkspaceItemActionBar } from "@/components/workspace/WorkspaceItemActionBar";
 import { appendReferencesForCopy } from "@/components/workspace/ReferencePanel";
 import { cn } from "@/lib/utils";
+import { registerPendingEdits } from "@/lib/pending-edits";
 import { AR_DATE_LOCALE } from "@/lib/format/numerals";
 import type { Reference, WorkspaceFeedback } from "@/types";
 
@@ -49,6 +50,8 @@ interface MarkdownDocEditorProps {
   titlePlaceholder?: string;
   /** Placeholder for the body textarea. */
   bodyPlaceholder?: string;
+  /** The host shows the title itself (a draft: the pane's header). */
+  hideTitle?: boolean;
   /** Optional banner(s) rendered above the title bar (e.g. lock / conflict). */
   headerSlot?: ReactNode;
   /** Optional content appended below the body (e.g. the references panel + the
@@ -138,6 +141,7 @@ export function MarkdownDocEditor({
   titleRequired = false,
   titlePlaceholder = "العنوان...",
   bodyPlaceholder = "اكتب المحتوى هنا...",
+  hideTitle = false,
   headerSlot,
   footerSlot,
   onShare,
@@ -170,6 +174,8 @@ export function MarkdownDocEditor({
   });
   const pendingSave = useRef<PendingSave | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The save on its way: resolves to whether it landed. */
+  const savingNow = useRef<Promise<boolean> | null>(null);
   // Monotonic save counter: only the newest save may move the baseline / UI.
   const saveSeq = useRef(0);
   // The doc this instance is showing; ``null`` while it is being torn down
@@ -287,13 +293,13 @@ export function MarkdownDocEditor({
     const seq = ++saveSeq.current;
     const isLatest = () => seq === saveSeq.current;
     if (isActive()) setIsSaving(true);
-    void pending
+    savingNow.current = pending
       .save({
         title: titleChanged ? nextTitle : undefined,
         content_md: contentChanged ? pending.content : undefined,
       })
       .then(() => {
-        if (!isLatest()) return;
+        if (!isLatest()) return true;
         if (lastSent.current.docId === pending.docId) {
           lastSent.current = {
             docId: pending.docId,
@@ -302,11 +308,13 @@ export function MarkdownDocEditor({
           };
         }
         if (isActive()) setSavedAt(Date.now());
+        return true;
       })
       .catch((err: unknown) => {
         // A teardown flush that fails has no editor left to show a banner in.
-        if (!isLatest() || !isActive()) return;
+        if (!isLatest() || !isActive()) return false;
         pending.onError?.(err);
+        return false;
       })
       .finally(() => {
         if (!isLatest() || !isActive()) return;
@@ -353,6 +361,21 @@ export function MarkdownDocEditor({
     );
   }, [readOnly, flushPendingSave]);
 
+  // A message about this document saves what is typed first (lib/pending-edits).
+  // Compared with the server's copy rather than read off the queue, so an edit
+  // whose autosave failed is tried again.
+  const flushNow = useRef<() => Promise<boolean>>(async () => true);
+  flushNow.current = async () => {
+    if (readOnly) return true;
+    await savingNow.current;
+    const base = lastSent.current;
+    if (content === base.content && (title.trim() === base.title || !title.trim())) return true;
+    scheduleSave(title, content);
+    flushPendingSave();
+    return (await savingNow.current) ?? true;
+  };
+  useEffect(() => registerPendingEdits(docId, () => flushNow.current()), [docId]);
+
   const titleEditable = !titleReadOnly && !readOnly;
   const titleMissing = titleRequired && !title.trim();
 
@@ -377,7 +400,7 @@ export function MarkdownDocEditor({
     <div className="relative flex flex-1 flex-col min-h-0">
       {headerSlot}
 
-      <div className="border-b">
+      <div className={cn("border-b", hideTitle && "hidden")}>
       <div className="flex items-center gap-2 px-4 py-3">
         <input
           type="text"

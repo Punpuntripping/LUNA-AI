@@ -136,9 +136,9 @@ test("unknown event names are dropped by toTypedSSEEvent", () => {
   assert.equal(toTypedSSEEvent({ event: "message", data: "{}", id: "" }), null);
 });
 
-test("SSE_EVENT_NAMES: 29 unique names", () => {
-  assert.equal(SSE_EVENT_NAMES.length, 29);
-  assert.equal(new Set(SSE_EVENT_NAMES).size, 29);
+test("SSE_EVENT_NAMES: 30 unique names", () => {
+  assert.equal(SSE_EVENT_NAMES.length, 30);
+  assert.equal(new Set(SSE_EVENT_NAMES).size, 30);
 });
 
 test("extra_usage is a known event with its payload typed", () => {

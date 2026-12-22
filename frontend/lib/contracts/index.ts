@@ -28,6 +28,7 @@ export * from "./extended-plan";
 export * from "./extended-synthesis";
 export * from "./file-refs";
 export * from "./follow-up-questions";
+export * from "./draft-threads";
 
 // Pure helpers (mobile Phase 2 — see README "What lives here").
 export * from "./citations";

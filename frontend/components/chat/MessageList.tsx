@@ -29,6 +29,7 @@ import {
   MessageBubble,
   type ArtifactLookup,
 } from "@/components/chat/MessageBubble";
+import { isThreadDraft } from "@/lib/contracts/draft-threads";
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { DeepSearchProgress } from "@/components/chat/DeepSearchProgress";
 import { FilesProgress } from "@/components/chat/FilesProgress";
@@ -117,7 +118,10 @@ export function MessageList({
         title: item.title,
         // Same read as WorkspaceCard's badge, so the «افتح ال…» button names
         // the card by exactly what the card itself calls itself.
-        subtype: (item.metadata as { subtype?: string } | undefined)?.subtype,
+        // A draft of a thread is «المسودة» whatever document it is.
+        subtype: isThreadDraft(item)
+          ? undefined
+          : (item.metadata as { subtype?: string } | undefined)?.subtype,
         // Migration 052 alias: lets the chips echo the «WI-1» the reply text
         // cites, so the sentence and the button name the same thing.
         wi_seq: item.wi_seq,

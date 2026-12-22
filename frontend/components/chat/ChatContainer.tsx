@@ -14,7 +14,9 @@ import { MessageList } from "@/components/chat/MessageList";
 import { ConversationNotFound } from "@/components/chat/ConversationNotFound";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { FollowUpDock } from "@/components/chat/FollowUpDock";
-import { PendingQuestionsPill } from "@/components/chat/PendingQuestionsPill";
+import { ComposerTopLine } from "@/components/chat/ComposerTopLine";
+import { useOpenDraft } from "@/hooks/use-open-draft";
+import { DRAFT_COPY } from "@/lib/contracts/draft-threads";
 import { QuotaBanner, type FreeTrialBlock } from "@/components/chat/QuotaBanner";
 import { ConversationHeaderMenu } from "@/components/chat/ConversationHeaderMenu";
 import type { PlanChoicePayload } from "@/lib/contracts/extended-plan";
@@ -42,6 +44,7 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
   const isWorkspaceOpen = useChatStore(
     (s) => s.workspaceByConversation[conversationId]?.isOpen ?? false,
   );
+  const draftOpen = useOpenDraft(conversationId) !== null;
   const toggleWorkspace = useChatStore((s) => s.toggleWorkspace);
   // Desktop, sidebar folded: ChatLayoutClient's floating «فتح الشريط الجانبي»
   // sits at `top-3 start-3`, over this header's start. It folds by itself now
@@ -225,9 +228,8 @@ export function ChatContainer({ conversationId, className }: ChatContainerProps)
           onStop={handleStop}
           caseId={caseId}
           conversationId={conversationId}
-          topSlot={
-            <PendingQuestionsPill conversationId={conversationId} className="mb-2" />
-          }
+          topSlot={<ComposerTopLine conversationId={conversationId} />}
+          placeholder={draftOpen ? DRAFT_COPY.placeholder : undefined}
         />
       </FollowUpDock>
     </div>

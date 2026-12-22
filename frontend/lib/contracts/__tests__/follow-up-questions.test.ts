@@ -123,5 +123,5 @@ test("one block = the shared labels; the frame alone is what a length budget set
 test("the two events are known SSE names", () => {
   assert.ok(isSSEEventName("follow_up_questions"));
   assert.ok(isSSEEventName("follow_up_questions_pending"));
-  assert.equal(SSE_EVENT_NAMES.length, 28);
+  assert.equal(SSE_EVENT_NAMES.length, 30);
 });

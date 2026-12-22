@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { ChevronDown, ChevronLeft, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
+import { groupDraftThreads, isThreadDraft } from "@/lib/contracts/draft-threads";
+import { DraftThreadCard } from "./DraftThreadCard";
 import { WorkspaceCard } from "./WorkspaceCard";
 import type { WorkspaceItem, WorkspaceItemKind } from "@/types";
 
@@ -123,6 +125,10 @@ export function WorkspaceList({
         const groupItems = grouped.get(kind)!;
         const isCollapsed = collapsedGroups.has(kind);
         const label = KIND_LABELS[kind] ?? kind;
+        // Drafts as threads: one card per document, the last updated first.
+        // Empty while the feature is off (the items carry no thread fields).
+        const threads = groupDraftThreads(groupItems);
+        const cards = threads.length > 0 ? groupItems.filter((i) => !isThreadDraft(i)) : groupItems;
 
         return (
           <div key={kind}>
@@ -137,7 +143,7 @@ export function WorkspaceList({
               )}
               <span>{label}</span>
               <span className="ms-auto text-xs font-normal tabular-nums">
-                {groupItems.length}
+                {threads.length + cards.length}
               </span>
             </button>
 
@@ -148,7 +154,14 @@ export function WorkspaceList({
                   sortedKinds.length > 1 && "ps-2",
                 )}
               >
-                {groupItems.map((item) => (
+                {threads.map((thread) => (
+                  <DraftThreadCard
+                    key={thread.thread_id}
+                    thread={thread}
+                    onOpen={onItemClick}
+                  />
+                ))}
+                {cards.map((item) => (
                   <WorkspaceCard
                     key={item.item_id}
                     item={item}

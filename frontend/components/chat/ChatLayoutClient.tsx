@@ -22,6 +22,8 @@ import {
 import { useChatStore } from "@/stores/chat-store";
 import { useSidebarStore } from "@/stores/sidebar-store";
 import { useIsMobile } from "@/hooks/use-media-query";
+import { useOpenDraft } from "@/hooks/use-open-draft";
+import { CHAT_DOCK_HEIGHT_VAR } from "@/components/chat/FollowUpDock";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +62,23 @@ export function ChatLayoutClient({ children }: ChatLayoutClientProps) {
   const showOverlay = isWorkspaceOpen && conversationId && isMobile;
 
   const closeWorkspace = useChatStore((s) => s.closeWorkspace);
+
+  // A phone reading a draft: the overlay ends above the chat's own message box
+  // (or the writer's questions), so a change is asked for without leaving it.
+  const draftOpen = useOpenDraft(conversationId) !== null;
+  const docked = Boolean(showOverlay && draftOpen);
+  // …except when the chat has something to say that only it can show: a failed
+  // or refused send.
+  const hasChatNotice = useChatStore((s) =>
+    conversationId
+      ? Boolean(s.errorByConversation[conversationId] || s.noticeByConversation[conversationId])
+      : false,
+  );
+  useEffect(() => {
+    if (docked && hasChatNotice && conversationId) closeWorkspace(conversationId);
+    // Only when a notice ARRIVES: a draft opened while one shows stays open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasChatNotice]);
 
   // Full page (WorkspacePane «توسيع», and the «بحث شامل» merged answer): the
   // opened item takes the whole page — the chat panel is hidden (kept mounted,
@@ -248,13 +267,15 @@ export function ChatLayoutClient({ children }: ChatLayoutClientProps) {
         <div
           className="wi-surface fixed inset-0 z-[60] flex flex-col bg-background md:hidden"
           style={{
+            bottom: docked ? `var(${CHAT_DOCK_HEIGHT_VAR}, 0px)` : undefined,
             paddingTop: "env(safe-area-inset-top)",
-            paddingBottom: "env(safe-area-inset-bottom)",
+            // The dock below carries the inset itself.
+            paddingBottom: docked ? undefined : "env(safe-area-inset-bottom)",
             paddingLeft: "env(safe-area-inset-left)",
             paddingRight: "env(safe-area-inset-right)",
           }}
           role="dialog"
-          aria-modal="true"
+          aria-modal={docked ? "false" : "true"}
           aria-label="لوحة العناصر"
         >
           <WorkspacePane conversationId={conversationId} />
