@@ -38,6 +38,8 @@ from agents.utils.conversation_memory import (
 )
 from agents.utils.history import messages_to_history, provenance_item_ids
 from agents.utils.reading_corrections import KEY as CORRECTIONS_KEY, with_corrections
+from agents.utils.writer_lead_flags import writer_lead_on
+from agents.writer.drafts import DRAFT_SELECT, draft_notes
 from pydantic_ai.messages import ModelMessage
 from shared.attachments.overlay import correct_rows
 from shared.files import store as files_store
@@ -370,6 +372,11 @@ def _load_workspace_item_summaries(
     if wi_lock_policy is not None:
         # What the lock decides on; selected only when it can bite.
         columns += ", created_by, created_while_paid, metadata"
+    # Drafts as threads (writer_lead_drafts.md §3.8): the columns exist, and are
+    # read, only while the feature is on for this user.
+    drafts_on = writer_lead_on()
+    if drafts_on:
+        columns += DRAFT_SELECT
     # Files in their own table (my_files_phase2.md §C4): an attachment's title,
     # summary, text and type come from user_files when the read switch is on.
     columns = files_store.with_file_id(columns, user_id=user_id, supabase=supabase)
@@ -436,7 +443,16 @@ def _load_workspace_item_summaries(
             "_corrections": row.get(CORRECTIONS_KEY),
         })
 
+    notes = draft_notes(rows) if drafts_on else {}
+    for s in summaries:
+        note = notes.get(str(s.get("item_id") or ""))
+        if note is not None and not note.latest:
+            s["summary"] = note.text  # before the fallback: an earlier draft's text never fills in
     _apply_summary_fallback(summaries)
+    for s in summaries:
+        note = notes.get(str(s.get("item_id") or ""))
+        if note is not None and note.latest and s.get("summary"):
+            s["summary"] = f"{note.text} {s['summary']}"
     family = _family_lines_of(supabase, rows, user_id=user_id, conversation_id=conversation_id)
     for s in summaries:
         s.pop("_content_md", None)

@@ -30,8 +30,9 @@ async def hide_edit_on_handback_or_search_first(
     """``prepare`` hook for ``edit_artifact``: the hand-back rule above, plus
     البحث أولاً — a user with no search yet (``deps.search_first``) has nothing
     of ours to edit, so an edit asked for is their own pasted draft, and that
-    goes to deep_search first (``agents/utils/search_first.py``)."""
-    if getattr(ctx.deps, "search_first", False):
+    goes to deep_search first (``agents/utils/search_first.py``). Withheld too while
+    the writer planner owns all writing (``deps.writer_lead_on``)."""
+    if getattr(ctx.deps, "search_first", False) or getattr(ctx.deps, "writer_lead_on", False):
         return None
     return await hide_on_planner_handback(ctx, tool_def)
 

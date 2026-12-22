@@ -21,6 +21,7 @@ Wave 9 changes:
 """
 from __future__ import annotations
 
+import functools
 import html
 import logging
 import re
@@ -58,6 +59,8 @@ from agents.utils.router_context_render import (
 from agents.utils.reply_guard import NO_INTERNALS_RULE
 from agents.utils.today import today_line
 from agents.utils.usage_limits import OUTPUT_TOKENS_CAP
+from agents.utils.writer_lead_flags import writer_lead_on
+from agents.writer.drafts import DRAFT_SELECT, draft_notes
 from agents.utils.tracking import track_stage
 from agents.utils.search_first import ROUTER_RETRY as SEARCH_FIRST_RETRY
 from agents.utils.search_first import keeps_writing, render_router_block
@@ -233,6 +236,10 @@ class RouterDeps:
     # ``orchestrator._route``), the CheckPriorReports section tells the router to
     # name an earlier file the follow-up needs. Off (the default) = today's prompt.
     analyzer_files_on: bool = False
+    # The writer planner owns all writing (writer_lead_drafts.md §3.4): the prompt
+    # sends every request about a written document to writing, and the edit /
+    # summarize tools are withheld. False = today's prompt and tools.
+    writer_lead_on: bool = False
 
 
 @dataclass
@@ -595,6 +602,19 @@ _SYSTEM_PROMPTS: dict[tuple[bool, bool], str] = {
 }
 
 
+@functools.lru_cache(maxsize=4)
+def _writer_lead_prompt(key: tuple[bool, bool]) -> str | None:
+    """The same prompt while the writer planner owns all writing, or None when it can
+    no longer be built from today's (the turn then keeps today's prompt and tools)."""
+    from .writer_lead_prompt import apply_writer_lead
+
+    try:
+        return apply_writer_lead(_SYSTEM_PROMPTS[key])
+    except ValueError:
+        logger.error("router: the writer-lead prompt could not be built", exc_info=True)
+        return None
+
+
 # ── Agent definition ──────────────────────────────────────────────────────────
 
 # Pydantic AI list-syntax for output_type: each member becomes its own output
@@ -831,7 +851,8 @@ def inject_system_prompt(ctx: RunContext[RouterDeps]) -> str:
         bool(getattr(ctx.deps, "attachment_agent_on", False)),
         bool(getattr(ctx.deps, "analyzer_files_on", False)),
     )
-    return _SYSTEM_PROMPTS[key].strip()
+    prompt = _writer_lead_prompt(key) if getattr(ctx.deps, "writer_lead_on", False) else None
+    return (prompt or _SYSTEM_PROMPTS[key]).strip()
 
 
 @router_agent.instructions
@@ -1060,10 +1081,14 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
         one of our search reports, ``agent_writing`` = a draft or note,
         ``pinned_texts`` = the pinned texts. Empty list on any error.
     """
+    drafts_on = bool(getattr(ctx.deps, "writer_lead_on", False))
+    columns = "item_id, wi_seq, title, kind, metadata, created_at"
+    if drafts_on:
+        columns += DRAFT_SELECT
     try:
         result = (
             ctx.deps.supabase.table("workspace_items")
-            .select("item_id, wi_seq, title, kind, metadata, created_at")
+            .select(columns)
             .eq("conversation_id", ctx.deps.conversation_id)
             # Load-bearing owner filter — the client is service_role and
             # bypasses RLS, so this is the scope enforcement (same invariant as
@@ -1116,6 +1141,14 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
             line = family.get(str(row.get("item_id") or ""))
             if line and wi_seq is not None:
                 items[-1]["family"] = line
+        if drafts_on:
+            from backend.app.services.masking_service import encode_active
+
+            notes = draft_notes(rows)
+            for row, item in zip(rows, items):
+                note = notes.get(str(row.get("item_id") or ""))
+                if note:
+                    item["draft"] = encode_active(note.text)
         logger.info(
             "list_workspace_items: %d items for conversation %s",
             len(items), ctx.deps.conversation_id,
@@ -1244,6 +1277,10 @@ async def run_router(
         message_id=message_id,
         search_first=bool(search_first),
         analyzer_files_on=bool(analyzer_files_on),
+        writer_lead_on=(
+            writer_lead_on()
+            and _writer_lead_prompt((bool(attachment_agent_on), bool(analyzer_files_on))) is not None
+        ),
     )
 
     # PII note: user_id intentionally NOT on this span. The monitor recovers
