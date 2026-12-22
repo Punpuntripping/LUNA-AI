@@ -36,7 +36,9 @@ WAFER_HEADED = (
 )
 # Back on Baseten V4.1 with Wafer as backup (owner, 2026-12-03): Wafer's serving
 # produced runaway case sub-queries and foreign-script leaks.
-BASETEN_HEADED = ("reg_compliance_expander", "case_search_expander", "extended_planner", "deep_planner")
+BASETEN_HEADED = (
+    "reg_compliance_expander", "case_search_expander", "extended_planner", "deep_planner", "writer_lead",
+)
 
 
 @pytest.mark.parametrize("slot", WAFER_HEADED)
