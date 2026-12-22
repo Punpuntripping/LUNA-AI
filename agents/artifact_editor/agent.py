@@ -266,6 +266,17 @@ the edit limits above still hold.
 # Only with a writer planner in charge (writer_lead_drafts.md §3.3).
 _PLANNER_NOTE_HEADING = "## What this edit must leave exactly as it is"
 
+# Drafts as threads only: one section reworded is an edit (§3.3).
+_SECTION_REWRITE_NOTE = """\
+## Rewriting one section
+When the request asks to rewrite, reword or strengthen a section, rewrite the whole \
+body of that section, not a few words of it. Replace it paragraph by paragraph: each \
+`old_text` is one full paragraph or list item, each `new_text` its new wording. Keep \
+the section's heading and every fact, date, amount, name and [blank] in it. Add no \
+fact and no argument the document does not hold. Every other section stays word for \
+word.
+"""
+
 
 @editor_agent.instructions
 def inject_today() -> str:
@@ -285,6 +296,8 @@ def inject_artifact(ctx: RunContext[EditorDeps]) -> str:
     note = (ctx.deps.planner_note or "").strip()
     if note:
         memory = f"\n{_PLANNER_NOTE_HEADING}\n{note}\n{memory}"
+    if ctx.deps.copy_only:
+        memory = f"\n{_SECTION_REWRITE_NOTE}{memory}"
     return f"""
 ## The target document
 item_id: {ctx.deps.item_id}

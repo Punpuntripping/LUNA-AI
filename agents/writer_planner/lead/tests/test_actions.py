@@ -216,3 +216,21 @@ def test_a_draft_the_user_names_is_used_though_another_is_open(monkeypatch):
     desk = Desk(monkeypatch, db, named, named)
     desk.run("وسّع المسودة الثانية", turn={"open_item_id": "d1"})
     assert db.drafts()[-1]["based_on_item_id"] == "d2"
+
+
+def test_rewriting_one_section_is_an_edit():
+    from types import SimpleNamespace
+
+    from agents.writer_planner.lead.prompts import lead_system_prompt
+
+    assert "| ONE section reworded, rewritten or made stronger" in lead_system_prompt()
+
+    def shown(copy_only: bool) -> str:
+        return editor.inject_artifact(SimpleNamespace(deps=editor.EditorDeps(
+            supabase=None, item_id="d1", user_id=USER, conversation_id=CONV, artifact_title="مذكرة",
+            artifact_content_md=MEMO, user_message="أعد صياغة قسم الوقائع", task="أعد صياغة قسم الوقائع",
+            copy_only=copy_only,
+        )))
+
+    assert "## Rewriting one section" in shown(True)
+    assert "## Rewriting one section" not in shown(False)  # the feature off: today's prompt
