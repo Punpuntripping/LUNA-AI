@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from agents.models import WorkspaceItemSnapshot
 
+from .drafts import DraftLink
 from .models import WriterPackage
 
 
@@ -106,6 +107,9 @@ class WriterDeps:
     # ``conversation_memory_block`` in agent.py prints it as it is. None when the
     # conversation has no entries or the feature is off.
     conversation_memory_md: Optional[str] = None
+    # Drafts as threads (writer_lead_drafts.md): where the published draft goes.
+    # None = draft 1 of a new thread. Read only while the feature is on.
+    draft: Optional[DraftLink] = None
     # Mutable run-state ------------------------------------------------------
     _events: list[dict] = field(default_factory=list)
 
@@ -163,6 +167,7 @@ def build_writer_deps(
     package: Optional[WriterPackage] = None,
     welcome_instruction: Optional[str] = None,
     conversation_memory_md: Optional[str] = None,
+    draft: Optional[DraftLink] = None,
 ) -> WriterDeps:
     """Build deps with env override + kwarg precedence.
 
@@ -203,6 +208,7 @@ def build_writer_deps(
         package=package,
         welcome_instruction=welcome_instruction or None,
         conversation_memory_md=conversation_memory_md or None,
+        draft=draft,
     )
 
 

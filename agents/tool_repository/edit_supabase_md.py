@@ -450,6 +450,26 @@ def register_edit_supabase_md(agent: Agent) -> None:
             "allowed_kinds": getattr(ctx.deps, "allowed_kinds", None) or None,
         }
 
+        # Drafts as threads (writer_lead_drafts.md §3.2): the edit goes to an
+        # in-memory copy, which the runner saves as the next draft. The row is
+        # neither read nor written here.
+        if getattr(ctx.deps, "copy_only", False):
+            before = ctx.deps.current_md
+            if before is None:
+                before = ctx.deps.artifact_content_md
+            copy_pairs = [p for p in edits if p.old_text != p.new_text]
+            if edits and not copy_pairs:
+                return "No change: old_text and new_text are identical."
+            try:
+                after, found = apply_edits(before, copy_pairs)
+            except MatchError as exc:
+                raise ModelRetry(exc.hint) from exc
+            diff = unified_diff(before, after, item_id)
+            if dry_run:
+                return f"DRY RUN ({len(found)} edits), nothing written:\n{diff}"
+            ctx.deps.current_md = after
+            return f"Edited {item_id} ({len(found)} edits):\n{diff}"
+
         # Skip no-op pairs; if everything is a no-op there is nothing to do.
         pairs = [p for p in edits if p.old_text != p.new_text]
         if edits and not pairs:

@@ -86,6 +86,12 @@ class EditorDeps:
     # ``edit_supabase_md`` after each successful write so ``count_length``
     # measures the edited text, not the injected original.
     current_md: str | None = None
+    # Drafts as threads (writer_lead_drafts.md §3.2): the tool edits
+    # ``current_md`` in memory and never touches the row; the runner saves the
+    # result as the next draft. ``planner_note`` is the writer planner's line on
+    # what the edit must leave as it is.
+    copy_only: bool = False
+    planner_note: str | None = None
 
     def tracking_input_full(self) -> dict[str, Any]:
         """The verbose span payload: the reflective dump minus the memory.
@@ -93,7 +99,7 @@ class EditorDeps:
         Without this method ``tracking._full_snapshot`` dumps every field. Memory
         text reaches Logfire on LLM spans only, as every prompt does.
         """
-        hidden = {"supabase", "conversation_memory_md", "current_md"}
+        hidden = {"supabase", "conversation_memory_md", "current_md", "copy_only", "planner_note"}
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in hidden}
 
 
@@ -257,6 +263,10 @@ the edit limits above still hold.
 """
 
 
+# Only with a writer planner in charge (writer_lead_drafts.md §3.3).
+_PLANNER_NOTE_HEADING = "## What this edit must leave exactly as it is"
+
+
 @editor_agent.instructions
 def inject_today() -> str:
     """Today's date, right after the static prompt. See ``agents/utils/today.py``."""
@@ -272,6 +282,9 @@ def inject_artifact(ctx: RunContext[EditorDeps]) -> str:
     """
     memory_md = ctx.deps.conversation_memory_md
     memory = f"\n{_MEMORY_CONTEXT_NOTE}\n{memory_md}\n" if memory_md else ""
+    note = (ctx.deps.planner_note or "").strip()
+    if note:
+        memory = f"\n{_PLANNER_NOTE_HEADING}\n{note}\n{memory}"
     return f"""
 ## The target document
 item_id: {ctx.deps.item_id}
@@ -374,6 +387,36 @@ async def run_artifact_editor(
     Arabic reason so the router's tool loop briefs the user instead of
     retrying forever.
     """
+    result, _ = await _run_editor(
+        supabase,
+        item_id=item_id,
+        user_message=user_message,
+        task=task,
+        user_id=user_id,
+        conversation_id=conversation_id,
+        conversation_memory_md=conversation_memory_md,
+    )
+    return result
+
+
+async def _run_editor(
+    supabase,
+    *,
+    item_id: str,
+    user_message: str,
+    task: str,
+    user_id: str,
+    conversation_id: str | None = None,
+    conversation_memory_md: str | None = None,
+    copy_only: bool = False,
+    planner_note: str | None = None,
+) -> tuple[EditorResult, EditorDeps | None]:
+    """The run behind :func:`run_artifact_editor`, with the deps it ended on.
+
+    ``copy_only`` (``artifact_editor.drafts.edit_as_draft``): the edited text is
+    left in ``deps.current_md`` (encoded space) and nothing is written. The deps
+    are None when the run was refused before the model call.
+    """
     # ── Fetch + guards (deterministic, pre-LLM) ──────────────────────────────
     try:
         row = _fetch_item(supabase, item_id, user_id, conversation_id)
@@ -387,11 +430,11 @@ async def run_artifact_editor(
             change_summary=(
                 "العنصر غير موجود في مساحة العمل أو تم حذفه — لم يتغيّر شيء."
             ),
-        )
+        ), None
 
     reason = kind_refusal(row.get("kind"))
     if reason:
-        return EditorResult(status="failed", change_summary=reason)
+        return EditorResult(status="failed", change_summary=reason), None
 
     # وضع السرية: the editor sees the artifact injected whole and emits verbatim
     # find/replace anchors against it. Encode the injected content + title so the
@@ -425,6 +468,8 @@ async def run_artifact_editor(
         user_id=str(user_id),
         conversation_id=conversation_id,
         conversation_memory_md=conversation_memory_md,
+        copy_only=copy_only,
+        planner_note=planner_note,
     )
 
     # ── LLM run (defensive: never raise into the router's tool loop) ─────────
@@ -448,7 +493,7 @@ async def run_artifact_editor(
                 "فشل التعديل بسبب خطأ تقني أثناء تنفيذ المحرّر — لم يتغيّر "
                 "المستند. يمكن إعادة المحاولة."
             ),
-        )
+        ), deps
 
     output = getattr(result, "output", None)
     if not isinstance(output, EditorResult):
@@ -460,8 +505,8 @@ async def run_artifact_editor(
         return EditorResult(
             status="failed",
             change_summary="فشل التعديل: مخرَج المحرّر غير صالح — لم يتغيّر المستند.",
-        )
-    return output
+        ), deps
+    return output, deps
 
 
 __all__ = [

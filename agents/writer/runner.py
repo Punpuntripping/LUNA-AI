@@ -51,6 +51,7 @@ from agents.utils.agent_models import (
     slot_on_chain_v2,
 )
 from agents.utils.tracking import track_stage
+from agents.utils.writer_lead_flags import writer_lead_on
 
 from .agent import WRITER_LIMITS, create_writer_agent
 from .deps import WriterDeps
@@ -67,6 +68,11 @@ from .prompts import (
 from .publisher import publish_writer_result
 
 logger = logging.getLogger(__name__)
+
+
+class WriterFailed(RuntimeError):
+    """Both writer attempts failed. Raised instead of returning a placeholder
+    document while the writer planner owns the writing (writer_lead_drafts.md)."""
 
 
 def _populate_deps_from_input(input: WriterInput, deps: WriterDeps) -> None:
@@ -284,7 +290,8 @@ async def _run_writer(
     attached_items, revising_item_id, detail_level, and tone at run time.
 
     On hard failure of both primary and fallback, returns a degraded
-    placeholder so the pipeline can still produce something for the user.
+    placeholder so the pipeline can still produce something for the user —
+    or raises :class:`WriterFailed` when the writer planner owns the writing.
     """
     primary_model = deps.primary_model
     fallback_model = deps.fallback_model
@@ -359,6 +366,10 @@ async def _run_writer(
                 )
                 _t.set(fallback_failed=True, error=str(exc2))
                 _t.set_outcome("error")
+                if writer_lead_on():
+                    # No failure document (writer_lead_drafts.md §3.2): the
+                    # planner tells the user nothing was written.
+                    raise WriterFailed(str(exc2)) from exc2
                 placeholder = WriterLLMOutput(
                     title_ar="مسوّدة غير مكتملة",
                     sections=[

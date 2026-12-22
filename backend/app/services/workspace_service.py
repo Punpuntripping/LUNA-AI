@@ -144,6 +144,9 @@ def create_workspace_item(
     metadata: Optional[dict] = None,
     describe_query: Optional[str] = None,
     summary: Optional[str] = None,
+    draft_thread_id: Optional[str] = None,
+    based_on_item_id: Optional[str] = None,
+    change_label: Optional[str] = None,
 ) -> dict:
     """Create a new workspace_item row.
 
@@ -164,6 +167,10 @@ def create_workspace_item(
     the ``summarize_artifact_on_insert`` trigger (WHEN new.summary IS NULL)
     does not fire, so no analyzer pass runs — used by blog-note imports whose
     snippet is known at insert time.
+
+    ``draft_thread_id`` / ``based_on_item_id`` / ``change_label`` (migration 257,
+    ``kind='agent_writing'``): the thread this draft joins, the draft it was built
+    on, what changed. Sent only when given; the database numbers the draft.
     """
     payload: dict = {
         "user_id": user_id,
@@ -191,6 +198,12 @@ def create_workspace_item(
         payload["describe_query"] = _fit_describe_query(describe_query)
     if summary is not None:
         payload["summary"] = summary
+    if draft_thread_id is not None:
+        payload["draft_thread_id"] = draft_thread_id
+    if based_on_item_id is not None:
+        payload["based_on_item_id"] = based_on_item_id
+    if change_label is not None:
+        payload["change_label"] = change_label
 
     try:
         result = supabase.table("workspace_items").insert(payload).execute()

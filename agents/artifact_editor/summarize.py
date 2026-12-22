@@ -78,9 +78,12 @@ class SummarizerDeps:
     # character target came from it: a summary with no NAMED count → the
     # formal parts stay (owner D5).
     target_percent: int | None = None
+    # Drafts as threads (writer_lead_drafts.md §3.2): what the user answered
+    # before the summary — points to keep, points to reduce.
+    answers_md: str | None = None
 
     def tracking_input_full(self) -> dict[str, Any]:
-        hidden = {"supabase", "conversation_memory_md", "draft_md"}
+        hidden = {"supabase", "conversation_memory_md", "draft_md", "answers_md"}
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in hidden}
 
 
@@ -302,6 +305,14 @@ def enforce_band(ctx: RunContext[SummarizerDeps], output: EditorResult) -> Edito
     )
 
 
+_ANSWERS_HEADING = (
+    "## The user's answers before this summary\n"
+    "They decide what stays and what shrinks: a point the user wants kept is "
+    "kept with its detail; the space is taken from what they said to reduce, "
+    "then from the rest."
+)
+
+
 @summarizer_agent.instructions
 def inject_today() -> str:
     return today_line()
@@ -311,6 +322,9 @@ def inject_today() -> str:
 def inject_artifact(ctx: RunContext[SummarizerDeps]) -> str:
     memory_md = ctx.deps.conversation_memory_md
     memory = f"\n{_MEMORY_CONTEXT_NOTE}\n{memory_md}\n" if memory_md else ""
+    answers = (ctx.deps.answers_md or "").strip()
+    if answers:
+        memory = f"\n{_ANSWERS_HEADING}\n{answers}\n{memory}"
     target_chars, target_words = ctx.deps.target_chars, ctx.deps.target_words
     report = length_report(
         ctx.deps.artifact_content_md,
@@ -372,6 +386,8 @@ class SummaryOutcome:
     target_chars: int | None = None
     target_words: int | None = None
     target_percent: int | None = None
+    # The inserted row, when the copy is a draft of a thread.
+    row: dict | None = None
 
     @property
     def length_line(self) -> str:
@@ -397,14 +413,15 @@ _SOURCE_COLUMNS = (
 _REF_COLUMNS = "domain, n, relevance, used, sub_queries, ref_id, item_id, content_word_count"
 
 
-def _fetch_source(supabase, item_id: str, user_id: str, conversation_id: str | None):
+def _fetch_source(supabase, item_id: str, user_id: str, conversation_id: str | None,
+                  *, with_thread: bool = False):
     """The source row in the caller's scope (service-role client: the
     ``user_id`` + ``conversation_id`` filters are the ownership check)."""
     if not user_id:
         return None
     q = (
         supabase.table("workspace_items")
-        .select(_SOURCE_COLUMNS)
+        .select(_SOURCE_COLUMNS + (", draft_thread_id" if with_thread else ""))
         .eq("item_id", item_id)
         .eq("user_id", user_id)
     )
@@ -575,6 +592,9 @@ async def run_artifact_summarizer(
     target_chars: int | None = None,
     target_words: int | None = None,
     target_percent: int | None = None,
+    as_draft: bool = False,
+    change_label: str | None = None,
+    answers_md: str | None = None,
 ) -> SummaryOutcome:
     """Shorten one artifact into a new workspace item. Never raises.
 
@@ -586,9 +606,17 @@ async def run_artifact_summarizer(
     the router as tool arguments (owner 2026-12-16: the number is pinned in
     the tool, not left to the model's reading). Characters win when both come.
     Neither given → code reads it from the request text as a fallback.
+
+    ``as_draft`` (writer_lead_drafts.md §3.2): the copy is the next draft of the
+    source's thread, under its own title, labelled ``change_label``;
+    ``answers_md`` is what the user answered before the summary.
     """
     try:
-        row = _fetch_source(supabase, item_id, user_id, conversation_id)
+        row = (
+            _fetch_source(supabase, item_id, user_id, conversation_id, with_thread=True)
+            if as_draft
+            else _fetch_source(supabase, item_id, user_id, conversation_id)
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("artifact_summarizer: fetch failed for %s: %s", item_id, exc)
         row = None
@@ -657,6 +685,7 @@ async def run_artifact_summarizer(
         target_chars=target_chars,
         target_words=target_words,
         target_percent=percent,
+        answers_md=answers_md,
     )
     try:
         run = await run_tracked(
@@ -703,15 +732,24 @@ async def run_artifact_summarizer(
         )
 
     try:
-        new_row = _insert_copy(
-            supabase,
-            source=row,
-            source_id=item_id,
-            user_id=str(user_id),
-            conversation_id=conversation_id,
-            message_id=message_id,
-            content_md=draft,
-        )
+        if as_draft:
+            from agents.artifact_editor.drafts import insert_next_draft
+
+            new_row = insert_next_draft(
+                supabase, source=row, source_id=item_id, user_id=str(user_id),
+                conversation_id=conversation_id, message_id=message_id,
+                content_md=draft, change_label=change_label, origin_key="summarized_from",
+            )
+        else:
+            new_row = _insert_copy(
+                supabase,
+                source=row,
+                source_id=item_id,
+                user_id=str(user_id),
+                conversation_id=conversation_id,
+                message_id=message_id,
+                content_md=draft,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.error("artifact_summarizer: insert failed for %s: %s", item_id, exc, exc_info=True)
         return _failed("تعذّر حفظ النسخة المختصرة — لم يتغيّر شيء. يمكن إعادة المحاولة.")
@@ -725,7 +763,8 @@ async def run_artifact_summarizer(
         new_item_id=new_id,
         wi_seq=new_row.get("wi_seq"),
         title=new_row.get("title") or copy_title(row.get("title") or ""),
-        kind=row.get("kind") or "agent_writing",
+        kind=(new_row.get("kind") if as_draft else None) or row.get("kind") or "agent_writing",
+        row=new_row if as_draft else None,
         subtype=(row.get("metadata") or {}).get("subtype"),
         before=before,
         after=after,

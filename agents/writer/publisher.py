@@ -11,6 +11,8 @@ This publisher turns the structured LLM output into:
     3. A revision: if ``input.revising_item_id`` is provided, the old row is
        soft-deleted (``deleted_at = now()``) and a brand-new row is inserted.
        No in-place edit -- versioning falls out of soft-delete + new row.
+       With drafts as threads on (writer_lead_drafts.md) nothing is deleted: the
+       row joins the thread ``deps.draft`` names, or starts a new one.
     4. Lock semantics: writes ``locked_by_agent_until = now() + ttl`` on the
        row immediately after the insert, then clears it (sets to ``None``)
        at the end of publish. Cut-1 stored this in ``metadata.locked_until``
@@ -26,11 +28,13 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from agents.utils.tracking import track_stage
+from agents.utils.writer_lead_flags import writer_lead_on
 from backend.app.services.masking_service import decode_for_persist
 from backend.app.services.workspace_service import create_workspace_item
 from shared.observability import get_logfire
 
 from .deps import WriterDeps
+from .drafts import DraftLink, draft_event_fields
 from .exhibits import (
     annotate_chat_aliases,
     build_alias_map,
@@ -389,8 +393,10 @@ async def publish_writer_result(
         revising_item_id=input.revising_item_id,
         confidence=getattr(llm_output, "confidence", None),
     ) as _pub_span:
-        # 1. Revision: soft-delete the row being revised.
-        if input.revising_item_id:
+        # 1. Revision: soft-delete the row being revised. With drafts as threads
+        # on, the old draft stays.
+        threads_on = writer_lead_on()
+        if input.revising_item_id and not threads_on:
             _soft_delete_revising(
                 deps.supabase,
                 input.revising_item_id,
@@ -519,6 +525,7 @@ async def publish_writer_result(
             content_md=content_md,
             metadata=metadata,
             describe_query=deps.describe_query,
+            **((deps.draft or DraftLink()).columns() if threads_on else {}),
         )
 
         # Tolerate either the new or legacy column name on the returned row so
@@ -556,6 +563,7 @@ async def publish_writer_result(
             "subtype": input.subtype,
             "title": title,
             "created_by": "agent",
+            **(draft_event_fields(row) if threads_on else {}),
         })
         _emit(deps, {
             "type": "workspace_item_locked",
