@@ -106,6 +106,8 @@ class DraftThread:
         return self.drafts[-1]
 
 
+#: Appended to an item list's own columns, only while the feature is on.
+DRAFT_SELECT = ", draft_thread_id, draft_no, based_on_item_id, change_label"
 _LIST_COLUMNS = (
     "item_id, wi_seq, kind, title, word_count, created_at, metadata, "
     "draft_thread_id, draft_no, based_on_item_id, change_label"
@@ -168,6 +170,31 @@ def load_threads(supabase: Any, *, user_id: str, conversation_id: str) -> list[D
     return group_threads(getattr(res, "data", None) or [])
 
 
+@dataclass(frozen=True)
+class DraftNote:
+    """How a list of items names one draft."""
+
+    text: str
+    latest: bool
+
+
+def draft_notes(rows: list[dict]) -> dict[str, DraftNote]:
+    """``item_id → note`` for the drafts among these item rows: the latest draft of a
+    document keeps its summary in a list, an earlier one is this short line (§3.8)."""
+    out: dict[str, DraftNote] = {}
+    for thread in group_threads([r for r in rows if isinstance(r, dict)]):
+        latest = thread.latest
+        for d in thread.drafts:
+            change = f"، {d.change_label}" if d.change_label else ""
+            if d is latest:
+                of = f" من {len(thread.drafts)}" if len(thread.drafts) > 1 else ""
+                out[d.item_id] = DraftNote(f"المسودة {d.no}{of} (الأحدث){change}.", True)
+            else:
+                out[d.item_id] = DraftNote(
+                    f"مسودة سابقة: المسودة {d.no} من المستند نفسه{change}. الأحدث {latest.alias}.", False)
+    return out
+
+
 def find_draft(threads: list[DraftThread], item_id: str | None) -> Draft | None:
     if not item_id:
         return None
@@ -181,11 +208,13 @@ def thread_of(threads: list[DraftThread], draft: Draft) -> DraftThread | None:
 __all__ = [
     "CHANGE_LABEL_MAX",
     "DRAFT_COLUMNS",
+    "DRAFT_SELECT",
     "Draft",
     "DraftLink",
     "DraftThread",
     "KIND",
     "clean_label",
+    "draft_notes",
     "draft_event_fields",
     "find_draft",
     "group_threads",

@@ -87,6 +87,12 @@ def register_tools(
         """
         raise CallDeferred
 
+    register_present_plan(agent)
+
+
+def register_present_plan(agent: Agent) -> None:
+    """The plan tool alone — the writer lead has it without ``ask_user``."""
+
     # -----------------------------------------------------------------------
     # 2. present_plan_for_approval — deferred. pause_reason='approve_plan'.
     #    Increments deps.present_count; 4th call auto-approves (no pause).
@@ -140,4 +146,4 @@ def register_tools(
         raise CallDeferred
 
 
-__all__ = ["register_tools", "MAX_PRESENT_CYCLES"]
+__all__ = ["register_present_plan", "register_tools", "MAX_PRESENT_CYCLES"]

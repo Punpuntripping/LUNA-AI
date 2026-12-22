@@ -37,7 +37,8 @@ class WriterTurn:
     client_questions: bool = False
     open_item_id: str | None = None
     write_now: bool = False
-    #: conversation_questions ids this send answered or skipped.
+    #: conversation_questions ids this send answered (and, with «اكتب
+    #: مباشرة», the ones it left).
     question_ids: tuple[str, ...] = field(default_factory=tuple)
 
 

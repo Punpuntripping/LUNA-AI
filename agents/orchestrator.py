@@ -1719,7 +1719,9 @@ async def _resume_major_agent_inner(
                 supabase, conversation_id, user_id
             )
             resumed_task_label = (
-                (pending.get("task_label") or "").strip() or "متابعة المحادثة"
+                (pending.get("task_label") or "").strip()
+                # The lead planner's documents are named by their writer.
+                or ("" if writer_lead_on() else "متابعة المحادثة")
             )
             # Memory first. The planner and the writer run inside one call, so
             # there is no later point to wait in.
@@ -1739,14 +1741,26 @@ async def _resume_major_agent_inner(
                 case_id=case_id,
             )
 
-            wp_outcome = await _run_writer(
-                major_input,
-                None,  # subtype hint — advisory only, planner re-derives
-                supabase,
-                assistant_message_id=assistant_message_id,
-                message_history=history,
-                deferred_results=results,
-            )
+            if writer_lead_on():
+                _lead: dict = {}
+                async for ev in _run_writer_live(
+                    _lead, major_input, None, supabase,
+                    assistant_message_id=assistant_message_id,
+                    user_message_id=user_message_id,
+                    message_history=history,
+                    deferred_results=results,
+                ):
+                    yield ev
+                wp_outcome = _lead["result"]
+            else:
+                wp_outcome = await _run_writer(
+                    major_input,
+                    None,  # subtype hint — advisory only, planner re-derives
+                    supabase,
+                    assistant_message_id=assistant_message_id,
+                    message_history=history,
+                    deferred_results=results,
+                )
 
             if wp_outcome.kind == "paused":
                 # The planner paused AGAIN (e.g. a 2nd present_plan round).
@@ -1808,6 +1822,8 @@ async def _resume_major_agent_inner(
                     yield {"type": "token", "text": _text}
                 if (fu_ev := _follow_up_event(run_result)) is not None:
                     yield fu_ev
+                for fq_ev in run_result.follow_up_events:
+                    yield fq_ev
                 # Writer turns carry chips only on the unified responder path
                 # (empty otherwise → no event, historical shape).
                 if (ns_ev := _next_steps_event(run_result.next_steps)) is not None:
@@ -2987,6 +3003,10 @@ class _HandBackToRouter(Exception):
         self.note = note or ""
 
 
+class _LeadHandBack(Exception):
+    """The writer planner held the conversation and this message is not writing."""
+
+
 class _RevertToAnalyzer(Exception):
     """Raised in _dispatch when the planner finds the answer already held."""
 
@@ -3533,15 +3553,81 @@ async def _handle_message_inner(
         except Exception:
             logger.warning("memory pre-hook failed", exc_info=True)
 
-    async for ev in _route(
-        question=question,
+    def _router_turn() -> AsyncGenerator[dict, None]:
+        return _route(
+            question=question,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
+        )
+
+    # 2. The writer planner takes the message when it carries answers to its
+    # questions, or while it holds the conversation (writer_lead_drafts.md §3.4).
+    lead_turn = None
+    if writer_lead_on():
+        from agents.writer_planner.lead.gate import resolve_turn
+
+        lead_turn = await asyncio.to_thread(
+            resolve_turn, supabase, user_id=user_id, conversation_id=conversation_id,
+        )
+    if lead_turn is not None and lead_turn.takes:
+        async for ev in _writer_holds(
+            lead_turn,
+            question=question,
+            supabase=supabase,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            case_id=case_id,
+            user_message_id=user_message_id,
+            assistant_message_id=assistant_message_id,
+            memory_task=memory_task,
+            router_turn=_router_turn,
+        ):
+            yield ev
+        return
+
+    async for ev in _router_turn():
+        yield ev
+
+
+async def _writer_holds(
+    lead_turn: Any,
+    *,
+    question: str,
+    supabase: SupabaseClient,
+    user_id: str,
+    conversation_id: str,
+    case_id: str | None,
+    user_message_id: str | None,
+    assistant_message_id: str | None,
+    memory_task: "asyncio.Task | None",
+    router_turn: Callable[[], AsyncGenerator[dict, None]],
+) -> AsyncGenerator[dict, None]:
+    """Send this message to the writer planner before the router sees it. The router
+    did not run, so what it would have handed down is loaded here, as a resume does."""
+    yield {"type": "agent_selected", "agent_family": "writing"}
+    await _settle_memory_writer(memory_task, conversation_id, consumer="writer_planner")
+    files = list(lead_turn.pending.attached_item_ids) if lead_turn.pending else []
+    async for ev in _dispatch(
+        agent_family="writing",
+        describe_query=question,
+        task_label="",
+        target_item_id=None,
+        attached_item_ids=list(dict.fromkeys([*files, *_load_reply_attachment_ids(supabase, user_message_id)])),
+        subtype=None,
         supabase=supabase,
         user_id=user_id,
         conversation_id=conversation_id,
         case_id=case_id,
         user_message_id=user_message_id,
         assistant_message_id=assistant_message_id,
-        memory_task=memory_task,
+        compaction_summary_md=_load_compaction_summary(supabase, conversation_id, user_id),
+        conversation_memory_md=_load_conversation_memory(supabase, conversation_id, user_id),
+        lead_handback=router_turn if lead_turn.can_handback else None,
     ):
         yield ev
 
@@ -4696,8 +4782,14 @@ async def _dispatch(
     extended_allowed: bool = False,
     extended_off: bool = False,
     search_first: bool = False,
+    lead_handback: "Callable[[], AsyncGenerator[dict, None]] | None" = None,
 ) -> AsyncGenerator[dict, None]:
     """Invoke the appropriate specialist agent and stream results.
+
+    ``lead_handback`` (writer_lead_drafts.md §3.4, set by ``_writer_holds`` only):
+    the writer planner took this message before the router. When it finds the message
+    is not about writing, this run is closed and what the call returns — the router's
+    turn — is streamed.
 
     ``search_first`` (set by ``_route`` only): البحث أولاً — the user has no
     search or draft yet (``agents/utils/search_first.py``). A deep_search reply
@@ -4775,6 +4867,9 @@ async def _dispatch(
     # Bypass ONLY for a writing revision of a verified owned item (the gate
     # above has already nulled any unverified target).
     _is_owned_revision = agent_family == "writing" and target_item_id is not None
+    # The lead planner may only be answering, or adding a draft to a document that
+    # is counted already: it checks the cap itself, before a writer starts.
+    _is_owned_revision = _is_owned_revision or (agent_family == "writing" and writer_lead_on())
     if agent_family in ("deep_search", "writing") and not _is_owned_revision:
         count = _count_artifact_kinds(supabase, conversation_id)
         if count >= _WORKSPACE_CAP:
@@ -4812,6 +4907,7 @@ async def _dispatch(
     reverted = False
     # Set when the deep_search planner hands a general request back (below).
     handback_note: str | None = None
+    lead_handed_back = False
     # With the analyzer off, the planner has nothing to revert to.
     analyzer_checked = analyzer_checked or not analyzer_enabled(user_id)
 
@@ -5034,10 +5130,23 @@ async def _dispatch(
                 # The writer_planner owns the loop: it may pause for ask_user
                 # ('clarify') or present_plan_for_approval ('approve_plan'),
                 # then on resume drives writing_executor + publish.
-                wp_outcome = await _run_writer(
-                    major_input, subtype, supabase,
-                    assistant_message_id=assistant_message_id,
-                )
+                if writer_lead_on():
+                    _lead: dict = {}
+                    async for ev in _run_writer_live(
+                        _lead, major_input, subtype, supabase,
+                        assistant_message_id=assistant_message_id,
+                        user_message_id=user_message_id,
+                        lead_handback=lead_handback is not None,
+                    ):
+                        yield ev
+                    wp_outcome = _lead["result"]
+                    if wp_outcome.kind == "handoff":
+                        raise _LeadHandBack()
+                else:
+                    wp_outcome = await _run_writer(
+                        major_input, subtype, supabase,
+                        assistant_message_id=assistant_message_id,
+                    )
                 if wp_outcome.kind == "paused":
                     # The writer_planner decider self-captures via the tracking
                     # hook (track_stage.record_run → llm_calls), so no explicit
@@ -5336,6 +5445,10 @@ async def _dispatch(
         except _RevertToAnalyzer:
             reverted = True
 
+        except _LeadHandBack:
+            lead_handed_back = True
+            status = "handback"
+
         except _HandBackToRouter as hb:
             # No search ran (the quota counts only runs that reached retrieval).
             # The router answers this turn, below, once this run is closed.
@@ -5424,6 +5537,11 @@ async def _dispatch(
                 pass
 
     yield {"type": "agent_run_finished", "agent_family": agent_family}
+
+    if lead_handed_back and lead_handback is not None:
+        # The router owns the rest of this turn, like a reply that left a paused plan.
+        async for ev in lead_handback():
+            yield ev
 
     if reverted:
         # After the close above: the client must see this run end before the reply.
@@ -6189,8 +6307,15 @@ async def _run_writer(
     *,
     message_history: Any = None,
     deferred_results: Any = None,
+    user_message_id: str | None = None,
+    lead_handback: bool = False,
+    emit_sse: Callable[[dict], None] | None = None,
 ):
     """Run the writer_planner → writing_executor pipeline.
+
+    With WRITER_LEAD_ENABLED on for the user (writer_lead_drafts.md) the planner that
+    owns all writing runs instead; ``user_message_id``, ``lead_handback`` (it took the
+    message before the router, so it may give it back) and ``emit_sse`` are its only.
 
     Replaces the legacy direct-writer invocation per
     ``.claude/plans/writer_planner.md`` § Orchestrator wiring change. The
@@ -6224,6 +6349,20 @@ async def _run_writer(
     ``subtype`` is forwarded as a hint but the planner derives the final
     subtype from the user's intent — the router's hint is advisory only.
     """
+    if writer_lead_on():
+        from agents.writer_planner.lead.runner import handle_writer_lead_turn
+
+        return await handle_writer_lead_turn(
+            input,
+            supabase,
+            assistant_message_id=assistant_message_id,
+            user_message_id=user_message_id,
+            message_history=message_history,
+            deferred_results=deferred_results,
+            allow_handback=lead_handback,
+            emit_sse=emit_sse,
+        )
+
     from agents.writer_planner import handle_writer_planner_turn
 
     return await handle_writer_planner_turn(
@@ -6234,6 +6373,27 @@ async def _run_writer(
         message_history=message_history,
         deferred_results=deferred_results,
     )
+
+
+async def _run_writer_live(outcome: dict, *args: Any, **kwargs: Any) -> AsyncGenerator[dict, None]:
+    """``_run_writer`` with the lead planner's progress events yielded as they come;
+    its result is left in ``outcome["result"]``. Raises what the run raised."""
+    queue: asyncio.Queue[dict] = asyncio.Queue()
+    task = asyncio.create_task(_run_writer(*args, emit_sse=queue.put_nowait, **kwargs))
+    try:
+        while not task.done():
+            getter = asyncio.ensure_future(queue.get())
+            await asyncio.wait({task, getter}, return_when=asyncio.FIRST_COMPLETED)
+            if getter.done():
+                yield getter.result()
+            else:
+                getter.cancel()
+        while not queue.empty():
+            yield queue.get_nowait()
+        outcome["result"] = await task
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 async def _run_memory(

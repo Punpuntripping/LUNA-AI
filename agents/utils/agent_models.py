@@ -612,6 +612,9 @@ AGENT_MODELS: dict[str, Union[ModelPolicy, FallbackModel]] = {
     # list[PlannerDecision | DeferredToolRequests]; same shape as the
     # deep_search planner. See .claude/plans/writer_planner.md.
     "writer_planner_decider":     _FLASH,
+    # The planner that owns all writing (.claude/plans/writer_lead_drafts.md): used
+    # instead of ``writer_planner_decider`` while WRITER_LEAD_ENABLED covers the user.
+    "writer_lead":                _BASETEN_V41_DEFAULT,
     "router":                     _WAFER_V41_DEFAULT,  # V4.1 (Wafer) → V4.1 (Baseten) → deepseek-v4-flash (Alibaba) → or-deepseek-v4-flash
     # The three deep_search expanders run at fixed medium reasoning (baked per
     # provider/family by _reasoning_settings — deepseek reasoning_effort=medium,

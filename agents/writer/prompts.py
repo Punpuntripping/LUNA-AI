@@ -530,6 +530,11 @@ def render_package_for_system_prompt(package: "WriterPackage") -> str:
         lines.append("  </plan>")
         lines.append("")
 
+    # 1b. The user's answers, word for word (writer_lead_drafts.md §3.5b).
+    if package.answered_questions_md:
+        lines.append(package.answered_questions_md)
+        lines.append("")
+
     # 2. <templates> — user-attached this turn (role='template' AnalyzedItems,
     #    source="user") + قوالبي library picks (TemplateRef from
     #    package.templates, source="library").

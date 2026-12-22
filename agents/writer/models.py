@@ -446,6 +446,10 @@ class WriterPackage(BaseModel):
             "<plan>...</plan> block so the executor knows the chosen scaffold."
         ),
     )
+    # The rendered <answered_questions> block (writer_lead_drafts.md §3.5b): every
+    # question the user answered, in full and encoded. "" = the package renders as
+    # it always did.
+    answered_questions_md: str = Field(default="", repr=False)
     parties: list[CaseParty] = Field(
         default_factory=list,
         description=(
