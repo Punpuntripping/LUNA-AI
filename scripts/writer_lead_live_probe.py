@@ -1,12 +1,13 @@
 """Plan tests 1-6 and 13 on the real models, by hand (writer_lead_drafts.md §5).
 
-    BASETEN_API_KEY=… python -m agents.writer_planner.lead.tests.live_probe [--runs 3] [--only 1,13]
-    python -m agents.writer_planner.lead.tests.live_probe --dry      # no model call
+    BASETEN_API_KEY=… python -m scripts.writer_lead_live_probe [--runs 3] [--only 1,13]
+    python -m scripts.writer_lead_live_probe --dry      # no model call
 
-Invented data and an in-memory database only. Pass the model key in the shell and
+Invented data and an in-memory database only. Pass the model key(s) in the shell and
 nothing else: with the app's own .env loaded, the cost ledger would write to the
-real database. Refuses to start when an OpenRouter key is present (its small daily
-cap is shared with production). It prints each document for a person to judge;
+real database. The settings the app needs to be imported get dummy values here, so
+the fallback providers fail if reached. Refuses to start when a real OpenRouter key
+is present (its small daily cap is shared with production). It prints each document for a person to judge;
 ``ok`` covers only what code can check.
 """
 from __future__ import annotations
@@ -20,6 +21,17 @@ from types import SimpleNamespace
 from typing import Callable
 from unittest.mock import patch
 
+DUMMY = "unused"
+_REAL_OPENROUTER = any(k.startswith("OPENROUTER") and v and v != DUMMY for k, v in os.environ.items())
+for _name in (
+    "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_KEY", "SUPABASE_JWT_SECRET",
+    "ALIBABA_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+):
+    os.environ.setdefault(_name, DUMMY)
+os.environ.setdefault("SUPABASE_URL", "https://unused.invalid")
+os.environ.setdefault("LOGFIRE_SEND_TO_LOGFIRE", "false")
+
+# ruff: noqa: E402 — the settings above are read at import
 from agents.writer_planner.lead.tests.fake_db import FakeDB
 from agents.writer_planner.lead.tests.kit import CONV, USER, Desk, decide, question, three_drafts
 from agents.writer_planner.lead.tests.test_questions import LONG_ANSWER
@@ -91,7 +103,7 @@ def main(run: Callable[[int, bool], bool] = _run) -> int:
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     if not args.dry:
-        if any(k.startswith("OPENROUTER") and v for k, v in os.environ.items()):
+        if _REAL_OPENROUTER:
             return print("Refusing: unset the OpenRouter key first.") or 2
         if not (os.getenv("BASETEN_API_KEY") or os.getenv("WAFER_API_KEY")):
             return print("No model key: set BASETEN_API_KEY (or WAFER_API_KEY).") or 2
