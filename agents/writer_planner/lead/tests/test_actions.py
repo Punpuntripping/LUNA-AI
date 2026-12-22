@@ -199,3 +199,20 @@ def test_notes_are_kept_and_shown_next_time(monkeypatch):
         desk.run("لا تذكر الصلح")
     desk.run("وش كتبنا؟")
     assert "العميل يرفض ذكر الصلح" in desk.planner.prompts[1]
+
+
+def test_the_open_draft_wins_over_the_one_just_discussed(monkeypatch):
+    db = FakeDB(workspace_items=three_drafts())
+    wrong, right = decide("write", jobs=[job(based_on="WI-3")]), decide("write", jobs=[job(based_on="WI-2")])
+    desk = Desk(monkeypatch, db, wrong, right)
+    desk.run("أعطني فقط قسم الرد على التأخير", turn={"open_item_id": "d1"})
+    assert "Open on the user's screen now: WI-2" in desk.planner.prompts[0]
+    assert db.drafts()[-1]["based_on_item_id"] == "d1"
+
+
+def test_a_draft_the_user_names_is_used_though_another_is_open(monkeypatch):
+    db = FakeDB(workspace_items=three_drafts())
+    named = decide("write", jobs=[job(based_on="WI-3")])
+    desk = Desk(monkeypatch, db, named, named)
+    desk.run("وسّع المسودة الثانية", turn={"open_item_id": "d1"})
+    assert db.drafts()[-1]["based_on_item_id"] == "d2"

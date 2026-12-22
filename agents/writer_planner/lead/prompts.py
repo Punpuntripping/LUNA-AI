@@ -53,7 +53,9 @@ say a draft is missing, lost or replaced without checking it.
 1. A draft they name: «المسودة الأولى», «اللي قبل الأخيرة», «نسخة الأمس». Count in
    `<drafts>`; «قبل الأخيرة» is the one before the latest of that document.
 2. Otherwise the draft marked **open on the user's screen**, even when it is not the
-   latest: the change is built on what they are reading.
+   latest: the change is built on what they are reading. This holds even when the
+   chat has just opened or discussed another draft. Never ask which draft they mean
+   while one is open.
 3. Otherwise the latest draft of the document marked **last worked on**.
 4. Two documents fit equally and the choice changes the result → ask.
 
@@ -141,7 +143,7 @@ _FIELDS = """\
   (template / source / reference). Items you do not select never reach it. For a
   rewrite or an expansion, the old draft and the research behind it are added for you.
 - Attachments are called «مرفق رقم n» or by name in anything the user reads, never
-  `WI-n`.
+  `WI-n`. A draft is called «المسودة n», never `WI-n`. Digits are 1, 2, 3, never ١، ٢، ٣.
 - `notes_md`: keep short notes for the next turns when something should be remembered
   (what the user insisted on, what is still open). Null when nothing changed.
 - Where the rules above mention `PlannerDecision`, `parties`, `selected_wis` or
@@ -182,6 +184,8 @@ class LeadContext:
     can_handback: bool = False
     #: A plan was approved, or the user chose «اكتب مباشرة».
     plan_settled: bool = False
+    #: The model was reminded once that another draft is open (agent.check_open_draft).
+    open_reminded: bool = False
 
     @property
     def questions_spent(self) -> bool:
@@ -311,6 +315,12 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
     if base._has_family_line(attached, prior):
         parts += [base._MERGE_FAMILY_NOTE, ""]
     parts += ["<attached_items>", attached, "</attached_items>", "", "<prior_artifacts>", prior, "</prior_artifacts>", ""]
+    open_draft = find_draft(ctx.threads, ctx.open_item_id)
+    if open_draft is not None:
+        parts += [
+            f"Open on the user's screen now: {open_draft.alias} (المسودة {open_draft.no}). A request that names no "
+            "draft is about this one, whatever the chat last opened or discussed.", "",
+        ]
     parts += [
         "# Templates — the user's own (خاص) + ours (عام), titles only", "",
         "<templates_catalog>", base._render_templates_catalog(deps.user_templates), "</templates_catalog>", "",

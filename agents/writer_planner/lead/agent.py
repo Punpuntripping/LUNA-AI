@@ -52,6 +52,7 @@ def check_questions(deps: WriterLeadDeps, out: AskWriterQuestions) -> None:
         raise ModelRetry("The one round of questions for this request is spent. Decide now with the safest reading.")
     if out.target_wi and deps.editable_id(out.target_wi) is None:
         raise ModelRetry(f"{out.target_wi} is not a written draft here. Drafts: {_known(deps)}.")
+    check_open_draft(deps, out.target_wi)
     for q in out.questions:
         if q.reuse:
             if unanswered_row(ctx.unanswered, q.reuse) is None:
@@ -67,6 +68,23 @@ def unanswered_row(rows: list[dict], alias: str) -> dict | None:
     return rows[int(number) - 1]
 
 
+def check_open_draft(deps: WriterLeadDeps, *aliases: str | None) -> None:
+    """The draft on screen is the one a request is about, unless the user named
+    another. Said once; the model's second answer stands."""
+    ctx = deps.lead
+    open_draft = find_draft(ctx.threads, ctx.open_item_id)
+    chosen = [i for i in (deps.editable_id(a) for a in aliases if a) if i]
+    if open_draft is None or ctx.open_reminded or not chosen or open_draft.item_id in chosen:
+        return
+    if ctx.pending is not None and ctx.pending.target_item_id in chosen:
+        return  # the request was made about that draft, whatever is open now
+    ctx.open_reminded = True
+    raise ModelRetry(
+        f"{open_draft.alias} (المسودة {open_draft.no}) is open on the user's screen, and you chose another draft. "
+        "Use the open one, unless the user's own words in this message name the other."
+    )
+
+
 def check_decision(deps: WriterLeadDeps, d: WriterLeadDecision) -> None:
     """Raise ``ModelRetry`` for a decision that cannot be carried out as given."""
     ctx = deps.lead
@@ -78,6 +96,8 @@ def check_decision(deps: WriterLeadDeps, d: WriterLeadDecision) -> None:
         raise ModelRetry("Set answers_pending: does this message answer <pending_request>, or ask for something else?")
     if d.action in ("edit", "summarize") and deps.editable_id(d.target_wi) is None:
         raise ModelRetry(f"{d.action} needs target_wi: a written draft. Drafts: {_known(deps)}.")
+    if d.action in ("edit", "summarize"):
+        check_open_draft(deps, d.target_wi)
     if d.action == "open_draft" and deps.draft_id(d.target_wi) is None:
         raise ModelRetry(f"open_draft needs target_wi. Drafts: {_known(deps)}.")
     if d.action == "answer" and not d.reply_ar.strip():
@@ -93,6 +113,7 @@ def check_decision(deps: WriterLeadDeps, d: WriterLeadDecision) -> None:
                     "A brand-new document needs an approved plan first: call present_plan_for_approval. "
                     "If this is a rewrite, an expansion or a section of a written draft, set based_on."
                 )
+        check_open_draft(deps, *(job.based_on for job in d.jobs))
 
 
 def create_writer_lead(*, completion_search: bool = False) -> Agent:
@@ -143,5 +164,5 @@ def create_writer_lead(*, completion_search: bool = False) -> Agent:
 
 
 __all__ = [
-    "SLOT", "WriterLeadDeps", "check_decision", "check_questions", "create_writer_lead", "unanswered_row",
+    "SLOT", "WriterLeadDeps", "check_decision", "check_open_draft", "check_questions", "create_writer_lead", "unanswered_row",
 ]
