@@ -153,7 +153,9 @@ async def handle_writer_lead_turn(
 
         if isinstance(output, DeferredToolRequests):
             _answered_by_typing(turn)
-            turn.save(pending=PendingRequest(request_id=str(uuid.uuid4()), words=turn.words, plan=True))
+            turn.save(pending=PendingRequest(
+                request_id=str(uuid.uuid4()), words=turn.words, plan=True, round_id=turn.deps.lead.current_request,
+            ))
             return base.WriterPlannerTurnResult(
                 kind="paused", planner_result=result, deferred=output, pause_reason="approve_plan",
             )
@@ -185,6 +187,7 @@ async def _open_turn(
         unanswered=questions_store.load_unanswered(supabase, **ids),
         can_handback=allow_handback and lead.how not in ("sheet", "write_now"),
         plan_settled=resumed or writer_turn().write_now,
+        round_id=lead.session.pending.round_id if resumed and lead.session.pending else None,
     )
     deps = WriterLeadDeps(
         **{f.name: getattr(plain, f.name) for f in fields(plain)},
@@ -404,16 +407,17 @@ def _next_no(turn: _Turn, item_id: str) -> int:
     return thread.latest.no + 1 if thread else 1
 
 
-def _answers(turn: _Turn) -> str:
+def _answers(turn: _Turn, *, for_edit: bool = False) -> str:
     """The answers for the writer, the editor and the summarizer (no WI-n)."""
-    return render_answered(turn.deps.lead.answered, planner=False)
+    ctx = turn.deps.lead
+    return render_answered(ctx.answered, planner=False, current=ctx.current_request, for_edit=for_edit)
 
 
 async def _change(turn: _Turn, d: WriterLeadDecision) -> base.WriterPlannerTurnResult:
     """A small change or a summary: the next draft of the same document."""
     item_id = turn.deps.editable_id(d.target_wi)
     assert item_id is not None  # check_decision
-    request, answers = turn.request_text(), _answers(turn)
+    request, answers = turn.request_text(), _answers(turn, for_edit=True)
     _store_mappings(turn.supabase, turn.input.user_id)
     turn.progress("editing" if d.action == "edit" else "summarizing", _next_no(turn, item_id))
     common = {

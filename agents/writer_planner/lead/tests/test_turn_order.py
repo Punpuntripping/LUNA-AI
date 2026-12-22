@@ -105,3 +105,53 @@ def test_off_nothing_of_the_feature_runs(monkeypatch, flag_off, seen_route, rout
     events = _turn(db, _chatting("أهلاً"), "مرحبا", on=False)
     assert router_calls == ["مرحبا"] and "أهلاً" in _text(events)
     assert not any(t in ("writer_sessions", "conversation_questions") for t, _ in db.selects)
+
+
+def test_no_user_is_off_even_when_the_list_is_empty(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(flags, "get_settings", lambda: SimpleNamespace(WRITER_LEAD_ENABLED=True, WRITER_LEAD_USERS=""))
+    assert flags.writer_lead_enabled(USER) is True
+    assert flags.writer_lead_enabled(None) is False and flags.writer_lead_enabled("") is False
+
+
+@pytest.mark.parametrize("pending, lead_takes_it", [
+    (None, False), ({"request_id": "p", "plan": True}, True), ({"request_id": "q"}, False),
+])
+def test_a_plan_put_by_the_old_planner_is_finished_by_it(monkeypatch, pending, lead_takes_it):
+    from types import SimpleNamespace
+
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+    monkeypatch.setattr(flags, "get_settings", lambda: SimpleNamespace(WRITER_LEAD_ENABLED=True, WRITER_LEAD_USERS=""))
+    db = _db(held=False)
+    db.rows("writer_sessions")[0]["pending_request"] = pending
+    took: list[str] = []
+
+    class _Stop(Exception):
+        pass
+
+    async def _old(*_a, **_k):
+        took.append("old")
+        raise _Stop
+
+    async def _lead(*_a, **_k):
+        took.append("lead")
+        raise _Stop
+        yield
+
+    monkeypatch.setattr(orch, "_run_writer", _old)
+    monkeypatch.setattr(orch, "_run_writer_live", _lead)
+    token = flags._TURN_ON.set(True)
+    try:
+        asyncio.run(_collect(orch._resume_major_agent_inner(
+            pending={"run_id": "r1", "agent_family": "writing", "task_label": "مذكرة",
+                     "message_history": "\\x" + ModelMessagesTypeAdapter.dump_json([]).hex(),
+                     "deferred_payload": {"tool_call_id": "c1"}},
+            user_reply="نعم", supabase=db, user_id=USER, conversation_id=CONVO, case_id=None, user_message_id=None,
+        )))
+    except _Stop:
+        pass
+    finally:
+        flags._TURN_ON.reset(token)
+    assert took == ["lead" if lead_takes_it else "old"]

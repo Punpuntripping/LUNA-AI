@@ -1635,6 +1635,18 @@ async def _resume_major_agent_inner(
             yield ev
         return
 
+    if agent_family == "writing" and writer_lead_on():
+        # A plan or a question put by the planner that ran before WRITER_LEAD went on
+        # for this user is finished by that planner: its history holds tools the lead
+        # planner does not have. The lead one saves its own plans in writer_sessions.
+        from agents.writer_planner.lead.session import load_session
+
+        _lead_session = await asyncio.to_thread(
+            load_session, supabase, user_id=user_id, conversation_id=conversation_id,
+        )
+        if _lead_session.pending is None or not _lead_session.pending.plan:
+            bind_writer_lead(None)
+
     # ── Rehydrate message history + build DeferredToolResults ───────────────
     # Shared by both resume families: the pause row's serialized
     # ``message_history`` bytes (written by _record_deferred via

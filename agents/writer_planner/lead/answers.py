@@ -33,6 +33,11 @@ _PLANNER_NOTE = (
     "statement wins over an earlier one. Never ask again what an answer settles. If "
     "two parts truly conflict and it changes the document, ask."
 )
+_EARLIER_NOTE = (
+    "An answer marked for=\"an earlier writing request\" chose the length, tone, structure "
+    "or what to keep for THAT document only: do not apply those choices now. Facts of the "
+    "case in it still hold."
+)
 _WRITER_NOTE = (
     "Every question the user has answered in this conversation, in full, oldest "
     "first. This is the user's own word and binds the document as <plan> does: an "
@@ -58,6 +63,14 @@ class AnsweredQuestion:
     #: One typed message that answered several questions at once.
     typed: bool = False
     document_ids: tuple[str, ...] = field(default=(), repr=False)
+
+    def is_earlier(self, current: "str | None") -> bool:
+        """The writer asked it for another request than the one served now."""
+        return self.asked_by == "writer" and self.request_id != current
+
+    @property
+    def only_choices(self) -> bool:
+        return not self.text.strip() and not self.document_ids
 
 
 def _labels(raw: Any) -> tuple[str, ...]:
@@ -161,9 +174,10 @@ def _with_files(
     ]
 
 
-def _render_one(item: AnsweredQuestion, n: int, *, planner: bool) -> str:
+def _render_one(item: AnsweredQuestion, n: int, *, planner: bool, current: str | None) -> str:
     who = "the writer planner" if item.asked_by == "writer" else "the search"
-    lines = [f'<answer n="{n}" asked_by="{who}" date="{item.answered_at[:10]}">']
+    earlier = ' for="an earlier writing request"' if item.is_earlier(current) else ""
+    lines = [f'<answer n="{n}" asked_by="{who}" date="{item.answered_at[:10]}"{earlier}>']
     lines += [f"question: {q}" for q in item.questions]
     if item.options:
         lines.append("choices offered: " + " | ".join(item.options))
@@ -182,12 +196,19 @@ def _render_one(item: AnsweredQuestion, n: int, *, planner: bool) -> str:
 
 
 def render_answered(
-    items: list[AnsweredQuestion], *, planner: bool, max_chars: int = MAX_CHARS,
+    items: list[AnsweredQuestion], *, planner: bool, current: str | None = None, for_edit: bool = False,
+    max_chars: int = MAX_CHARS,
 ) -> str:
-    """The ``<answered_questions>`` block, encoded. ``""`` when nothing was answered."""
+    """The ``<answered_questions>`` block, encoded. ``""`` when nothing was answered.
+
+    ``current``: the writer request being served; the writer's questions about any
+    other one are marked. ``for_edit`` (the editor and the summarizer, which change
+    a finished draft) leaves out those answered by a choice alone."""
+    if for_edit:
+        items = [a for a in items if not (a.is_earlier(current) and a.only_choices)]
     if not items:
         return ""
-    blocks = [_render_one(a, n, planner=planner) for n, a in enumerate(items, start=1)]
+    blocks = [_render_one(a, n, planner=planner, current=current) for n, a in enumerate(items, start=1)]
     kept, size = [], 0
     for block in reversed(blocks):
         if kept and size + len(block) > max_chars:
@@ -196,6 +217,8 @@ def render_answered(
         size += len(block)
     dropped = len(blocks) - len(kept)
     lines = ["<answered_questions>", _PLANNER_NOTE if planner else _WRITER_NOTE]
+    if any(a.is_earlier(current) for a in items):
+        lines.append(_EARLIER_NOTE)
     if dropped:
         lines.append(f"(The {dropped} oldest answers are not shown here, for length. Those shown are complete.)")
     lines += [*reversed(kept), "</answered_questions>"]

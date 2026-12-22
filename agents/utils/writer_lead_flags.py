@@ -47,7 +47,10 @@ _TURN: ContextVar[WriterTurn] = ContextVar("writer_lead_turn", default=WriterTur
 
 
 def writer_lead_enabled(user_id: Any) -> bool:
-    """Flag + allowlist for this ``users.user_id``."""
+    """Flag + allowlist for this ``users.user_id``. No user = off, also when the
+    allowlist is empty: ``bind_writer_lead(None)`` is how a turn opts out."""
+    if not user_id:
+        return False
     try:
         settings = get_settings()
         return _on_for(

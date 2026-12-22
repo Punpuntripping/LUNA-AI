@@ -263,6 +263,27 @@ the edit limits above still hold.
 """
 
 
+# Drafts as threads only: a draft keeps its own values, or one edited section would
+# contradict the rest of it (owner 2026-12-23).
+DRAFT_MEMORY_NOTE = """\
+## Conversation memory (context only)
+Use the block below only to read this request correctly: who a name refers to, \
+what the user means. It is not a request to edit, and its values may come from \
+another draft.
+"""
+DRAFT_VALUES_NOTE = """\
+## The draft's own values stay
+This draft is one of several. Keep every number, date, amount and name exactly as \
+THIS document has it, also inside the text you rewrite, even where the conversation \
+memory or the user's answers hold another value — unless the request itself asks to \
+change that value. A value changed in one place contradicts the rest of the document. \
+When a value the request touches differs from one the user gave later, leave the \
+document's value and end `assumptions` with one short question naming both, for \
+example: «في هذه المسودة 30 يوماً، وذكرتَ لاحقاً 35. هل أحدّثه في المستند كله؟»
+When the request IS to change a value, change every place that states it, and name in \
+`assumptions` any other number that depended on it and was left as it is.
+"""
+
 # Only with a writer planner in charge (writer_lead_drafts.md §3.3).
 _PLANNER_NOTE_HEADING = "## What this edit must leave exactly as it is"
 
@@ -292,12 +313,13 @@ def inject_artifact(ctx: RunContext[EditorDeps]) -> str:
     is otherwise unchanged.
     """
     memory_md = ctx.deps.conversation_memory_md
-    memory = f"\n{_MEMORY_CONTEXT_NOTE}\n{memory_md}\n" if memory_md else ""
+    memory_note = DRAFT_MEMORY_NOTE if ctx.deps.copy_only else _MEMORY_CONTEXT_NOTE
+    memory = f"\n{memory_note}\n{memory_md}\n" if memory_md else ""
     note = (ctx.deps.planner_note or "").strip()
     if note:
         memory = f"\n{_PLANNER_NOTE_HEADING}\n{note}\n{memory}"
     if ctx.deps.copy_only:
-        memory = f"\n{_SECTION_REWRITE_NOTE}{memory}"
+        memory = f"\n{_SECTION_REWRITE_NOTE}\n{DRAFT_VALUES_NOTE}{memory}"
     return f"""
 ## The target document
 item_id: {ctx.deps.item_id}

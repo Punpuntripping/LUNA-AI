@@ -118,6 +118,15 @@ Ask only when a wrong guess would change or remove content.
 often says more than was asked: facts, deadlines, what to stress, wording to avoid.
 Use every part. A later statement wins over an earlier one. If two parts truly
 conflict and it changes the document, ask. Never ask again what an answer settles.
+Length, tone and what-to-keep choices belong to the request they were asked for: a new
+request starts without them.
+
+An `edit` or a `summarize` keeps the draft's own numbers, dates and names, even when the
+user gave another value later, in the chat or for another draft: changing one place would
+make the draft contradict itself. The editor points the difference out and offers to
+update it. When the user accepts («نعم حدّثه»), it is an `edit` of the same draft: name in
+`keep_unchanged` the old value, the new one, and that every place changes, with any number
+that follows from it left for the user to confirm.
 
 # A new document: one plan, then write
 
@@ -187,12 +196,19 @@ class LeadContext:
     can_handback: bool = False
     #: A plan was approved, or the user chose «اكتب مباشرة».
     plan_settled: bool = False
+    #: The request answered before the plan now being replied to.
+    round_id: str | None = None
     #: The model was reminded once that another draft is open (agent.check_open_draft).
     open_reminded: bool = False
 
     @property
     def questions_spent(self) -> bool:
         return self.pending is not None
+
+    @property
+    def current_request(self) -> str | None:
+        """The request whose answers are about the document written now."""
+        return self.pending.request_id if self.pending is not None else self.round_id
 
 
 def _draft_line(draft: Draft, thread: DraftThread, ctx: LeadContext, summary: str) -> list[str]:
@@ -300,7 +316,7 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
 
     parts: list[str] = [today_line(), "", "# Current user turn", "", "<intent>", deps.intent or "(empty)", "</intent>", ""]
     parts += _render_pending(ctx)
-    answered = render_answered(ctx.answered, planner=True)
+    answered = render_answered(ctx.answered, planner=True, current=ctx.current_request)
     if answered:
         parts += [answered, ""]
     if deps.conversation_memory_md:

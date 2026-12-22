@@ -27,6 +27,8 @@ from agents.artifact_editor.agent import (
     ALLOWED_KINDS,
     EditorResult,
     _MEMORY_CONTEXT_NOTE,
+    DRAFT_MEMORY_NOTE,
+    DRAFT_VALUES_NOTE,
     _salvage_editor_result,
     kind_refusal,
 )
@@ -81,9 +83,11 @@ class SummarizerDeps:
     # Drafts as threads (writer_lead_drafts.md §3.2): what the user answered
     # before the summary — points to keep, points to reduce.
     answers_md: str | None = None
+    # The copy is a draft: it keeps the values of the draft it shortens.
+    as_draft: bool = False
 
     def tracking_input_full(self) -> dict[str, Any]:
-        hidden = {"supabase", "conversation_memory_md", "draft_md", "answers_md"}
+        hidden = {"supabase", "conversation_memory_md", "draft_md", "answers_md", "as_draft"}
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name not in hidden}
 
 
@@ -321,7 +325,10 @@ def inject_today() -> str:
 @summarizer_agent.instructions
 def inject_artifact(ctx: RunContext[SummarizerDeps]) -> str:
     memory_md = ctx.deps.conversation_memory_md
-    memory = f"\n{_MEMORY_CONTEXT_NOTE}\n{memory_md}\n" if memory_md else ""
+    memory_note = DRAFT_MEMORY_NOTE if ctx.deps.as_draft else _MEMORY_CONTEXT_NOTE
+    memory = f"\n{memory_note}\n{memory_md}\n" if memory_md else ""
+    if ctx.deps.as_draft:
+        memory = f"\n{DRAFT_VALUES_NOTE}{memory}"
     answers = (ctx.deps.answers_md or "").strip()
     if answers:
         memory = f"\n{_ANSWERS_HEADING}\n{answers}\n{memory}"
@@ -686,6 +693,7 @@ async def run_artifact_summarizer(
         target_words=target_words,
         target_percent=percent,
         answers_md=answers_md,
+        as_draft=as_draft,
     )
     try:
         run = await run_tracked(

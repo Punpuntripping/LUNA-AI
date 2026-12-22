@@ -43,6 +43,8 @@ class PendingRequest:
     attached_item_ids: tuple[str, ...] = ()
     #: No questions: a plan is waiting for approval and the request is kept for it.
     plan: bool = False
+    #: With ``plan``: the request whose questions were answered before the plan.
+    round_id: str | None = None
 
     def waiting(self, now: datetime | None = None) -> bool:
         try:
@@ -57,6 +59,7 @@ class PendingRequest:
             "target_item_id": self.target_item_id, "asked_at": self.asked_at,
             "question_ids": list(self.question_ids), "plain": self.plain,
             "attached_item_ids": list(self.attached_item_ids), "plan": self.plan,
+            "round_id": self.round_id,
         }
 
     @classmethod
@@ -73,6 +76,7 @@ class PendingRequest:
             plain=bool(raw.get("plain")),
             attached_item_ids=tuple(str(i) for i in raw.get("attached_item_ids") or []),
             plan=bool(raw.get("plan")),
+            round_id=str(raw.get("round_id") or "") or None,
         )
 
 

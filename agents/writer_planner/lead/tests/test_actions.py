@@ -234,3 +234,19 @@ def test_rewriting_one_section_is_an_edit():
 
     assert "## Rewriting one section" in shown(True)
     assert "## Rewriting one section" not in shown(False)  # the feature off: today's prompt
+
+
+def test_a_draft_keeps_its_own_values_only_with_the_feature_on():
+    from types import SimpleNamespace
+
+    def shown(copy_only: bool) -> str:
+        return editor.inject_artifact(SimpleNamespace(deps=editor.EditorDeps(
+            supabase=None, item_id="d1", user_id=USER, conversation_id=CONV, artifact_title="مذكرة",
+            artifact_content_md=MEMO, user_message="x", task="x", copy_only=copy_only,
+            conversation_memory_md="<conversation_memory>45</conversation_memory>",
+        )))
+
+    on, off = shown(True), shown(False)
+    assert editor.DRAFT_VALUES_NOTE in on and editor.DRAFT_MEMORY_NOTE in on
+    assert editor._MEMORY_CONTEXT_NOTE not in on
+    assert editor.DRAFT_VALUES_NOTE not in off and editor._MEMORY_CONTEXT_NOTE in off

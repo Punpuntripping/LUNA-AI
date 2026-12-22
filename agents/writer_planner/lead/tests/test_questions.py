@@ -217,3 +217,36 @@ def test_an_unreadable_answer_stops_the_turn(monkeypatch):
     db.fail_tables = {"conversation_questions"}
     with pytest.raises(RuntimeError):
         load_answered(db, user_id=USER, conversation_id=CONV)
+
+
+def _two_requests():
+    return [
+        question("t1", status="answered", asked_by="writer", request_id="old", text="ما النبرة؟",
+                 answer={"choice": "حاسمة", "text": ""}, updated_at="2027-01-01T00:00:00+00:00"),
+        question("f1", status="answered", asked_by="writer", request_id="old", text="كم يوماً تأخر التسليم؟",
+                 answer={"text": "45 يوماً"}, updated_at="2027-01-01T00:00:01+00:00"),
+        question("s1", status="answered", asked_by="search", text="هل وُجّه إنذار؟",
+                 answer={"choice": "لا", "text": ""}, updated_at="2027-01-01T00:00:02+00:00"),
+        question("t2", status="answered", asked_by="writer", request_id="now", text="كم الطول؟",
+                 answer={"choice": "النصف", "text": ""}, updated_at="2027-01-01T00:00:03+00:00"),
+    ]
+
+
+def test_choices_made_for_an_earlier_request_do_not_lead_this_one():
+    items = load_answered(_db(conversation_questions=_two_requests()), user_id=USER, conversation_id=CONV)
+    mark = 'for="an earlier writing request"'
+    for planner in (True, False):  # the planner and the writer still get every answer, marked
+        block = render_answered(items, planner=planner, current="now")
+        assert all(t in block for t in ("حاسمة", "45 يوماً", "هل وُجّه إنذار؟", "النصف"))
+        assert block.count(f" {mark}>") == 2
+    edit = render_answered(items, planner=False, current="now", for_edit=True)
+    assert "حاسمة" not in edit and all(t in edit for t in ("45 يوماً", "هل وُجّه إنذار؟", "النصف"))
+
+
+def test_the_round_before_a_plan_is_still_this_request_after_the_approval():
+    from agents.writer_planner.lead.prompts import LeadContext
+    from agents.writer_planner.lead.session import PendingRequest
+
+    kept = PendingRequest.from_json(PendingRequest(request_id="p", plan=True, round_id="now").to_json())
+    assert kept.round_id == "now" and LeadContext(round_id=kept.round_id).current_request == "now"
+    assert PendingRequest.from_json({"request_id": "p"}).round_id is None
