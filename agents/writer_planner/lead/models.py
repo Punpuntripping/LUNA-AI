@@ -10,7 +10,7 @@ from agents.writer.models import CaseParty, WriterSubtype
 
 from ..models import PlannerDecision, PlannerRole
 
-Action = Literal["write", "edit", "summarize", "open_draft", "answer", "handback"]
+Action = Literal["write", "edit", "summarize", "copy_section", "open_draft", "answer", "handback"]
 Before = Literal["summarize", "expand", "rewrite", "edit", "new_document"]
 MAX_JOBS = 2
 MAX_QUESTIONS = 3
@@ -30,7 +30,8 @@ class WriterJob(BaseModel):
         "or one section taken out on its own. Null for a brand-new document."
     ))
     scope: Literal["whole", "section_only"] = Field(default="whole", description=(
-        "section_only = the new document holds ONLY the part of the old one the user asked for. "
+        "section_only = the new document holds ONLY the part of the old one the user asked for, changed "
+        "as they asked. An unchanged part is copy_section, not a job. "
         "whole = the full document."
     ))
     change_label: str = Field(default="", description=(
@@ -65,20 +66,24 @@ class WriterLeadDecision(BaseModel):
     """The one thing this turn does."""
 
     action: Action = Field(description=(
-        "write = a new document by a writer (new, rewritten, expanded, or one section on its own). "
+        "write = a new document by a writer (new, rewritten, expanded, or one section on its own AND changed). "
+        "copy_section = one or more sections of a draft as a document of their own, word for word. "
         "edit = a small change to a written draft. summarize = a shorter version of the whole draft. "
         "open_draft = show a draft that exists. answer = explain a written document or answer about "
         "the drafts, in text. handback = this message is not about writing or a written document."
     ))
     target_wi: str | None = Field(default=None, description=(
-        "edit / summarize / open_draft (and answer, when about one draft): the draft, \"WI-n\"."
+        "edit / summarize / copy_section / open_draft (and answer, when about one draft): the draft, \"WI-n\"."
     ))
     change_label: str = Field(default="", description=(
-        "edit / summarize: what changed, 2–5 Arabic words shown on the draft, e.g. «ملخّصة إلى النصف»، "
+        "edit / summarize / copy_section: what changed, 2–5 Arabic words shown on the draft, e.g. «ملخّصة إلى النصف»، "
         "«نقل المواد إلى نهاية القسم»."
     ))
     keep_unchanged: str = Field(default="", description=(
         "edit: where the change goes and what must stay exactly as it is. Add nothing the user did not ask for."
+    ))
+    copy_headings: list[str] = Field(default_factory=list, max_length=10, description=(
+        "copy_section: the headings of the sections to copy, exactly as the draft writes them."
     ))
     target_percent: int | None = Field(default=None, ge=5, le=95, description=(
         "summarize: the share of the current length to keep («النصف» → 50, «الثلث» → 33)."

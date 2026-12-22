@@ -85,19 +85,42 @@ def check_open_draft(deps: WriterLeadDeps, *aliases: str | None) -> None:
     )
 
 
+#: The actions that carry a request out.
+_WORK = ("write", "edit", "summarize", "copy_section")
+
+
+def check_copy(deps: WriterLeadDeps, d: WriterLeadDecision) -> None:
+    """Every heading must be one of the draft's."""
+    from agents.artifact_editor.copy_section import cut_sections, heading_list
+    from agents.artifact_editor.summarize import _fetch_source
+    from backend.app.services.masking_service import decode_for_persist, encode_active
+
+    source = _fetch_source(deps.supabase, deps.editable_id(d.target_wi), deps.user_id, deps.conversation_id)
+    md = (source or {}).get("content_md") or ""
+    if d.copy_headings and cut_sections(md, [decode_for_persist(h) for h in d.copy_headings]):
+        return
+    known = encode_active("\n".join(f"- {h}" for h in heading_list(md))) or "(none)"
+    raise ModelRetry(
+        "copy_section needs copy_headings, each naming one heading of the draft. Its headings:\n" + known
+        + "\nIf the part has no heading of its own, use write with scope section_only."
+    )
+
+
 def check_decision(deps: WriterLeadDeps, d: WriterLeadDecision) -> None:
     """Raise ``ModelRetry`` for a decision that cannot be carried out as given."""
     ctx = deps.lead
     if d.action == "handback" and not ctx.can_handback:
         raise ModelRetry("You cannot hand this message back. Carry it out, or answer it.")
-    if ctx.pending_how in ("sheet", "write_now") and d.action not in ("write", "edit", "summarize"):
+    if ctx.pending_how in ("sheet", "write_now") and d.action not in _WORK:
         raise ModelRetry("The user answered so that the request is carried out now: write, edit or summarize.")
-    if ctx.pending_how == "typed" and d.action in ("write", "edit", "summarize") and d.answers_pending is None:
+    if ctx.pending_how == "typed" and d.action in _WORK and d.answers_pending is None:
         raise ModelRetry("Set answers_pending: does this message answer <pending_request>, or ask for something else?")
-    if d.action in ("edit", "summarize") and deps.editable_id(d.target_wi) is None:
+    if d.action in ("edit", "summarize", "copy_section") and deps.editable_id(d.target_wi) is None:
         raise ModelRetry(f"{d.action} needs target_wi: a written draft. Drafts: {_known(deps)}.")
-    if d.action in ("edit", "summarize"):
+    if d.action in ("edit", "summarize", "copy_section"):
         check_open_draft(deps, d.target_wi)
+    if d.action == "copy_section":
+        check_copy(deps, d)
     if d.action == "open_draft" and deps.draft_id(d.target_wi) is None:
         raise ModelRetry(f"open_draft needs target_wi. Drafts: {_known(deps)}.")
     if d.action == "answer" and not d.reply_ar.strip():

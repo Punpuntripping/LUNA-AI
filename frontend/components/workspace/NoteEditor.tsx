@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Lock, AlertTriangle } from "lucide-react";
 import { DraftBar } from "@/components/workspace/DraftBar";
+import { useWriterIsAsking } from "@/hooks/use-open-draft";
 import { isThreadDraft } from "@/lib/contracts/draft-threads";
 import { MarkdownDocEditor } from "@/components/workspace/MarkdownDocEditor";
 import { ReferencePanel } from "@/components/workspace/ReferencePanel";
@@ -144,6 +145,7 @@ function overlayWriterAttribution(
  *   PDF. نسخ stays and copies the visible part. No ``preview`` ⇒ unchanged.
  */
 export function NoteEditor({ item }: NoteEditorProps) {
+  const writerIsAsking = useWriterIsAsking(item.conversation_id ?? "");
   const update = useUpdateWorkspaceItem();
   const setFeedback = useSetWorkspaceItemFeedback();
   const [conflict, setConflict] = useState<string | null>(null);
@@ -362,6 +364,7 @@ export function NoteEditor({ item }: NoteEditorProps) {
           item.kind === "note" ? "اكتب ملاحظاتك هنا..." : "محتوى المسودة..."
         }
         hideTitle={isDraft}
+        hideActionBarOnPhone={writerIsAsking}
         headerSlot={headerSlot}
         footerSlot={footerSlot}
         onShare={isShareable ? () => setShareOpen(true) : undefined}

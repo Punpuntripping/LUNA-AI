@@ -383,6 +383,8 @@ async def _carry_out(turn: _Turn, d: WriterLeadDecision, result: Any) -> base.Wr
         outcome = await _write(turn, d, result)
     elif (refused := await _paid_only_change(turn)) is not None:
         outcome = refused
+    elif d.action == "copy_section":
+        outcome = _copy(turn, d)
     else:
         outcome = await _change(turn, d)
     item_id = outcome.result.output_item_id if outcome.result else None
@@ -445,6 +447,30 @@ async def _change(turn: _Turn, d: WriterLeadDecision) -> base.WriterPlannerTurnR
     if not done.row:
         return _say(text)
     return _say(text, output_item_id=str(done.row["item_id"]), sse_events=[_created(done.row)])
+
+
+def _copy(turn: _Turn, d: WriterLeadDecision) -> base.WriterPlannerTurnResult:
+    """Sections of a draft, word for word, as a new document."""
+    from agents.artifact_editor.copy_section import copy_section
+
+    if _cap_reached(turn):
+        return _say(CAP_REACHED_AR, model_used="cap_rejected")
+    item_id = turn.deps.editable_id(d.target_wi)
+    assert item_id is not None  # check_decision
+    done = copy_section(
+        turn.supabase, item_id=item_id, headings=[_real(h) for h in d.copy_headings],
+        message_id=turn.message_id, change_label=d.change_label, **turn.ids,
+    )
+    if done is None:
+        return _say("تعذّر نسخ القسم هذه المرة، ولم يتغيّر شيء. اطلبه مرة أخرى.")
+    row, names = done
+    draft = find_draft(turn.deps.lead.threads, item_id)
+    source = f"المسودة {draft.no}" if draft else "المستند"
+    what = " و".join(f"«{n}»" for n in names)
+    return _say(
+        _encode(f"نُسخ {what} من {source} كما هو، حرفاً بحرف، في مستند مستقل. ولم يتغيّر المستند الأصلي."),
+        output_item_id=str(row["item_id"]), sse_events=[_created(row)],
+    )
 
 
 def _created(row: dict) -> dict:

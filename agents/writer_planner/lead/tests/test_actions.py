@@ -250,3 +250,31 @@ def test_a_draft_keeps_its_own_values_only_with_the_feature_on():
     assert editor.DRAFT_VALUES_NOTE in on and editor.DRAFT_MEMORY_NOTE in on
     assert editor._MEMORY_CONTEXT_NOTE not in on
     assert editor.DRAFT_VALUES_NOTE not in off and editor._MEMORY_CONTEXT_NOTE in off
+
+
+# owner 2026-12-23: a section on its own is copied unless the user asks for more
+def test_a_section_on_its_own_is_copied_word_for_word(monkeypatch):
+    db = _db(workspace_item_references=[])
+    desk = Desk(monkeypatch, db,
+                decide("copy_section", target_wi="WI-2", copy_headings=["قسم لا وجود له"]),
+                decide("copy_section", target_wi="WI-2", copy_headings=["## الوقائع"], change_label="الوقائع وحدها"))
+    out = desk.run("أعطني قسم الوقائع فقط", turn={"open_item_id": "d1"})
+    new = desk.db.item(out.result.output_item_id)
+    assert new["content_md"] == "## الوقائع\nتأخر التسليم 40 يوماً." and new["content_md"] in MEMO
+    assert new["draft_thread_id"] == new["item_id"] and new["based_on_item_id"] == "d1"
+    assert new["title"] == "الوقائع — مذكرة جوابية" and "المسودة 1" in out.result.chat_summary
+    assert desk.db.item("d1")["content_md"] == MEMO and not desk.packages and not desk.planner.steps
+
+
+def test_cutting_sections_by_heading():
+    from agents.artifact_editor.copy_section import cut_sections, heading_list
+
+    md = ("# مذكرة\n\n## أولاً: الدفوع\n\n### 1. السقف\nنص أ\n\n### 2. الإثبات\nنص ب\n\n---\n\n"
+          "## الطلبات\n1. رفض\n\n**التوقيع:**\nالمحامي")
+    assert cut_sections(md, ["الدفوع"])[0] == "## أولاً: الدفوع\n\n### 1. السقف\nنص أ\n\n### 2. الإثبات\nنص ب"
+    assert cut_sections(md, ["١. السقف"])[0] == "### 1. السقف\nنص أ"
+    text, names = cut_sections(md, ["التوقيع", "السقف", "الدفوع"])
+    assert names == ["أولاً: الدفوع", "التوقيع"] and text.count("نص أ") == 1 and text.endswith("المحامي")
+    assert cut_sections(md, ["غير موجود"]) is None and cut_sections(md, []) is None
+    assert cut_sections("## س\nأ\n## س\nب", ["س"]) is None
+    assert heading_list(md)[0] == "مذكرة"

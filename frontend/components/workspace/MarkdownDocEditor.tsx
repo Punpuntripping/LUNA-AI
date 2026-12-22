@@ -12,6 +12,7 @@ import { Save, Loader2 } from "lucide-react";
 import { ArtifactPreview } from "@/components/workspace/ArtifactPreview";
 import { WorkspaceItemActionBar } from "@/components/workspace/WorkspaceItemActionBar";
 import { appendReferencesForCopy } from "@/components/workspace/ReferencePanel";
+import { useIsMobile } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
 import { registerPendingEdits } from "@/lib/pending-edits";
 import { AR_DATE_LOCALE } from "@/lib/format/numerals";
@@ -92,6 +93,11 @@ interface MarkdownDocEditorProps {
    */
   exportable?: boolean;
   /**
+   * Leave the action bar out on a phone: the writer's questions are open there
+   * and need the room. Wider screens keep it.
+   */
+  hideActionBarOnPhone?: boolean;
+  /**
    * Invoked when ``onSave`` rejects. Lets the host show its own banner
    * (e.g. a 409 conflict). The error is passed through untouched.
    */
@@ -152,6 +158,7 @@ export function MarkdownDocEditor({
   onBodyCitationClick,
   copyReferences,
   exportable = false,
+  hideActionBarOnPhone = false,
   onSaveError,
 }: MarkdownDocEditorProps) {
   const [title, setTitle] = useState(initialTitle);
@@ -379,7 +386,8 @@ export function MarkdownDocEditor({
   const titleEditable = !titleReadOnly && !readOnly;
   const titleMissing = titleRequired && !title.trim();
 
-  const actionBar = (
+  const isMobile = useIsMobile();
+  const actionBar = hideActionBarOnPhone && isMobile ? null : (
     <WorkspaceItemActionBar
       floating
       // LIVE ``content`` (not the last saved body), so an edit copies at once.

@@ -34,22 +34,24 @@ def insert_next_draft(
     content_md: str,
     change_label: str | None,
     origin_key: str,
+    new_document: bool = False,
 ) -> dict:
     """Insert ``content_md`` (REAL text) as the next draft of ``source``'s thread.
 
     A user's note has no thread: a change to it becomes draft 1 of a new document,
     built on the note. ``origin_key`` is the metadata key naming the source row
-    (``edited_from`` / ``summarized_from``).
+    (``edited_from`` / ``summarized_from`` / ``copied_from``). ``new_document``: draft 1
+    of a document of its own, built on the source.
     """
     from backend.app.services.workspace_service import create_workspace_item
 
     metadata = dict(source.get("metadata") or {})
-    for key in ("revised_from", "summarized_from", "edited_from"):
+    for key in ("revised_from", "summarized_from", "edited_from", "copied_from"):
         metadata.pop(key, None)
     metadata[origin_key] = source_id
     metadata.setdefault("subtype", "memo")
     link = DraftLink(
-        thread_id=thread_id_of({**source, "item_id": source_id}),
+        thread_id=None if new_document else thread_id_of({**source, "item_id": source_id}),
         based_on_item_id=source_id,
         change_label=change_label,
     )

@@ -252,3 +252,6 @@ Run 1–6 and 13 several times each on the production writer model, since prompt
 - Length, tone and what-to-keep answers belong to the request they were asked for. Facts in answers still reach every writing task in full.
 - A plan put by the old planner before the switch is finished by the old planner.
 - On for every user since 2026-12-23. Rollback: `WRITER_LEAD_ENABLED=false`.
+- "Only this section" (one or several) = an exact copy cut by code into a new document (`copy_section`), no questions; the writer takes it only when the user asks for a change to it.
+- A summary has no parts that always stay (title, case details, signature): it follows the user's request.
+- On a phone the edit/share bar is hidden while the writer's questions are open.
