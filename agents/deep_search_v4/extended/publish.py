@@ -99,7 +99,7 @@ def _decode(text: str) -> str:
 
 def _merged_title(task_label: str | None, query: str) -> str:
     if (task_label or "").strip():
-        return task_label.strip()[:_TITLE_MAX]
+        return _decode(task_label.strip())[:_TITLE_MAX]
     q = " ".join(_decode(query).split())
     title = f"{MERGED_TITLE_PREFIX_AR}: {q}" if q else MERGED_TITLE_PREFIX_AR
     return title[:_TITLE_MAX]

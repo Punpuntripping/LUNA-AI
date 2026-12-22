@@ -3,7 +3,7 @@
 Plan section "Streaming decode buffering": a fake can be split across SSE chunks
 (``…هويته 10328`` | ``49275 و…``). The relay feeds text deltas here; the buffer
 holds back a chunk tail that ends inside a *potential* run (trailing ASCII /
-Arabic-Indic digits, or digits + dash/space; hold-back capped at 32 chars) and
+Arabic-Indic digits, or digits + dash/space; hold-back capped at ~32 chars) and
 flushes on the first non-run char or on :meth:`finalize`. Decode always runs on
 the joined pending text, so fakes split across chunks restore correctly.
 
@@ -14,17 +14,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from shared.privacy.codec import PrivacyCodec, TripwireEvent, _is_digit_char
-
-# Chars that can be part of (or join) a run and therefore must be held back when
-# they trail a chunk: digits (any supported script) plus dash and space.
-_HOLD_EXTRA = frozenset("- ")
+from shared.privacy.codec import (
+    _JOIN_CHARS,
+    PrivacyCodec,
+    TripwireEvent,
+    _is_digit_char,
+    normalize_digits,
+)
 
 DEFAULT_HOLDBACK_CAP = 32
+# Past this, a digit run with no break in it is no fake: let it go.
+_LONGEST_NUMBER = 64
 
 
 def _is_run_char(ch: str) -> bool:
-    return _is_digit_char(ch) or ch in _HOLD_EXTRA
+    return _is_digit_char(ch) or ch in _JOIN_CHARS
 
 
 @dataclass
@@ -88,9 +92,9 @@ class StreamDecoder:
 
         The tail is the maximal suffix of run-chars, but only when it contains at
         least one digit (a bare trailing run of dashes/spaces cannot be a partial
-        number). Capped at ``holdback_cap`` so a pathological long run cannot pin
-        the buffer — a >cap run can only be a non-fake (real fakes are ≤22 digits
-        + a few separators), and flushing its prefix is a harmless no-op decode.
+        number). Capped at ``holdback_cap`` so a long row of figures cannot pin
+        the buffer. The cut never lands inside a number or a known fake: half of
+        one decodes to nothing.
         """
         n = len(buf)
         i = n
@@ -101,5 +105,17 @@ class StreamDecoder:
             return n  # nothing worth holding
         hold_start = i
         if n - hold_start > self.holdback_cap:
-            hold_start = n - self.holdback_cap
+            hold_start = self._whole_number_start(buf, i, n - self.holdback_cap)
         return hold_start
+
+    def _whole_number_start(self, buf: str, first: int, cut: int) -> int:
+        """``cut`` moved back to the start of the number or fake it falls inside."""
+        for s, e, _real in self.codec._find_fakes(normalize_digits(buf[first:]), []):
+            if first + s < cut < first + e:
+                return first + s
+        start = cut
+        while start > first and _is_digit_char(buf[start]) and _is_digit_char(buf[start - 1]):
+            start -= 1
+            if cut - start > _LONGEST_NUMBER:
+                return cut
+        return start

@@ -33,8 +33,8 @@
       "category": 2,
       "note": "phone with country code (own run)",
       "input": "الرقم الدولي +966 50 123 4567",
-      "expected_encode": "الرقم الدولي +966 50 656 8732",
-      "expected_roundtrip": "الرقم الدولي +966501234567",
+      "expected_encode": "الرقم الدولي +966 50 120 5328",
+      "expected_roundtrip": "الرقم الدولي +966 50 123 4567",
       "excluded": false
     },
     {
@@ -43,7 +43,7 @@
       "note": "dashed phone -> same fake as plain",
       "input": "نفس الجوال بفواصل 050-123-4567",
       "expected_encode": "نفس الجوال بفواصل 050-120-5328",
-      "expected_roundtrip": "نفس الجوال بفواصل 0501234567",
+      "expected_roundtrip": "نفس الجوال بفواصل 050-123-4567",
       "excluded": false
     },
     {
@@ -141,7 +141,7 @@
       "category": 6,
       "note": "case no 10-digit -> masked (accepted)",
       "input": "رقم القضية 4350123456 لدى المحكمة",
-      "expected_encode": "رقم القضية 4350174602 لدى المحكمة",
+      "expected_encode": "رقم القضية 4350165687 لدى المحكمة",
       "expected_roundtrip": "رقم القضية 4350123456 لدى المحكمة",
       "excluded": false
     },
@@ -150,8 +150,8 @@
       "category": 7,
       "note": "IBAN digits joined -> masked, SA kept",
       "input": "الآيبان SA44 2000 0001 2345 6789 1234 للحوالة",
-      "expected_encode": "الآيبان SA44 2003 9078 8616 9262 8773 للحوالة",
-      "expected_roundtrip": "الآيبان SA4420000001234567891234 للحوالة",
+      "expected_encode": "الآيبان SA44 2003 2746 0239 0788 6169 للحوالة",
+      "expected_roundtrip": "الآيبان SA44 2000 0001 2345 6789 1234 للحوالة",
       "excluded": false
     },
     {
@@ -159,7 +159,7 @@
       "category": 8,
       "note": "corporate email -> full swap",
       "input": "للتواصل ahmad.ali@acme-corp.com شكرًا",
-      "expected_encode": "للتواصل va7nio2xf@example.com شكرًا",
+      "expected_encode": "للتواصل zyk752p@example.com شكرًا",
       "expected_roundtrip": "للتواصل ahmad.ali@acme-corp.com شكرًا",
       "excluded": false
     },
@@ -177,18 +177,18 @@
       "category": 9,
       "note": "9-digit typo ID -> caught (length), keep-5",
       "input": "خطأ إدخال 123456789 تسعة خانات",
-      "expected_encode": "خطأ إدخال 123450581 تسعة خانات",
+      "expected_encode": "خطأ إدخال 123483584 تسعة خانات",
       "expected_roundtrip": "خطأ إدخال 123456789 تسعة خانات",
       "excluded": false
     },
     {
       "id": 20,
       "category": 10,
-      "note": "compact date 8-digit -> masked keep-5, year+month survive",
+      "note": "compact date 8-digit -> untouched (2026-12-22)",
       "input": "تاريخ مضغوط 20240512 بلا فواصل",
-      "expected_encode": "تاريخ مضغوط 20240451 بلا فواصل",
+      "expected_encode": "تاريخ مضغوط 20240512 بلا فواصل",
       "expected_roundtrip": "تاريخ مضغوط 20240512 بلا فواصل",
-      "excluded": false
+      "excluded": true
     },
     {
       "id": 21,
@@ -204,7 +204,7 @@
       "category": 11,
       "note": "repeat email -> same fake as msg17",
       "input": "وايميله ahmad.ali@acme-corp.com مرة أخرى",
-      "expected_encode": "وايميله va7nio2xf@example.com مرة أخرى",
+      "expected_encode": "وايميله zyk752p@example.com مرة أخرى",
       "expected_roundtrip": "وايميله ahmad.ali@acme-corp.com مرة أخرى",
       "excluded": false
     }
@@ -212,11 +212,10 @@
   "final_real_to_fake": {
     "1023456789": "1023483584",
     "0501234567": "0501205328",
-    "966501234567": "966506568732",
-    "4350123456": "4350174602",
-    "4420000001234567891234": "4420039078861692628773",
-    "ahmad.ali@acme-corp.com": "va7nio2xf@example.com",
-    "123456789": "123450581",
-    "20240512": "20240451"
+    "966501234567": "966501205328",
+    "4350123456": "4350165687",
+    "4420000001234567891234": "4420032746023907886169",
+    "ahmad.ali@acme-corp.com": "zyk752p@example.com",
+    "123456789": "123483584"
   }
 }

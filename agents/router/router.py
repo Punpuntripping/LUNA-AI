@@ -1115,6 +1115,14 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
             )
         except Exception:  # noqa: BLE001 — a relation is never worth the listing
             family = {}
+        # وضع السرية: stored titles hold real numbers; the model reads masked ones.
+        # The mint is saved before the model sees it, or it could not be restored.
+        from backend.app.services.masking_service import (
+            active_codec,
+            encode_active,
+            persist_new_mappings,
+        )
+
         items: list[dict] = []
         for row in rows:
             kind = row.get("kind") or "agent_search"
@@ -1124,7 +1132,7 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
             items.append({
                 # Expose the alias to the LLM; never the raw UUID.
                 "wi": f"WI-{wi_seq}" if wi_seq is not None else None,
-                "title": row.get("title", ""),
+                "title": encode_active(row.get("title") or ""),
                 # «النصوص المثبّتة» (kind pinned_texts) is neither a draft nor a
                 # search report: it keeps its own name so it is never offered
                 # as "the previous analysis". Nor is a file the user uploaded
@@ -1140,15 +1148,14 @@ async def list_workspace_items(ctx: RunContext[RouterDeps]) -> list[dict]:
             })
             line = family.get(str(row.get("item_id") or ""))
             if line and wi_seq is not None:
-                items[-1]["family"] = line
+                items[-1]["family"] = encode_active(line)
         if drafts_on:
-            from backend.app.services.masking_service import encode_active
-
             notes = draft_notes(rows)
             for row, item in zip(rows, items):
                 note = notes.get(str(row.get("item_id") or ""))
                 if note:
                     item["draft"] = encode_active(note.text)
+        persist_new_mappings(ctx.deps.supabase, ctx.deps.user_id, active_codec())
         logger.info(
             "list_workspace_items: %d items for conversation %s",
             len(items), ctx.deps.conversation_id,

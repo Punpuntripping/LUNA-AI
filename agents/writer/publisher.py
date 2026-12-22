@@ -490,7 +490,7 @@ async def publish_writer_result(
             "model_used": deps.primary_model,
             "confidence": llm_output.confidence,
             "citations_used": citations_used_serialized,
-            "notes": list(llm_output.notes_ar or []),
+            "notes": [decode_for_persist(n) for n in (llm_output.notes_ar or [])],
             "research_item_ids": research_item_ids,
             "detail_level": input.detail_level,
             "tone": input.tone,
@@ -561,7 +561,8 @@ async def publish_writer_result(
             "item_id": item_id,
             "kind": "agent_writing",
             "subtype": input.subtype,
-            "title": title,
+            # The saved title: the real numbers, not the model's masked ones.
+            "title": row.get("title", title),
             "created_by": "agent",
             **(draft_event_fields(row) if threads_on else {}),
         })

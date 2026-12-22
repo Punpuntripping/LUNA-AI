@@ -41,16 +41,22 @@ _TITLE_MAX = 80
 _NON_REPORT_GAPS = frozenset({"no_references_after_reranker"})
 
 
-def _build_title(input: SearchPublishInput) -> str:
+def _stored_title(input: SearchPublishInput) -> str:
+    """The title as saved: decoded BEFORE the cut, or a masked number the cut lands
+    in could never be restored."""
+    return _build_title(input, decode_for_persist)
+
+
+def _build_title(input: SearchPublishInput, read=lambda text: text) -> str:
     # Router-emitted task_label is the preferred title source (content-derived
     # Arabic phrase, ≤80 chars — already sized for workspace_items.title).
     if input.task_label:
-        return input.task_label[:_TITLE_MAX]
+        return read(input.task_label)[:_TITLE_MAX]
     artifact = getattr(input.agg_output, "artifact", None)
     if artifact is not None and getattr(artifact, "title", None):
-        return artifact.title
+        return read(artifact.title)
     if input.original_query:
-        return input.original_query[:_TITLE_MAX]
+        return read(input.original_query)[:_TITLE_MAX]
     return _FALLBACK_TITLE
 
 
@@ -246,7 +252,7 @@ async def publish_search_result(
     """
     logger = deps.logger or logging.getLogger("agents.agent_search.publisher")
 
-    title = _build_title(input)
+    title = _stored_title(input)
     content_encoded = _build_content_md(input)
     # Exit decode (وضع السرية): the aggregator output is pipeline text = encoded.
     # Restore real identifiers before persisting so the stored WI holds reals
@@ -351,7 +357,7 @@ async def publish_search_result(
 
         # The search assessor (shadow, flag-gated) — a background task: the
         # report is stored, nothing here waits for it.
-        _schedule_assessment(input, deps, item_id, content_encoded, title)
+        _schedule_assessment(input, deps, item_id, content_encoded, _build_title(input))
 
         # References are NOT streamed to chat. The full structured reference list
         # lives on the artifact as ``metadata.references`` (see _build_metadata);

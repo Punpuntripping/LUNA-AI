@@ -48,7 +48,7 @@ def test_fake_split_on_separator_boundary():
     sd = StreamDecoder(c)
     # 1023-835-840 joins to 1023835840
     out = _drive(sd, ["رقم 1023-835-", "840 تم"])
-    assert out == "رقم 1023456789 تم"
+    assert out == "رقم 1023-456-789 تم"
     assert sd.restored_count == 1
 
 

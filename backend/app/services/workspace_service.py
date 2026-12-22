@@ -31,6 +31,7 @@ from backend.app.services import upload_session_service, wi_preview_service
 from backend.app.services.case_service import get_user_id
 from backend.app.services.conversation_service import demo_conversation_owner
 from backend.app.services.demo_service import is_demo_row_for
+from backend.app.services.masking_service import decode_for_persist
 from shared.attachments.overlay import correct_rows
 from shared.config import get_settings
 from shared.files import store as files_store
@@ -171,7 +172,15 @@ def create_workspace_item(
     ``draft_thread_id`` / ``based_on_item_id`` / ``change_label`` (migration 257,
     ``kind='agent_writing'``): the thread this draft joins, the draft it was built
     on, what changed. Sent only when given; the database numbers the draft.
+
+    وضع السرية: ``title``, ``describe_query`` and ``summary`` are decoded here, so
+    no saver can store a masked number in them (DB rows hold reals). Real text and
+    calls outside a masked turn pass through unchanged. ``content_md`` and
+    ``metadata`` are decoded by the caller that builds them.
     """
+    title = decode_for_persist(title)
+    describe_query = decode_for_persist(describe_query)
+    summary = decode_for_persist(summary)
     payload: dict = {
         "user_id": user_id,
         "kind": kind,

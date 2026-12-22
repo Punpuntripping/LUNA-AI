@@ -122,7 +122,7 @@ async def publish_simple_search_result(
     this function logs is the ground truth: a card whose ``ref_count`` exceeds
     the persisted count is that trap firing.
     """
-    clean_title = (title or "").strip()[:_TITLE_MAX] or _FALLBACK_TITLE
+    clean_title = _decode_for_persist((title or "").strip())[:_TITLE_MAX] or _FALLBACK_TITLE
     body = _decode_for_persist(content_md or "")
 
     row = await asyncio.to_thread(

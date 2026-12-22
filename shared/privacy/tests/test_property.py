@@ -68,25 +68,23 @@ def _pii_phone(rng):
         rendered, canonical = core, core
     elif style == 1:
         rendered = f"{core[:3]}-{core[3:6]}-{core[6:]}"
-        canonical = core
+        canonical = rendered
     elif style == 2:
         rendered = f"{core[:3]} {core[3:6]} {core[6:]}"
-        canonical = core
+        canonical = rendered
     elif style == 3:
         rendered = _to_arabic_indic(core)
         canonical = core
     else:
-        tail = "966" + core[1:]  # run = 966 + local without leading 0
         rendered = f"+966 {core[1:3]} {core[3:6]} {core[6:]}"
-        canonical = "+" + tail
+        canonical = rendered
     return _Seg(rendered, canonical, False)
 
 
 def _pii_iban(rng):
     groups = ["44"] + [_digits(rng, 4) for _ in range(5)]
     rendered = "SA" + groups[0] + " " + " ".join(groups[1:])
-    canonical = "SA" + "".join(groups)
-    return _Seg(rendered, canonical, False)
+    return _Seg(rendered, rendered, False)
 
 
 def _pii_email(rng):
@@ -231,7 +229,7 @@ def test_consistency_same_value_one_fake_bulk():
     """Invariant 4: a value repeated (any script/format) → a single fake, and
     the mapping stays a bijection."""
     codec = PrivacyCodec(rng=random.Random(555))
-    real = "1055667788"
+    real = "0555667788"
     variants = [
         real,
         _to_arabic_indic(real),
@@ -242,6 +240,6 @@ def test_consistency_same_value_one_fake_bulk():
     for v in variants:
         enc = codec.encode(f"القيمة بشأن ولدى وبعد ذلك {v} ثم انتهى")
         fakes.add(codec.real_to_fake[real])
-        assert normalize_digits(real) in codec.decode(enc).text
+        assert normalize_digits(v) in codec.decode(enc).text
     assert len(fakes) == 1
     assert len(set(codec.real_to_fake.values())) == len(codec.real_to_fake)

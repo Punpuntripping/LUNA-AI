@@ -115,6 +115,10 @@ def test_number_fakes_preserve_shape(replayed):
     for real, fake in codec.real_to_fake.items():
         if "@" in real:
             continue
+        if real == "123456789":
+            # One digit short of 1023456789: it copies that number's fake.
+            assert fake == codec.real_to_fake["1023456789"].replace("0", "", 1)
+            continue
         assert len(fake) == len(real), (real, fake)
         keep = _keep(len(real))
         assert fake[:keep] == real[:keep], (real, fake)  # kept prefix
@@ -206,13 +210,13 @@ def test_decode_arabic_indic_output_digits():
     assert out.restored_count == 1
 
 
-def test_decode_separated_fake_collapses_to_real():
+def test_decode_separated_fake_keeps_the_separators():
     codec = PrivacyCodec(
         real_to_fake={"0501234567": "0501532865"},
         fake_to_real={"0501532865": "0501234567"},
     )
     out = codec.decode("اتصل على 050-153-2865 اليوم")
-    assert out.text == "اتصل على 0501234567 اليوم"  # formatting loss accepted
+    assert out.text == "اتصل على 050-123-4567 اليوم"
     assert out.restored_count == 1
 
 
@@ -271,10 +275,11 @@ def test_fake_beside_a_date_round_trips(real):
     assert out.tripwires == []
 
 
-def test_separated_fake_beside_a_date_collapses_to_real():
+def test_separated_fake_beside_a_date_round_trips():
     codec = PrivacyCodec(rng=random.Random(7))
     encoded = codec.encode("الجوال 0551-234-567 12/3/1446")
-    assert codec.decode(encoded).text == "الجوال 0551234567 12/3/1446"
+    assert "0551234567" in codec.real_to_fake
+    assert codec.decode(encoded).text == "الجوال 0551-234-567 12/3/1446"
 
 
 def test_arabic_indic_date_beside_a_fake_stays_as_written():
@@ -290,7 +295,7 @@ def test_a_fake_shaped_like_a_date_still_decodes():
     codec = PrivacyCodec(
         real_to_fake={"1591500": "1591446"}, fake_to_real={"1591446": "1591500"}
     )
-    assert codec.decode("الرقم 15-9-1446").text == "الرقم 1591500"
+    assert codec.decode("الرقم 15-9-1446").text == "الرقم 15-9-1500"
 
 
 def test_text_with_no_fake_is_byte_identical_beside_a_date():
@@ -338,10 +343,13 @@ def test_leaves_fake_finds_a_fake_with_digits_joined_to_it(written):
 
 
 def test_leaves_fake_finds_the_pieces_of_a_run_masked_as_one():
-    """Two numbers a space apart are one run to encode, so one fake. Written apart,
-    neither piece decodes."""
-    codec = PrivacyCodec(rng=random.Random(7))
-    source = codec.encode("القضيتان 4471234 4471235")
+    """Before 2026-12-22 two numbers a space apart were masked as one, and those
+    fakes are still in the table. Written apart, neither piece decodes."""
+    codec = PrivacyCodec(
+        real_to_fake={"44712344471235": "44712809163357"},
+        fake_to_real={"44712809163357": "44712344471235"},
+    )
+    source = "القضيتان 4471280 9163357"
     first, second = source.split()[-2:]
 
     assert codec.leaves_fake(f"القضية {first} والقضية {second}", source)

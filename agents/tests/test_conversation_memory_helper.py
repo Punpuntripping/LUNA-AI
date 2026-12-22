@@ -2392,8 +2392,12 @@ def test_a_fake_the_model_never_fixes_is_never_stored(scripted):
 
 
 def test_the_pieces_of_one_masked_run_are_refused_when_written_apart(scripted):
-    codec = PrivacyCodec(rng=random.Random(7))
-    message = codec.encode("القضيتان 4471234 4471235")
+    # Masked as one number before 2026-12-22; such fakes are still in the table.
+    codec = PrivacyCodec(
+        real_to_fake={"44712344471235": "44712809163357"},
+        fake_to_real={"44712809163357": "44712344471235"},
+    )
+    message = "القضيتان 4471280 9163357"
     first, second = message.split()[-2:]
     db = FakeDB()
     script = scripted(

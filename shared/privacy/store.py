@@ -16,7 +16,7 @@ pattern — see ``shared/db/client.py``: sync Supabase client is the established
 choice, used even inside async handlers).
 
 Concurrency (plan "Concurrency & storage"):
-  * Load the full mapping (both directions), paged by id past the API row cap.
+  * Load the full mapping (both directions), oldest first, paged past the API row cap.
   * Insert a new fake with conflict handling:
       - UNIQUE(user_id, real_value) violation → a concurrent turn already created
         a fake for this real: re-select and USE THEIRS (never two fakes for one
@@ -65,7 +65,8 @@ class PiiMappingStore:
 
         A single un-ranged SELECT is silently truncated at the API's max rows
         (1000 on Supabase) — a heavy user's older fakes then fail to decode and
-        their reals get re-minted. Page by ``id`` until a short page.
+        their reals get re-minted. Page until a short page. Oldest first:
+        the codec compares a new number with the earliest close one.
         """
         rows: list[dict] = []
         start = 0
@@ -74,6 +75,7 @@ class PiiMappingStore:
                 self.client.table(_TABLE)
                 .select(cols)
                 .eq("user_id", user_id)
+                .order("created_at")
                 .order("id")
                 .range(start, start + _PAGE_SIZE - 1)
                 .execute()

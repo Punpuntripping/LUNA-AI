@@ -215,6 +215,38 @@ def audit_encoded(encoded: str, codec: Optional[PrivacyCodec]) -> None:
         logger.debug("audit_encoded failed", exc_info=True)
 
 
+def check_model_input(texts, stage: str) -> int:
+    """Log ``masking.prompt_leak`` when text a model was SENT holds the user's own
+    real numbers or emails.
+
+    ``audit_encoded`` only sees text that already went through encode, so it can
+    never notice a surface that skipped it (a file, a title, an old message). This
+    reads the prompt itself. After the fact and log-only: count and stage, never a
+    value. Returns the count.
+    """
+    codec = active_codec()
+    if codec is None or not codec.enabled:
+        return 0
+    try:
+        count = sum(codec.known_reals_in(t) for t in texts if isinstance(t, str) and t)
+        if count:
+            _logfire.warning("masking.prompt_leak", count=count, stage=stage)
+        return count
+    except Exception:
+        logger.debug("check_model_input failed", exc_info=True)
+        return 0
+
+
+def _check_partial_quotes(codec: PrivacyCodec, text: str) -> None:
+    """Log ``masking.partial_quote`` when a reply quotes only a fake's last digits."""
+    try:
+        count = codec.partial_quotes_in(text)
+        if count:
+            _logfire.warning("masking.partial_quote", count=count)
+    except Exception:
+        logger.debug("partial quote check failed", exc_info=True)
+
+
 def emit_encoded_count(count: int) -> None:
     """Emit ``masking.encoded_count`` (mappings applied/created) when non-zero."""
     if not count:
@@ -257,6 +289,7 @@ def decode_text(codec: Optional[PrivacyCodec], text: str, *, emit: bool = True) 
     if codec is None or not text:
         return text
     result: DecodeResult = codec.decode(text)
+    _check_partial_quotes(codec, text)
     if emit:
         emit_decode_telemetry(result.restored_count, result.tripwires)
     return result.text
@@ -278,6 +311,7 @@ __all__ = [
     "persist_new_mappings",
     "encode_active",
     "audit_encoded",
+    "check_model_input",
     "emit_encoded_count",
     "emit_decode_telemetry",
     "decode_text",

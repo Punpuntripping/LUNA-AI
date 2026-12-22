@@ -93,7 +93,9 @@ class _Query:
 
     def execute(self):
         if self._op == "insert":
-            return _Result(self._payload)
+            # PostgREST answers an insert with the rows, always a list.
+            rows = self._payload
+            return _Result(rows if isinstance(rows, list) else [rows])
         rows = self._store.get("data", {}).get(self._table, [])
         return _Result(list(rows))
 
@@ -1043,3 +1045,145 @@ def test_writer_planner_premint_persists_prior_artifact_fakes():
         assert len(sb.inserts("pii_mappings")) == 1
     finally:
         reset_active_codec(token)
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-22 — every saved field holds reals, and prompts are checked
+# ---------------------------------------------------------------------------
+
+
+def _saved_items(sb: FakeSupabase) -> list:
+    return sb.inserts("workspace_items")
+
+
+def test_create_workspace_item_stores_real_title_query_and_summary(active):
+    from backend.app.services.workspace_service import (
+        DESCRIBE_QUERY_MAX_CHARS,
+        create_workspace_item,
+    )
+
+    sb = FakeSupabase()
+    long_query = "س" * (DESCRIBE_QUERY_MAX_CHARS + 50) + f" هوية {_FAKE_ID}"
+    create_workspace_item(
+        sb, "u1", kind="note", created_by="agent", content_md="x",
+        title=f"مذكرة عن الهوية {_FAKE_ID}",
+        describe_query=long_query, summary=f"ملخص {_FAKE_ID}",
+    )
+    (row,) = _saved_items(sb)
+    assert row["title"] == f"مذكرة عن الهوية {_REAL_ID}"
+    assert row["describe_query"].endswith(_REAL_ID)
+    assert row["summary"] == f"ملخص {_REAL_ID}"
+
+
+def test_create_workspace_item_outside_a_masked_turn_is_unchanged():
+    from backend.app.services.workspace_service import create_workspace_item
+
+    sb = FakeSupabase()
+    create_workspace_item(
+        sb, "u1", kind="note", created_by="user", content_md="x", title=f"رقم {_FAKE_ID}"
+    )
+    (row,) = _saved_items(sb)
+    assert row["title"] == f"رقم {_FAKE_ID}"
+    assert "describe_query" not in row and "summary" not in row
+
+
+def test_search_title_is_decoded_before_the_cut(active):
+    """The cut lands inside the number: decoded after it, the fake would stay."""
+    from types import SimpleNamespace
+
+    from agents.agent_search.publisher import _TITLE_MAX, _build_title, _stored_title
+
+    label = "ع" * (_TITLE_MAX - 8) + _FAKE_ID
+    given = SimpleNamespace(task_label=label, agg_output=None, original_query="")
+    assert _stored_title(given).endswith(_REAL_ID[:8])
+    assert _build_title(given).endswith(_FAKE_ID[:8])  # what the assessor reads
+
+
+def test_merged_title_is_decoded_before_the_cut(active):
+    from agents.deep_search_v4.extended.publish import _TITLE_MAX, _merged_title
+
+    label = "ع" * (_TITLE_MAX - 8) + _FAKE_ID
+    assert _merged_title(label, "").endswith(_REAL_ID[:8])
+
+
+def test_simple_search_title_is_decoded_before_the_cut(active, monkeypatch):
+    import asyncio
+
+    from agents.simple_search import publisher
+
+    saved = {}
+
+    def _create(_sb, **kwargs):
+        saved.update(kwargs)
+        return {"item_id": "i1", "title": kwargs["title"]}
+
+    monkeypatch.setattr(publisher, "_create_item", _create)
+    out = asyncio.run(publisher.publish_simple_search_result(
+        None, user_id="u1", conversation_id="c1", case_id=None, message_id=None,
+        title="ع" * (publisher._TITLE_MAX - 8) + _FAKE_ID, content_md="x",
+        references=[], cited_numbers=[], level="",
+    ))
+    assert saved["title"].endswith(_REAL_ID[:8])
+    assert out.sse_events[0]["title"] == saved["title"]
+
+
+def test_router_item_list_masks_titles_and_saves_the_new_fake():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents.router.router import list_workspace_items
+
+    sb = FakeSupabase({"workspace_items": [
+        {"item_id": "i1", "wi_seq": 1, "title": "مذكرة عن الهوية 1055667788",
+         "kind": "note", "metadata": {}, "created_at": "2026-12-22"},
+    ]})
+    deps = SimpleNamespace(supabase=sb, conversation_id="c1", user_id="u1")
+    codec = PrivacyCodec(enabled=True)
+    token = set_active_codec(codec)
+    try:
+        (item,) = asyncio.run(list_workspace_items(SimpleNamespace(deps=deps)))
+    finally:
+        reset_active_codec(token)
+    assert "1055667788" not in item["title"]
+    assert codec.decode(item["title"]).text == "مذكرة عن الهوية 1055667788"
+    assert [m["real_value"] for m in sb.inserts("pii_mappings")] == ["1055667788"]
+
+
+class _Log:
+    def __init__(self):
+        self.seen = []
+
+    def warning(self, name, **attrs):
+        self.seen.append((name, attrs))
+
+    info = warning
+
+
+def test_a_run_that_was_sent_a_real_number_is_logged_by_count(active, monkeypatch):
+    import asyncio
+
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+
+    from agents.utils.tracking import run_tracked
+
+    log = _Log()
+    monkeypatch.setattr(masking_service, "_logfire", log)
+    agent = Agent(TestModel(call_tools=[]), instructions=f"العنوان {_REAL_ID}")
+
+    asyncio.run(run_tracked(agent, f"الهوية {_FAKE_ID}", deps=None, stage="t.leak"))
+    leaks = [attrs for name, attrs in log.seen if name == "masking.prompt_leak"]
+    assert leaks == [{"count": 1, "stage": "t.leak"}]
+
+    log.seen.clear()
+    clean = Agent(TestModel(call_tools=[]), instructions="العنوان")
+    asyncio.run(run_tracked(clean, f"الهوية {_FAKE_ID}", deps=None, stage="t.clean"))
+    assert [name for name, _ in log.seen if name == "masking.prompt_leak"] == []
+
+
+def test_a_reply_quoting_only_a_fakes_ending_is_logged(active, monkeypatch):
+    log = _Log()
+    monkeypatch.setattr(masking_service, "_logfire", log)
+    text = f"الهوية المنتهية بـ {_FAKE_ID[-4:]}"
+    assert decode_text(active, text, emit=False) == text
+    assert log.seen == [("masking.partial_quote", {"count": 1})]

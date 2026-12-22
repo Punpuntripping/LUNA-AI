@@ -665,6 +665,7 @@ async def summarize_workspace_item(
                 # (store-real; they re-encode at the next assembly point).
                 att_summary.title = _dec(_codec, att_summary.title)
                 att_summary.summary_md = _dec(_codec, att_summary.summary_md)
+                att_summary.context_link = _dec(_codec, att_summary.context_link)
 
                 _persist_attachment_summary(
                     supabase,

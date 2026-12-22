@@ -382,6 +382,35 @@ def _cost(
         return 0.0
 
 
+def _check_masking(stage: str, result: Any) -> None:
+    """وضع السرية: did any real number or email of the user's reach the model?
+    Reads what the run sent (instructions, prompts, tool returns, history), log-only."""
+    try:
+        from backend.app.services.masking_service import active_codec, check_model_input
+
+        codec = active_codec()
+        if codec is None or not codec.enabled:
+            return
+        texts: list[str] = []
+        instructions: set[str] = set()
+        for message in result.all_messages():
+            if getattr(message, "kind", None) != "request":
+                continue
+            if getattr(message, "instructions", None):
+                instructions.add(message.instructions)
+            for part in message.parts:
+                content = getattr(part, "content", None)
+                if isinstance(content, str):
+                    texts.append(content)
+                elif isinstance(content, (list, tuple)) and part.part_kind == "user-prompt":
+                    texts.extend(c for c in content if isinstance(c, str))
+                elif content is not None and part.part_kind == "tool-return":
+                    texts.append(part.model_response_str())
+        check_model_input([*instructions, *texts], stage)
+    except Exception:
+        logger.debug("masking check failed for %s", stage, exc_info=True)
+
+
 def _model_from_result(result: Any) -> str | None:
     """The model that actually responded (FallbackModel may pick the fallback) —
     read from the last ModelResponse's ``model_name``."""
@@ -505,6 +534,7 @@ class AgentSpan:
         output dump + schema ref + outcome. For callers that own the span (the
         ``track_stage`` form) so they can also stamp their own ``set(...)`` attrs
         before/after, or swallow errors with their own fallback."""
+        _check_masking(self.stage, result)
         usage = _usage_attrs(result, slot=slot)
         try:
             self._span.set_attributes(usage)
@@ -619,6 +649,7 @@ async def run_tracked(
                 record_failed_run(stage, slot, spent)
             raise
         output = getattr(result, "output", None)
+        _check_masking(stage, result)
         usage = _usage_attrs(result, slot=slot)
         try:
             span.set_attributes(usage)
