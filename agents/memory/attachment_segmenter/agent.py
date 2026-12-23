@@ -1,6 +1,6 @@
 """Pydantic AI agent factory for the attachment segmenter.
 
-Tier_2 slot ``attachment_segmenter`` on the ``_FLASH`` policy (Baseten DeepSeek V4
+Tier_2 slot ``attachment_segmenter`` on the ``_FLASH`` policy (DeepSeek V4
 Flash 0731 head) — the policy the experiments ran on (as ``artifact_summarizer``),
 in its own slot so it can move independently.
 

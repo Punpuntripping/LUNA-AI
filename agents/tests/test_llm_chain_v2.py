@@ -91,7 +91,36 @@ def test_baseten_headed_slots_keep_baseten_first(slot: str) -> None:
 
 
 def test_flash_slots_walk_0731_and_never_change_model() -> None:
-    assert resolve_chain_v2(AGENT_MODELS["planner_decider"]) == [B0731, OR0731, ALI0731]
+    assert resolve_chain_v2(AGENT_MODELS["planner_decider"]) == [OR0731, ALI0731]
+
+
+def test_no_slot_calls_the_0731_baseten_retired() -> None:
+    """Baseten retires 0731 at 2026-12-24 01:00 UTC; the flash slots head on
+    OpenRouter since 2026-12-23 (owner). Holds with the flag on and off."""
+    flash = [s for s, p in AGENT_MODELS.items() if isinstance(p, ModelPolicy) and p.head == OR0731]
+    assert {"responder", "attachment_segmenter", "convo_memory_writer", "sector_picker"} <= set(flash)
+    for slot, policy in AGENT_MODELS.items():
+        if isinstance(policy, ModelPolicy):
+            assert B0731 not in resolve_chain_v2(policy) + resolve_chain(policy), slot
+
+
+def test_openrouter_calls_are_never_billed_at_zero(monkeypatch) -> None:
+    """The flash slots head on OpenRouter, so a missed price lookup would record
+    every one of them at $0 and the quota would not count it. Loaded the way
+    production loads it, from the model_pricing row migration 256 added."""
+    from types import SimpleNamespace
+
+    from shared.pricing import registry as pricing
+
+    row = {"model_name": OR0731, "prompt_price_per_1m": "0.0600", "completion_price_per_1m": "0.1800",
+           "cached_input_price_per_1m": "0.0150", "is_active": True}
+    query = SimpleNamespace(execute=lambda: SimpleNamespace(data=[row]))
+    query.select = query.eq = lambda *a, **k: query
+    monkeypatch.setattr(pricing, "_CACHE", {})
+    assert pricing.load_pricing(SimpleNamespace(table=lambda name: query)) == 1
+    # The registry key (sector_picker, failed runs) and the name OpenRouter echoes.
+    for name in (OR0731, "deepseek/deepseek-v4-flash-0731"):
+        assert agent_models.cost_usd(name, 1_000_000, 1_000_000) == pytest.approx(0.24), name
 
 
 @pytest.mark.parametrize("slot", RERANKERS)
@@ -144,7 +173,7 @@ def test_v2_openrouter_cell_requires_its_parameters_and_thinks(v2) -> None:
         cell = get_agent_model(slot).models[2]
         assert cell.model_name == "deepseek/deepseek-v4.1-flash-1017"
         extra = cell.settings["extra_body"]
-        assert extra["provider"] == {"require_parameters": True}
+        assert extra["provider"] == {"require_parameters": True, "data_collection": "deny", "zdr": True}
         assert extra["reasoning"] == effort
 
 

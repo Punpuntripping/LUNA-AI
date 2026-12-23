@@ -157,9 +157,9 @@ MODEL_CHAINS: dict[str, tuple[str, ...]] = {
         "alibaba-deepseek-v4.1-flash-1017",
     ),
     # No Wafer cell: Wafer lists only "DeepSeek-V4-Flash-0731-Fast", a different
-    # serving of 0731 that was never tested here.
+    # serving of 0731 that was never tested here. No Baseten cell since 2026-12-23:
+    # Baseten retires 0731 at 2026-12-24 01:00 UTC (every call then answers 404).
     "deepseek-v4-flash-0731": (
-        "baseten-deepseek-v4-flash-0731",
         "or-deepseek-v4-flash-0731",
         "deepseek-v4-flash",  # Alibaba, model id deepseek-v4-flash-0731
     ),
@@ -337,14 +337,24 @@ def _reply_check(slot: str | None):
     return reject_cut_or_empty
 
 
+#: Which OpenRouter hosts may serve a call. ``require_parameters``: only endpoints
+#: that honour every parameter sent (the 60k cap above all). ``zdr`` +
+#: ``data_collection: deny``: only hosts that neither keep prompts nor train on
+#: them — users' files go through here and privacy-ar.md promises exactly that.
+_OPENROUTER_ROUTING: dict[str, object] = {
+    "require_parameters": True,
+    "data_collection": "deny",
+    "zdr": True,
+}
+
+
 def _cell_settings_v2(key: str, reasoning: Reasoning) -> dict | None:
     """A v2 chain cell's settings: :func:`_cell_settings`, plus two things the
-    new OpenRouter/Alibaba cells need to behave like the Wafer/Baseten head.
+    OpenRouter/Alibaba cells need to behave like the Wafer/Baseten cells.
 
     * Thinking on at every level. Wafer and Baseten think at "default" too
       (see _reasoning_settings); OpenRouter only thinks when asked.
-    * OpenRouter ``provider.require_parameters``: route only to endpoints that
-      honour every parameter sent (the 60k cap above all).
+    * OpenRouter ``provider`` routing: see ``_OPENROUTER_ROUTING``.
     """
     settings = _cell_settings(key, reasoning)
     if get_model_config(key).provider != "openrouter":
@@ -352,7 +362,7 @@ def _cell_settings_v2(key: str, reasoning: Reasoning) -> dict | None:
     settings = dict(settings or {})
     extra = dict(settings.get("extra_body") or {})
     extra.setdefault("reasoning", {"enabled": True})
-    extra["provider"] = {"require_parameters": True}
+    extra["provider"] = dict(_OPENROUTER_ROUTING)
     settings["extra_body"] = extra
     return settings
 
@@ -548,14 +558,19 @@ _OPTIONAL_PROVIDERS_V2 = ("baseten", "wafer", "openrouter", "alibaba")
 # or-deepseek-v4-flash (OpenRouter) — resolve_chain's cross-provider-head rule.
 # In the 2026-10-18 A/B Baseten 0731 ran turns in 213s vs 333s on Alibaba, at a
 # lower list price ($0.13/$0.26 vs $0.14/$0.28). Revert = drop `head=`.
-_BASETEN_FLASH = "baseten-deepseek-v4-flash-0731"
-_FLASH = ModelPolicy("tier_2", primary="deepseek", head=_BASETEN_FLASH)
+#
+# 2026-12-23 (owner): the 0731 head moved to OpenRouter, same model, because
+# Baseten retires 0731 at 2026-12-24 01:00 UTC. Chain under LLM_CHAIN_V2: 0731
+# (OpenRouter) → 0731 (Alibaba). OpenRouter picks the host per call; every call
+# is limited to zero-data-retention hosts (_OPENROUTER_ROUTING).
+_OR_FLASH = "or-deepseek-v4-flash-0731"
+_FLASH = ModelPolicy("tier_2", primary="deepseek", head=_OR_FLASH)
 # Same flash head, but reasoning pushed to the provider ceiling (deepseek
 # reasoning_effort=max / qwen+openrouter equivalents). Used for the two heavy-
 # synthesis slots — the deep_search aggregator and the writing_executor.
-_FLASH_MAX = ModelPolicy("tier_2", primary="deepseek", reasoning="max", head=_BASETEN_FLASH)
+_FLASH_MAX = ModelPolicy("tier_2", primary="deepseek", reasoning="max", head=_OR_FLASH)
 # Flash head with mid-effort reasoning — used by the artifact_editor slot.
-_FLASH_MEDIUM = ModelPolicy("tier_2", primary="deepseek", reasoning="medium", head=_BASETEN_FLASH)
+_FLASH_MEDIUM = ModelPolicy("tier_2", primary="deepseek", reasoning="medium", head=_OR_FLASH)
 # The two reranker slots. Qwen-primary tier_2, but pinned to qwen3.7-flash
 # rather than the tier's qwen3.5-flash cell (2026-08-31). 3.7-flash is the
 # newer flash generation and ~3x cheaper on both legs ($0.03/$0.13 vs
@@ -989,7 +1004,7 @@ def last_host(messages: list | None, slot: str | None = None) -> str | None:
 #   expander       → AGENT_MODELS["*_search_expander"]      = _BASETEN_V41_MEDIUM (V4.1, Baseten)
 #   reranker       → AGENT_MODELS["*_search_reranker"]      = _RERANKER (qwen3.7-flash)
 #   aggregator     → AGENT_MODELS["aggregator"]             = _WAFER_V41_MAX (V4.1, Wafer)
-#   sector_picker  → AGENT_MODELS["sector_picker"]          = _FLASH (0731, Baseten)
+#   sector_picker  → AGENT_MODELS["sector_picker"]          = _FLASH (0731, OpenRouter)
 # Unknown roles fall back to _DEFAULT_MODEL (a conservative tier_1 estimate; the
 # router no longer runs on it — it's _WAFER_V41_DEFAULT now). When a FallbackModel cell other
 # than the primary fires, the inner_usage entry's ``model`` field (when set by the
@@ -1001,7 +1016,7 @@ _SUBAGENT_MODEL: dict[str, str] = {
     # role lookup. Kept for entries emitted before that change.
     "reranker":      "qwen3.7-flash",
     "aggregator":    _WAFER_V41,
-    "sector_picker": _BASETEN_FLASH,
+    "sector_picker": _OR_FLASH,
 }
 
 _DEFAULT_MODEL = "qwen3.7-plus"  # tier_1 qwen primary; used when no slot match

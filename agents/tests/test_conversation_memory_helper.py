@@ -1393,7 +1393,10 @@ def test_exhausted_retries_keep_their_cost(monkeypatch, scripted):
     """No response survives the failure to name a model, so the slot's primary
     prices the row. Prices come from a table, so the test seeds one."""
     head = agent_models.resolve_chain(agent_models.AGENT_MODELS["convo_memory_writer"])[0]
-    monkeypatch.setitem(pricing_registry._CACHE, head, pricing_registry.ModelPrice(head, 1.0, 2.0))
+    # load_pricing stores a price without the "or-" prefix, so the test does too.
+    monkeypatch.setitem(
+        pricing_registry._CACHE, pricing_registry._normalise(head), pricing_registry.ModelPrice(head, 1.0, 2.0)
+    )
     db = FakeDB()
     scripted(*[_ops(remove=["M-9"])] * 3)
 

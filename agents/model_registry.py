@@ -804,8 +804,9 @@ MODEL_REGISTRY: Dict[str, ModelConfig] = {
         cached_input_price=0.006,
     ),
 
-    # Baseten-served DeepSeek V4 Flash 0731 — the HEAD of every flash slot
-    # (agent_models._FLASH*); the Alibaba entry above is its backup. Echoes the
+    # Baseten-served DeepSeek V4 Flash 0731 — NOT in any chain since 2026-12-23
+    # (Baseten retires it 2026-12-24 01:00 UTC; the flash slots head on OpenRouter).
+    # Kept so past ledger rows still resolve to a name and a price. Echoes the
     # SAME "deepseek-v4-flash-0731" as Alibaba, so the ledger tells the two apart
     # by the response's provider_url (see registry_key_for). Baseten list price.
     "baseten-deepseek-v4-flash-0731": ModelConfig(
