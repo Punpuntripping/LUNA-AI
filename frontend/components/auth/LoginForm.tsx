@@ -370,21 +370,13 @@ export function LoginForm() {
   const handleOAuthSignIn = async (provider: OAuthProvider) => {
     setServerError(null);
     setWarning(null);
+    setErrors({});
     track("login_submitted", { method: provider, mode });
 
-    // In register mode the checkbox gates Google and Apple too (both create
-    // the account on first sign-in). The always-visible fine print under the
-    // buttons covers the login-mode / first-time path by action.
-    if (mode === "register" && !agreedToTerms) {
-      setErrors({ terms: "يجب الموافقة على الشروط وسياسة الخصوصية" });
-      track("login_failed", {
-        method: provider,
-        mode,
-        reason: "validation",
-        fields: "terms",
-      });
-      return;
-    }
+    // The checkbox above belongs to the email form only. Google and Apple are
+    // agreed to by action, in both modes: the always-visible fine print under
+    // the buttons says so. Requiring the box here as well stopped most people
+    // who pressed Google on the signup card (2026-12-24).
 
     // The page is about to navigate to the provider; send now rather than
     // trust the departure flush inside an in-app webview.
@@ -608,7 +600,8 @@ export function LoginForm() {
           }
         />
 
-        {/* Terms consent (option B) — register only */}
+        {/* Terms consent (option B) — register only, for the email form.
+            Google / Apple rely on the fine print under their buttons. */}
         {mode === "register" && (
           <div className="space-y-2">
             {/* The links must NOT be nested inside the <label>: an <a> inside a
