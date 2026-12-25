@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from agents.memory.attachment_segmenter.paragraphs import Paragraph, paragraphize, render_numbered
+from agents.utils.shared_context import THREADS_MEMORY_NOTE, with_note
 
 from .refs import display_ref, format_ref, parse_ref
 
@@ -435,13 +436,14 @@ def build_user_message(
     user_words: str = "",
     unread: Sequence[str] = (),
     guidance: str = "",
+    conversation_memory_md: str | None = None,
 ) -> str:
     """The message line, the user's words (once — the same message for every
     document), the titles of the message's attachments that could not be read
     (``unread``; no block when there are none), then one block per document in
     D-order: header, summary (labelled analysis), documents inside the file, one
     line per section, key paragraphs, the whole document as numbered paragraphs
-    ``[P001]…``. Last, a re-analysis's ``guidance`` (:func:`guidance_block`) —
+    ``[P001]…``. Then the conversation's memory, if any. Last, a re-analysis's ``guidance`` (:func:`guidance_block`) —
     AFTER the documents, so the documents keep the prefix a normal run has; empty
     guidance = no block, the message byte for byte as without it."""
     docs = sorted(documents, key=lambda d: d.index)
@@ -457,6 +459,9 @@ def build_user_message(
         lines += [UNREAD_HEADING, UNREAD_NOTE, *(f"- {t}" for t in titles)]
     for d in docs:
         lines += _document_block(d)
+    memory = with_note(conversation_memory_md, THREADS_MEMORY_NOTE)
+    if memory:
+        lines += ["", memory]
     lines += guidance_block(guidance)
     return "\n".join(lines)
 

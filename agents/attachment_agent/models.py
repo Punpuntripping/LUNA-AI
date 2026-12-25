@@ -53,6 +53,8 @@ class AttachmentAgentCall(BaseModel):
     # Optional pre-loaded rows {role, content}, oldest first. Empty = the runner
     # loads the last few rows itself.
     recent_messages: list[dict] = Field(default_factory=list)
+    # The rendered <conversation_memory> block, already encoded and escaped.
+    conversation_memory_md: Optional[str] = None
 
 
 class QuoteOut(BaseModel):

@@ -41,6 +41,8 @@ class ArtifactSummaryInput:
     #: (``agents.memory.summarize._merged_report_lines``). Empty for every other item,
     #: and then the user message is byte-identical to before.
     merged_reports: list[str] = field(default_factory=list)
+    #: The rendered ``<conversation_memory>`` block, encoded and escaped, or None.
+    conversation_memory_md: str | None = None
 
 
 class ArtifactSummaryLLMOutput(BaseModel):
@@ -136,6 +138,8 @@ class AttachmentSummaryInput:
     filename: str
     content_md: str
     conversation_context: str = ""
+    #: The rendered ``<conversation_memory>`` block, encoded and escaped, or None.
+    conversation_memory_md: str | None = None
 
 
 class AttachmentSummaryLLMOutput(BaseModel):

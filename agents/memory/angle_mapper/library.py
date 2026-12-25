@@ -165,6 +165,42 @@ def load_carried_angle_map(supabase: Any, item_id: str) -> dict | None:
         return None
 
 
+def group_by_map(supabase: Any, item_ids: Sequence[str], *, user_id: str) -> list[list[str]] | None:
+    """``item_ids`` that can have a map, grouped so that each group can be loaded on
+    its own: the members of one stored map together, a «الملفات» copy alone. An item
+    in no map, whose file is in none through another live item either, is left out:
+    both ``load_fresh_angle_map_for_item`` and :func:`load_carried_angle_map` answer
+    ``None`` for it. Order kept. Says nothing on freshness. ``None`` on a failed read."""
+    ids = _ids(item_ids)
+    if not ids:
+        return []
+    try:
+        file_of = {i: _file_of(row) for i, row in _item_rows(supabase, ids).items()}
+        same_file: dict[str, list[str]] = {}
+        files = _ids(list(file_of.values()))
+        for row in _file_items(supabase, files, user_id=user_id) if files else []:
+            if not row.get("deleted_at"):
+                same_file.setdefault(_file_of(row), []).append(str(row.get("item_id") or ""))
+        asked = _ids([*ids, *(i for group in same_file.values() for i in group)])
+        map_of: dict[str, str] = {}
+        for start in range(0, len(asked), _BATCH):
+            for link in _data(
+                supabase.table(_store.ITEMS_TABLE).select("map_id, item_id")
+                .in_("item_id", asked[start:start + _BATCH]).execute()
+            ):
+                map_of[str(link["item_id"])] = str(link["map_id"])
+        groups: dict[str, list[str]] = {}
+        for i in ids:
+            if i in map_of:
+                groups.setdefault(map_of[i], []).append(i)
+            elif any(o in map_of for o in same_file.get(file_of.get(i) or "", [])):
+                groups[f"copy:{i}"] = [i]
+        return list(groups.values())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("angle_mapper: group_by_map failed (%s)", type(exc).__name__)
+        return None
+
+
 def localize_angle_map(supabase: Any, stored: dict | None, item_ids: Sequence[str]) -> dict | None:
     """``stored`` with every member that is the same FILE as one of ``item_ids``
     (this conversation's files) replaced by that item — a new dict; ``stored``
@@ -283,6 +319,7 @@ async def library_items_to_map(supabase: Any, item_ids: Sequence[str], *, user_i
 
 __all__ = [
     "LIBRARY_MAP_PLANS",
+    "group_by_map",
     "items_to_map",
     "library_copies",
     "library_items_to_map",

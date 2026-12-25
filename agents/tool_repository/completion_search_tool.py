@@ -386,6 +386,7 @@ def register_completion_search(agent: Agent, caller: str, *, library_factory: Ca
         try:
             from agents.completion_search import render_for_caller, run_completion_search
             from agents.tool_repository.fetch_article import _cap_for_planner
+            from agents.utils.shared_context import memory_for
 
             library, decode = _library(deps)
             result = await asyncio.wait_for(
@@ -394,6 +395,9 @@ def register_completion_search(agent: Agent, caller: str, *, library_factory: Ca
                     conversation_id=getattr(deps, "conversation_id", None),
                     case_id=getattr(deps, "case_id", None), user_id=getattr(deps, "user_id", None),
                     source_text=source_text_of(deps, getattr(ctx, "prompt", None)),
+                    conversation_memory_md=memory_for(
+                        getattr(deps, "user_id", None), getattr(deps, "conversation_memory_md", None),
+                    ),
                 ),
                 timeout=TOOL_TIMEOUT_S,
             )

@@ -18,6 +18,7 @@ threads, the assessment still scores the request.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Mapping, Sequence
 
 from .models import ThreadCard
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 #: A conversation rarely has more than a handful of attachments.
 _MAX_ATTACHMENTS = 50
+#: Maps loaded side by side (:func:`conversation_maps`).
+_MAP_WORKERS = 4
 
 
 def _data(resp: Any) -> list[dict]:
@@ -61,27 +64,43 @@ def conversation_attachments(supabase: Any, conversation_id: str, user_id: str) 
 
 def conversation_maps(supabase: Any, item_ids: Sequence[str], *, user_id: str) -> list[dict]:
     """The fresh maps of ``item_ids`` (``store.load_angle_map_for_item`` shape), one per
-    map, in the order their first member appears. A map of another user is dropped."""
-    from agents.memory.angle_mapper.library import load_carried_angle_map
+    map, in the order their first member appears. A map of another user is dropped.
+
+    Loading one map takes a dozen small reads, so separate maps load side by side
+    (:data:`_MAP_WORKERS`), and files with no map are not asked for at all."""
+    from agents.memory.angle_mapper.library import group_by_map, load_carried_angle_map
     from agents.memory.angle_mapper.store import load_fresh_angle_map_for_item
 
-    maps: list[dict] = []
-    seen: set[str] = set()
-    covered: set[str] = set()
-    for item_id in item_ids:
-        if item_id in covered:
-            continue
-        stored = load_fresh_angle_map_for_item(supabase, item_id) or load_carried_angle_map(supabase, item_id)
-        if not stored:
-            continue
-        row = stored.get("map") or {}
-        map_id = str(row.get("map_id") or "")
-        if not map_id or map_id in seen or str(row.get("user_id") or "") != str(user_id):
-            continue
-        seen.add(map_id)
-        covered |= {str(i.get("item_id") or "") for i in stored.get("items") or []}
-        maps.append(stored)
-    return maps
+    ids = list(item_ids)
+
+    def load(group: list[str]) -> list[tuple[int, dict]]:
+        """(position of the item that gave it, map), for one group's items in order."""
+        found: list[tuple[int, dict]] = []
+        covered: set[str] = set()
+        for item_id in group:
+            if item_id in covered:
+                continue
+            stored = load_fresh_angle_map_for_item(supabase, item_id) or load_carried_angle_map(supabase, item_id)
+            row = (stored or {}).get("map") or {}
+            if not row.get("map_id") or str(row.get("user_id") or "") != str(user_id):
+                continue
+            covered |= {str(i.get("item_id") or "") for i in stored.get("items") or []}
+            found.append((ids.index(item_id), stored))
+        return found
+
+    groups = group_by_map(supabase, ids, user_id=user_id) if len(ids) > 1 else None
+    if groups is None:
+        groups = [ids]  # one by one, as a failed or needless grouping leaves it
+    if len(groups) > 1:
+        with ThreadPoolExecutor(max_workers=min(_MAP_WORKERS, len(groups))) as pool:
+            found = [pair for part in pool.map(load, groups) for pair in part]
+    else:
+        found = [pair for group in groups for pair in load(group)]
+
+    maps: dict[str, dict] = {}
+    for _, stored in sorted(found, key=lambda pair: pair[0]):
+        maps.setdefault(str(stored["map"]["map_id"]), stored)
+    return list(maps.values())
 
 
 def side_label(angle: Mapping[str, Any], client: Mapping[str, Any] | None) -> str:

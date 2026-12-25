@@ -217,6 +217,7 @@ async def run_completion_search(
     trace: list | None = None,
     source_text: str | None = None,
     model: Any = None,
+    conversation_memory_md: str | None = None,
 ) -> CompletionResult:
     """Find what ``request`` names. Never raises for a lookup miss; a failed run sets ``error``.
 
@@ -225,6 +226,9 @@ async def run_completion_search(
 
     ``model``: run on this chain instead of the agent's own — a caller's retry that
     starts after the provider that failed (LLM_CHAIN_V2, agent_models.plan_agent_retry).
+
+    ``conversation_memory_md``: the memory block for the helper agent. The code path
+    and ``as_asked`` never read it: the request alone decides what is looked up.
     """
     from agents.utils.tracking import run_tracked
 
@@ -247,7 +251,7 @@ async def run_completion_search(
     )
     run = await run_tracked(
         agent or get_completion_agent(),
-        user_message or build_user_message(request, caller),
+        user_message or build_user_message(request, caller, conversation_memory_md),
         deps=deps,
         stage=STAGE,
         slot=SLOT,

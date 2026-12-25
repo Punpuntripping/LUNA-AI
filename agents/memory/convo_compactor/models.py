@@ -59,6 +59,8 @@ class CompactionInput:
     prior_summary_md: str = ""
     user_call_name: str | None = None
     conversation_id: str | None = None
+    #: The rendered ``<conversation_memory>`` block, encoded and escaped, or None.
+    conversation_memory_md: str | None = None
 
 
 class CompactionLLMOutput(BaseModel):

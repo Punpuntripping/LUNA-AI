@@ -186,6 +186,9 @@ class RouterContext:
     # Both empty while the feature is off for this user.
     conversation_memory: list[MemoryEntry] = field(default_factory=list)
     conversation_memory_md: str | None = None
+    # The rendered <open_points> block (shared_context.md): the threads with their
+    # scores and what each report left open. Set by ``orchestrator._route``.
+    open_points_md: str | None = None
 
 
 def _load_case_block(

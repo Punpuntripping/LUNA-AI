@@ -123,6 +123,8 @@ async def ask_attachment_agent_for_deps(deps: Any, files: list[str] | None) -> s
         from agents.attachment_agent.models import AttachmentAgentCall
         from agents.attachment_agent.render import render_for_router
         from agents.attachment_agent.runner import run_attachment_agent
+        from agents.utils.conversation_memory import render_conversation_memory
+        from agents.utils.shared_context import memory_for
 
         call = AttachmentAgentCall(
             user_id=str(getattr(deps, "user_id", "") or ""),
@@ -131,6 +133,11 @@ async def ask_attachment_agent_for_deps(deps: Any, files: list[str] | None) -> s
             # Word for word, as the router received it — never reworded.
             user_message=getattr(deps, "user_message", "") or "",
             item_ids=item_ids,
+            # The router holds the entries encoded already.
+            conversation_memory_md=memory_for(
+                getattr(deps, "user_id", None),
+                render_conversation_memory(list(getattr(deps, "conversation_memory", None) or [])),
+            ),
         )
         result = await run_attachment_agent(call, supabase=deps.supabase)
         logger.info(

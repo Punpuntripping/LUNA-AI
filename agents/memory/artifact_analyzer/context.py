@@ -27,6 +27,7 @@ from agents.deep_search_v4.ura.principles import (
 )
 from agents.deep_search_v4.ura.services_unfold import build_service_aggregator_content
 from agents.utils.reading_corrections import entries_of, render_block
+from agents.utils.shared_context import ANALYZER_MEMORY_NOTE, with_note
 from backend.app.services.masking_service import encode_active
 from shared.workspace.file_refs import labelled_report_text
 from shared.workspace.merge_family import families_from_rows
@@ -712,7 +713,9 @@ def render_turn_message(
     files_block: str = "",
 ) -> str:
     """``files_block``: the user's files, rendered (``files.render_files_block``),
-    after the conversation. "" (files flag off, or none): the message as before."""
+    after the conversation. "" (files flag off, or none): the message as before.
+    The memory block sits between the two; no memory, the message as before."""
+    memory = with_note(call.conversation_memory_md, ANALYZER_MEMORY_NOTE)
     conversation = "\n".join(
         f'<message role="{getattr(m, "role", "")}">{_esc(getattr(m, "content", ""))}</message>'
         for m in _conversation_rows(call.recent_messages)
@@ -720,6 +723,7 @@ def render_turn_message(
     return "\n\n".join([
         f"<current_message>{_esc(encode_active(call.question))}</current_message>",
         f"<conversation>\n{conversation}\n</conversation>",
+        *([memory] if memory else []),
         *([files_block] if files_block else []),
         "\n\n".join(_render_report(r) for r in reports),
         "<sources>\n" + "\n\n".join(s.block for s in sources) + "\n</sources>",

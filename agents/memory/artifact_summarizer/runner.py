@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 
 from agents.utils.tracking import track_stage
@@ -87,6 +88,7 @@ async def handle_artifact_summary_turn(
             kind=input.kind,
             content_md=content_md,
             merged_reports=list(getattr(input, "merged_reports", None) or []),
+            conversation_memory_md=input.conversation_memory_md,
         )
 
         agent = create_artifact_summarizer()
@@ -162,7 +164,7 @@ async def handle_artifact_summary_turn(
 
         if deps.logger is not None:
             try:
-                deps.logger.write_run(input, output, duration_s)
+                deps.logger.write_run(replace(input, conversation_memory_md=None), output, duration_s)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("artifact_summarizer: logger failed: %s", exc)
 
@@ -240,6 +242,7 @@ async def handle_attachment_summary_turn(
             filename=input.filename,
             content_md=input.content_md,
             conversation_context=input.conversation_context,
+            conversation_memory_md=input.conversation_memory_md,
         )
         # Reversed throughout (garble.py): ``corrupted`` whatever the model says —
         # it reads such text back and would summarise it as clean (convo 71f57f5c).
@@ -342,7 +345,7 @@ async def handle_attachment_summary_turn(
 
         if deps.logger is not None:
             try:
-                deps.logger.write_run(input, output, duration_s)
+                deps.logger.write_run(replace(input, conversation_memory_md=None), output, duration_s)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("attachment_summarizer: logger failed: %s", exc)
 

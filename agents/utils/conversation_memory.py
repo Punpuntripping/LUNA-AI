@@ -4,8 +4,9 @@ Spec: ``.claude/plans/conversation_memory.md`` for the table and the block,
 ``.claude/plans/conversation_memory_agent.md`` for how entries get written.
 The ``convo_memory_writer`` memory agent runs on every user message and is the
 only writer: it turns what the user said into ops for :func:`apply_memory_ops`.
-Every agent except rerankers and Layer 4 reads the memory as one rendered block
-(:func:`render_conversation_memory`). The router reads a shorter form
+Every agent reads the memory as one rendered block (:func:`render_conversation_memory`),
+except the rerankers and the attachment segmenter
+(``.claude/plans/shared_context.md`` D1, D4). The router reads a shorter form
 (:func:`render_router_memory`). It is hidden from the user: a deny-all table
 (migration 200), no API, no SSE event.
 

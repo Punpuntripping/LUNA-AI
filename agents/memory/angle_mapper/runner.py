@@ -143,6 +143,7 @@ from agents.memory.attachment_segmenter.runner import (
     _persist_fakes,
 )
 from agents.utils.angle_map_flags import angle_map_enabled
+from agents.utils.shared_context import load_memory_block
 from agents.utils.tracking import track_stage
 from agents.utils.usage_sink import collect_llm_calls, detached
 
@@ -469,6 +470,7 @@ def _finish_span(span: Any, result: AngleMapRunResult, t0: float) -> None:
         client_confidence=st.get("client_confidence") or None,
         client_side=st.get("client_side") or None,
         user_words_chars=st.get("user_words_chars"),
+        memory_chars=st.get("memory_chars"),
     )
     if result.error:
         _set(span, **{"error.type": result.error})
@@ -893,8 +895,12 @@ async def _run_group(
         st["text_corrections"] = sum(len(c) for c in corrections.values())
     if guidance.strip():
         st["guidance_chars"] = len(guidance.strip())
+    # REAL text, like the rest of the message: it is encoded as a whole below.
+    memory_md = await asyncio.to_thread(load_memory_block, supabase, group.conversation_id, user_id)
+    st["memory_chars"] = len(memory_md or "")
     message = build_user_message(
         documents=_prompt_documents(group, corrections), user_words=user_words, unread=unread, guidance=guidance,
+        conversation_memory_md=memory_md,
     )
     st["input_chars"] = len(message)
     instructions = build_instructions([d.doc_type for d in group.docs])

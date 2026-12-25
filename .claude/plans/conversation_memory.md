@@ -29,7 +29,7 @@ Each conversation gets one hidden memory of what must not be forgotten: the user
 | # | Decision |
 |---|---|
 | D1 | All agents read, only the router writes. |
-| D2 | Readers: router, responder, deep search planner, sector picker, both expanders, aggregator, writer_planner, agent_writer, all simple_search agents, artifact_editor. **Not** rerankers or Layer 4 agents (compactor, summarizers, OCR, item_analyzer). |
+| D2 | Readers: router, responder, deep search planner, sector picker, both expanders, aggregator, writer_planner, agent_writer, all simple_search agents, artifact_editor. **Not** rerankers or Layer 4 agents (compactor, summarizers, OCR, item_analyzer). **Changed 2026-12-24: every agent except the rerankers and the attachment segmenter, see `shared_context.md`.** |
 | D3 | Saved: anything that changes the direction of the case, not only corrections. Length is whatever makes the entry stand alone. Only a high safety limit applies. |
 | D4 | **Facts: the user wins at once**, even against OCR or an attachment. No warning, no disclaimer, no request for proof. |
 | D5 | **Law: sources win.** The agent warns. If the user still insists, the entry gets a disclaimer for agents and they follow the user, with no further warnings and no citation attached. |

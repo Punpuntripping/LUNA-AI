@@ -18,6 +18,7 @@ explicit output-language guard in the prompt). Four load-bearing ideas:
 """
 from __future__ import annotations
 
+from agents.utils.shared_context import COMPACTOR_MEMORY_NOTE, with_note
 from shared.workspace.merge_family import LINE_OPENINGS, strip_family_line
 
 #: Follows ``<workspace_items>`` only when a summary opens with a system line
@@ -178,6 +179,7 @@ def build_user_message(
     workspace_items: list[dict],
     prior_summary_md: str = "",
     user_call_name: str | None = None,
+    conversation_memory_md: str | None = None,
 ) -> str:
     """Render the compaction inputs into one user message.
 
@@ -191,6 +193,10 @@ def build_user_message(
     name = (user_call_name or "").strip()
     if name:
         parts.append(f"<user_call_name>{name}</user_call_name>")
+
+    memory = with_note(conversation_memory_md, COMPACTOR_MEMORY_NOTE)
+    if memory:
+        parts.append(memory)
 
     prior = (prior_summary_md or "").strip()
     parts.append(

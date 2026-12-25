@@ -297,6 +297,9 @@ class AnalyzerCall:
     #: cannot: the current row is not in its conversation). Only marks them as new
     #: in <files>. An id here and not in ``file_item_ids`` is read too.
     new_file_item_ids: Sequence[str] = ()
+    #: The rendered ``<conversation_memory>`` block, already encoded and escaped.
+    #: None = no memory, or the feature is off (agents/utils/shared_context.py).
+    conversation_memory_md: str | None = None
 
 
 @dataclass

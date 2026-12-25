@@ -32,6 +32,7 @@ from agents.memory.artifact_summarizer import (
     run_artifact_summary,
     run_attachment_summary,
 )
+from agents.utils.shared_context import load_memory_block
 from agents.utils.tracking import track_stage
 from agents.utils.usage_sink import collect_llm_calls, in_scope
 from shared.attachments.overlay import corrections_for_rows
@@ -633,6 +634,9 @@ async def summarize_workspace_item(
                 # newly-minted fakes BEFORE the LLM call.
                 conversation_context = _enc(_codec, conversation_context)
                 _enc_filename = _enc(_codec, str(row.get("title") or ""))
+                _memory_md = load_memory_block(
+                    supabase, row.get("conversation_id"), _user_id, lambda t: _enc(_codec, t),
+                )
                 if _codec is not None and _user_id:
                     from backend.app.services.masking_service import persist_new_mappings
                     persist_new_mappings(supabase, _user_id, _codec)
@@ -657,6 +661,7 @@ async def summarize_workspace_item(
                             filename=_enc_filename,
                             content_md=content_md,
                             conversation_context=conversation_context,
+                            conversation_memory_md=_memory_md,
                         ),
                         build_artifact_summary_deps(),
                     )
@@ -718,6 +723,9 @@ async def summarize_workspace_item(
             # A merged «بحث شامل» answer names the reports it merges (encoded
             # titles, so they join the persist below). [] for every other item.
             _merged_reports = _merged_report_lines(supabase, row, _codec)
+            _memory_md = load_memory_block(
+                supabase, row.get("conversation_id"), _user_id, lambda t: _enc(_codec, t),
+            )
             if _codec is not None and _user_id:
                 from backend.app.services.masking_service import persist_new_mappings
                 persist_new_mappings(supabase, _user_id, _codec)
@@ -730,6 +738,7 @@ async def summarize_workspace_item(
                         title=_enc_title,
                         kind=kind,
                         merged_reports=_merged_reports,
+                        conversation_memory_md=_memory_md,
                     ),
                     build_artifact_summary_deps(),
                 )

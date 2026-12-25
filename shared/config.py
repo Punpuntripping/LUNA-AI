@@ -711,6 +711,15 @@ class Settings(BaseSettings):
     WRITER_LEAD_ENABLED: bool = False
     WRITER_LEAD_USERS: Optional[str] = None
 
+    # ── What every agent knows — .claude/plans/shared_context.md ──────────────
+    # On: artifact_analyzer, completion_search, attachment_agent, convo_compactor,
+    # artifact_summarizer and angle_mapper read the conversation memory too, and the
+    # router and the writer planner read <open_points> (thread scores + what each report left
+    # open). Off: every prompt as before. No migration. *_USERS: comma-separated
+    # users.user_id; empty = everyone.
+    SHARED_CONTEXT_ENABLED: bool = False
+    SHARED_CONTEXT_USERS: Optional[str] = None
+
     # ── «البحث التكميلي» — .claude/plans/supplementary_search.md ──────────────
     # On: when the planner names earlier reports the new message builds on, the
     # deep search runs in completion mode (graded earlier sub-queries, carried

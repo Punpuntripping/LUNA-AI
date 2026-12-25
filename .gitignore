@@ -108,6 +108,10 @@ agents/tests/*
 # when a new fact changes the picture, the router's flag-off byte identity
 !agents/tests/test_artifact_analyzer_files.py
 !agents/tests/test_analyzer_files_gate.py
+# what every agent knows (shared_context.md, 2026-12-24): with the flag off nothing
+# is read and no prompt changes, a slow read never holds a reply, and the points are
+# encoded before any model reads them — none of it raises when it breaks
+!agents/tests/test_shared_context.py
 !agents/helpers/tests/
 !agents/memory/attachment_segmenter/tests/
 # the angle map (relationship_map.md §4, 2026-11-21): masking round trip, section-id

@@ -14,6 +14,8 @@ prompt). Three load-bearing ideas in the prompt:
 """
 from __future__ import annotations
 
+from agents.utils.shared_context import FILE_SUMMARY_MEMORY_NOTE, REPORT_SUMMARY_MEMORY_NOTE, with_note
+
 from .garble import extraction_check_block
 
 
@@ -95,12 +97,13 @@ def build_user_message(
     kind: str,
     content_md: str,
     merged_reports: list[str] | None = None,
+    conversation_memory_md: str | None = None,
 ) -> str:
     """Render the three workspace_items columns + kind into one user message.
 
     ``merged_reports`` (a merged «بحث شامل» answer only) adds a
-    ``<merged_reports>`` block before the body; without it the message is
-    byte-identical to before.
+    ``<merged_reports>`` block before the body, ``conversation_memory_md`` the
+    memory block; without them the message is byte-identical to before.
     """
     dq = (describe_query or "").strip() or "(not specified)"
     lines = [str(r).strip() for r in merged_reports or [] if str(r or "").strip()]
@@ -108,11 +111,13 @@ def build_user_message(
         "<merged_reports>\n" + "\n".join(f"- {r}" for r in lines) + "\n</merged_reports>\n\n"
         if lines else ""
     )
+    memory = with_note(conversation_memory_md, REPORT_SUMMARY_MEMORY_NOTE)
     return (
         f"<title>{title.strip()}</title>\n"
         f"<kind>{kind}</kind>\n"
         f"<describe_query>\n{dq}\n</describe_query>\n\n"
-        f"{merged}"
+        + (f"{memory}\n\n" if memory else "")
+        + f"{merged}"
         f"<content_md>\n{content_md.strip()}\n</content_md>"
     )
 
@@ -219,6 +224,7 @@ def build_attachment_user_message(
     filename: str,
     content_md: str,
     conversation_context: str = "",
+    conversation_memory_md: str | None = None,
 ) -> str:
     """Render the attachment-flow inputs into one user message.
 
@@ -229,13 +235,17 @@ def build_attachment_user_message(
         conversation_context: a small pre-rendered blob of conversation
             context (recent messages and/or the latest convo_context
             summary). Empty when no context is available.
+        conversation_memory_md: the rendered memory block, or None: no block.
     """
     ctx = (conversation_context or "").strip() or "(no conversation context yet)"
     # Only for text reversed throughout (garble.py); every other input is unchanged.
     check = extraction_check_block(content_md)
+    memory = with_note(conversation_memory_md, FILE_SUMMARY_MEMORY_NOTE)
     return (
         f"<filename>{(filename or '').strip()}</filename>\n\n"
         f"<conversation_context>\n{ctx}\n</conversation_context>\n\n"
         + (f"{check}\n\n" if check else "")
         + f"<content_md>\n{content_md.strip()}\n</content_md>"
+        # Last: its note ends with a check on the names in the output.
+        + (f"\n\n{memory}" if memory else "")
     )

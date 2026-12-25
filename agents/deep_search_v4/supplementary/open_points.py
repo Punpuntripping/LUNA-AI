@@ -208,7 +208,7 @@ def _mark_answered_now(
     return marked
 
 
-def _encode_points(supabase: Any, user_id: str, points: Iterable[OpenPoint]) -> None:
+def encode_points(supabase: Any, user_id: str, points: Iterable[OpenPoint]) -> None:
     """Encode the REAL text with the turn codec and persist the new fakes before
     any LLM reads them. Report titles are skipped: ``prior_searches`` holds them
     encoded already. Passthrough when masking is off / no turn codec."""
@@ -232,12 +232,16 @@ def _encode_points(supabase: Any, user_id: str, points: Iterable[OpenPoint]) -> 
 
 def load_open_points(
     supabase: Any, *, user_id: str, conversation_id: str, prior_searches: Sequence[Any],
+    encode: bool = True,
 ) -> list[OpenPoint]:
     """The turn's open points — threads (``T<n>``) then reports (``R<wi_seq>``),
     ENCODED. ``prior_searches`` is what ``<prior_searches>`` shows this turn; only
     those reports can give a point. Every read filters on ``user_id`` and
     ``conversation_id`` (the client is ``service_role``). Never raises: ``[]`` on
-    any error, and a failed «أسئلة المتابعة» read only skips the marks."""
+    any error, and a failed «أسئلة المتابعة» read only skips the marks.
+
+    ``encode=False``: REAL text, for a caller that may give up waiting on this read and
+    must not leave a thread using the turn codec. It calls :func:`encode_points` itself."""
     if not conversation_id or not user_id:
         return []
     try:
@@ -251,7 +255,8 @@ def load_open_points(
             _mark_answered_now(supabase, points, conversation_id=conversation_id, user_id=user_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("open_points: answered questions not read (%s)", type(exc).__name__)
-        _encode_points(supabase, user_id, points)
+        if encode:
+            encode_points(supabase, user_id, points)
         return points
     except Exception as exc:  # noqa: BLE001
         logger.warning("open_points: not loaded (%s)", type(exc).__name__)
@@ -336,6 +341,7 @@ __all__ = [
     "MAX_THREAD_POINTS",
     "OpenPoint",
     "SCORE_STATE_AR",
+    "encode_points",
     "load_open_points",
     "render_focus",
     "render_open_points",

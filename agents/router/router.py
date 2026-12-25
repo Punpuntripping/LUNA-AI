@@ -240,6 +240,9 @@ class RouterDeps:
     # sends every request about a written document to writing, and the edit /
     # summarize tools are withheld. False = today's prompt and tools.
     writer_lead_on: bool = False
+    # The rendered <open_points> block (shared_context.md), encoded and escaped:
+    # thread scores and what each report left open. None = nothing to show, or off.
+    open_points_md: str | None = None
 
 
 @dataclass
@@ -1009,6 +1012,18 @@ def inject_extended_search(ctx: RunContext[RouterDeps]) -> str:
     return render_router_section(view)
 
 
+@router_agent.instructions
+def inject_open_points(ctx: RunContext[RouterDeps]) -> str:
+    """Thread scores and what each report left open (shared_context.md). Empty with
+    the flag off or nothing assessed yet, so that prompt stays as it was. After
+    everything else: it changes after each search."""
+    if not ctx.deps.open_points_md:
+        return ""
+    from agents.utils.shared_context import ROUTER_POINTS_NOTE
+
+    return f"\n{ROUTER_POINTS_NOTE}\n{ctx.deps.open_points_md}\n"
+
+
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 
@@ -1194,6 +1209,7 @@ async def run_router(
     message_id: str | None = None,
     search_first: bool = False,
     analyzer_files_on: bool = False,
+    open_points_md: str | None = None,
 ) -> RouterRunResult:
     """Run the router agent to classify user intent and respond or dispatch.
 
@@ -1245,6 +1261,8 @@ async def run_router(
         analyzer_files_on: The analyzer reads the user's files for this user
             (analyzer_attachments.md D3): the CheckPriorReports section says to
             name an earlier file the follow-up needs. False keeps today's prompt.
+        open_points_md: The rendered ``<open_points>`` block (thread scores and
+            what each report left open), or None: no section.
 
     Returns:
         A ``RouterRunResult`` wrapping the structured output (ChatResponse if
@@ -1288,6 +1306,7 @@ async def run_router(
             writer_lead_on()
             and _writer_lead_prompt((bool(attachment_agent_on), bool(analyzer_files_on))) is not None
         ),
+        open_points_md=open_points_md,
     )
 
     # PII note: user_id intentionally NOT on this span. The monitor recovers
@@ -1314,6 +1333,7 @@ async def run_router(
         attachment_agent=bool(attachment_agent_on),
         search_first=bool(search_first),
         analyzer_files=bool(analyzer_files_on),
+        open_points_n=(open_points_md or "").count("<point "),
     ) as span:
         try:
             result = await router_agent.run(

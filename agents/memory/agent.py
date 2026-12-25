@@ -47,6 +47,7 @@ from agents.memory.summarize import (
     _summarize_codec,
     summarize_workspace_item,
 )
+from agents.utils.shared_context import load_memory_block
 from shared.files import store as files_store
 from shared.identity import resolve_call_name
 from shared.observability import get_logfire
@@ -650,6 +651,8 @@ async def compact_conversation(
         for r in wi_rows
     ]
     enc_prior = _enc(codec, prior_summary_md)
+    # Encoded with this compaction's codec, not the turn's.
+    memory_md = load_memory_block(supabase, conversation_id, user_id, lambda t: _enc(codec, t))
 
     if codec is not None and user_id:
         # Persist the freshly-minted fakes BEFORE the call, so anything that
@@ -682,6 +685,7 @@ async def compact_conversation(
                 workspace_items=enc_items,
                 prior_summary_md=enc_prior,
                 user_call_name=_load_user_call_name(supabase, user_id),
+                conversation_memory_md=memory_md,
                 # Telemetry only — never rendered into the prompt. Without it
                 # the compaction span carries conversation_id=None and cannot
                 # be joined to its conversation in Logfire (/convo-monitor).

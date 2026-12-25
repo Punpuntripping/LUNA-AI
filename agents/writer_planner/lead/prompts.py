@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from agents.utils.reply_guard import NO_INTERNALS_RULE
+from agents.utils.shared_context import WRITER_POINTS_NOTE
 from agents.utils.today import today_line
 from agents.writer.drafts import KIND, Draft, DraftThread, find_draft
 
@@ -210,6 +211,8 @@ class LeadContext:
     plan_settled: bool = False
     #: The request answered before the plan now being replied to.
     round_id: str | None = None
+    #: The rendered <open_points> block, or None (agents/utils/shared_context.py).
+    open_points_md: str | None = None
     #: The model was reminded once that another draft is open (agent.check_open_draft).
     open_reminded: bool = False
 
@@ -342,6 +345,8 @@ def build_lead_instructions(deps: "WriterPlannerDeps", ctx: LeadContext) -> str:
     parts += ["# Written documents", "", "<drafts>", _render_drafts(deps, ctx), "</drafts>", ""]
     if ctx.unanswered:
         parts += ["<unanswered_questions>", _render_unanswered(ctx.unanswered), "</unanswered_questions>", ""]
+    if ctx.open_points_md:
+        parts += ["# What the searches settled and what is still open", "", WRITER_POINTS_NOTE.rstrip(), "", ctx.open_points_md, ""]
     parts += ["# Other items", ""]
     if base._has_family_line(attached, prior):
         parts += [base._MERGE_FAMILY_NOTE, ""]

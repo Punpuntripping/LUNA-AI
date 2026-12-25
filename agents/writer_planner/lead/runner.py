@@ -122,9 +122,11 @@ async def handle_writer_lead_turn(
     deferred_results: Any = None,
     allow_handback: bool = False,
     emit_sse: Emit | None = None,
+    open_points_md: str | None = None,
 ) -> base.WriterPlannerTurnResult:
     """Decide, then carry out. ``allow_handback``: the planner took this message
-    before the router did (it holds the conversation), or it is a reply to a plan."""
+    before the router did (it holds the conversation), or it is a reply to a plan.
+    ``open_points_md``: thread scores and what each report left open, or None."""
     resumed = message_history is not None
     ids = {"user_id": major_input.user_id, "conversation_id": major_input.conversation_id}
     lead = resolve_turn(supabase, **ids)
@@ -138,6 +140,7 @@ async def handle_writer_lead_turn(
             major_input, supabase, http_client, lead,
             assistant_message_id=assistant_message_id, user_message_id=user_message_id,
             resumed=resumed, allow_handback=allow_handback or resumed, emit=emit_sse or (lambda _e: None),
+            open_points_md=open_points_md,
         )
         turn.progress("planning")
         try:
@@ -167,7 +170,7 @@ async def handle_writer_lead_turn(
 async def _open_turn(
     major_input: MajorAgentInput, supabase: Any, http_client: httpx.AsyncClient, lead: LeadTurn, *,
     assistant_message_id: str | None, user_message_id: str | None, resumed: bool,
-    allow_handback: bool, emit: Emit,
+    allow_handback: bool, emit: Emit, open_points_md: str | None = None,
 ) -> _Turn:
     from shared.workspace.preview_lock import resolve_lock_policy
 
@@ -188,6 +191,7 @@ async def _open_turn(
         can_handback=allow_handback and lead.how not in ("sheet", "write_now"),
         plan_settled=resumed or writer_turn().write_now,
         round_id=lead.session.pending.round_id if resumed and lead.session.pending else None,
+        open_points_md=open_points_md,
     )
     deps = WriterLeadDeps(
         **{f.name: getattr(plain, f.name) for f in fields(plain)},

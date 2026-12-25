@@ -111,6 +111,7 @@ jobs:
             agents/writer_planner/tests/test_attached_listed_once.py \
             agents/memory/artifact_summarizer/tests/test_merged_summary_input.py \
             agents/tests/test_reading_corrections.py \
+            agents/tests/test_shared_context.py \
             agents/tests/test_reply_guard.py \
             agents/tests/test_prior_report_reply.py \
             agents/tests/test_prior_check_flow.py \

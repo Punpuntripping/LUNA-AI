@@ -78,6 +78,7 @@ async def handle_compaction_turn(
                 workspace_items=workspace_items,
                 prior_summary_md=input.prior_summary_md,
                 user_call_name=input.user_call_name,
+                conversation_memory_md=input.conversation_memory_md,
             )
             agent = create_convo_compactor()
             result = await agent.run(user_message, usage_limits=COMPACTOR_LIMITS)

@@ -27,6 +27,7 @@ from agents.memory.angle_mapper.refs import parse_ref
 from agents.memory.angle_mapper.store import load_angle_map_for_item
 from agents.memory.attachment_segmenter.store import load_pages, load_segment_maps
 from agents.utils.history import neutralize_system_brackets
+from agents.utils.shared_context import ATTACHMENT_MEMORY_NOTE, with_note
 from backend.app.services.masking_service import active_codec
 from shared.attachments.text_corrections import (
     apply_text_corrections,
@@ -700,11 +701,13 @@ def render_turn_message(call: AttachmentAgentCall, loaded: Loaded, recent: Seque
         f'<message role="{_esc(_get(m, "role"))}">{_esc(_get(m, "content"))}</message>'
         for m in recent
     )
+    memory = with_note(call.conversation_memory_md, ATTACHMENT_MEMORY_NOTE)
     parts = [
         # Already masked by the router; encoding again is a no-op on fakes and
         # masks anything a caller passed unmasked.
         f"<current_message>{_esc(_enc(turn_encoder(), call.user_message))}</current_message>",
         f"<conversation>\n{conversation}\n</conversation>",
+        *([memory] if memory else []),
         f"<files>\n{render_files(loaded.files)}\n</files>",
     ]
     if loaded.without_text:

@@ -7,6 +7,7 @@ and the helper returns its best result with a confidence that CODE computes.
 from __future__ import annotations
 
 from agents.completion_search.models import MAX_ROUNDS, MAX_SEARCHES
+from agents.utils.shared_context import COMPLETION_MEMORY_NOTE, with_note
 
 SYSTEM_PROMPT = f"""\
 You are ريحان's Completion Search helper. Another agent sends you a request in plain words and you find the NAMED legal texts it asks for: an article of a law by its number, a phrase inside a law, a circular, a government service, a court ruling by its case number, a judicial principle. Your answer goes back to that agent. You never talk to the user and you never write an analysis.
@@ -99,8 +100,11 @@ ATTACHMENT_TEMPLATE = """\
 """
 
 
-def build_user_message(request: str, caller: str) -> str:
-    return USER_TEMPLATE.format(caller=caller, request=request.strip())
+def build_user_message(request: str, caller: str, conversation_memory_md: str | None = None) -> str:
+    """``conversation_memory_md``: the rendered memory block, above the request."""
+    message = USER_TEMPLATE.format(caller=caller, request=request.strip())
+    memory = with_note(conversation_memory_md, COMPLETION_MEMORY_NOTE)
+    return f"{memory}\n\n{message}" if memory else message
 
 
 __all__ = ["ATTACHMENT_TEMPLATE", "SYSTEM_PROMPT", "USER_TEMPLATE", "build_user_message"]

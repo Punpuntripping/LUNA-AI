@@ -1184,6 +1184,48 @@ def _load_planner_open_points(
     deps.open_point_ids = {p.id for p in points}
 
 
+#: How long a reply may wait for ``<open_points>``. Past it the turn goes on without
+#: the block. The writer planner has minutes of work ahead, the router seconds.
+_ROUTER_POINTS_WAIT_S = 4.0
+_WRITER_POINTS_WAIT_S = 15.0
+
+
+async def _load_shared_open_points(
+    supabase: SupabaseClient, user_id: str, conversation_id: str, *, max_wait_s: float,
+) -> str | None:
+    """The ``<open_points>`` block for the router and the writer planner
+    (shared_context.md): the same points, numbers and text the search planner reads.
+    None with the flag off (nothing is read), with no points, past ``max_wait_s``, or
+    on any failure. The text is encoded, and the fakes persisted, after the timed
+    read, so a read we gave up on never touches the turn codec."""
+    from agents.utils.shared_context import shared_context_enabled
+
+    if not shared_context_enabled(user_id):
+        return None
+    try:
+        from agents.deep_search_v4.supplementary.open_points import (
+            encode_points,
+            load_open_points,
+            render_open_points,
+        )
+
+        prior = await asyncio.to_thread(
+            _load_prior_search_summaries, supabase, conversation_id, user_id,
+        )
+        points = await asyncio.wait_for(
+            asyncio.to_thread(
+                load_open_points, supabase, user_id=user_id, conversation_id=conversation_id,
+                prior_searches=prior, encode=False,
+            ),
+            timeout=max_wait_s,
+        )
+        await asyncio.to_thread(encode_points, supabase, user_id, points)
+        return render_open_points(points)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("_load_shared_open_points: skipped (%s)", type(e).__name__)
+        return None
+
+
 def _load_planner_prior_refs(
     supabase: SupabaseClient, deps: Any, prior_searches: list[PriorSearchSummary],
 ) -> None:
@@ -4206,6 +4248,7 @@ async def _run_prior_check(
     from agents.memory.artifact_analyzer import AnalyzerCall, analyze
     from agents.responder.prior_report import write_prior_report_reply
     from agents.responder.ruling_links import ruling_links
+    from agents.utils.shared_context import memory_for
 
     files_on = files_enabled(user_id)
     files = (
@@ -4228,6 +4271,7 @@ async def _run_prior_check(
             after_revert=after_revert,
             file_item_ids=tuple(files),
             new_file_item_ids=tuple(new_files),
+            conversation_memory_md=memory_for(user_id, conversation_memory_md),
         ),
         supabase,
     )
@@ -4342,6 +4386,16 @@ async def _route(
         _router_extended_view, supabase, user_id, ctx.workspace_item_summaries,
     )
 
+    # Threads with their scores and what each report left open (shared_context.md).
+    # A thread needs a file and a report point needs a report: neither, no read.
+    if any(
+        str(s.get("kind") or "") in ("attachment", "agent_search")
+        for s in ctx.workspace_item_summaries
+    ):
+        ctx.open_points_md = await _load_shared_open_points(
+            supabase, user_id, conversation_id, max_wait_s=_ROUTER_POINTS_WAIT_S,
+        )
+
     # وضع السرية: load_router_context assembled the router's prior-turn history
     # through messages_to_history, which encodes each message via the active
     # codec. Any fake minted there must be persisted BEFORE the router LLM reads
@@ -4379,6 +4433,7 @@ async def _route(
         # The analyzer reads the user's files (analyzer_attachments.md D3): the
         # router may name an earlier file for the check. Only when the check runs.
         analyzer_files_on=analyzer_enabled(user_id) and files_enabled(user_id),
+        open_points_md=getattr(ctx, "open_points_md", None),
     )
 
     # Drain any save_memo side effects FIRST so the pinned-memo chip appears
@@ -4596,6 +4651,7 @@ async def _route_after_handback(
         conversation_memory=ctx.conversation_memory,
         planner_handback=handback_note or "",
         attachment_agent_on=False,
+        open_points_md=getattr(ctx, "open_points_md", None),
     )
     for ev in router_result.sse_events:
         yield ev
@@ -6367,6 +6423,9 @@ async def _run_writer(
         return await handle_writer_lead_turn(
             input,
             supabase,
+            open_points_md=await _load_shared_open_points(
+                supabase, input.user_id, input.conversation_id, max_wait_s=_WRITER_POINTS_WAIT_S,
+            ),
             assistant_message_id=assistant_message_id,
             user_message_id=user_message_id,
             message_history=message_history,
